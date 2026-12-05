@@ -1,5 +1,5 @@
 # ==============================================================================
-# 15D WINGS — AIRLINE OPERATOR COMMAND CENTER (OCC)
+# 15D WINGS — OPERATOR COMMAND CENTER (OCC)
 # Cloudflare Workers + Static Assets Edge Deployment Configuration
 # ==============================================================================
 
@@ -32,12 +32,14 @@ run_worker_first = ["/v1/*", "/api/*"]
 bindings = []
 
 # ------------------------------------------------------------------------------
-# Temporary Non-Secret Variables for Bootstrap Deployment
-# (Move to Secrets in Cloudflare Dashboard once deployed)
+# Runtime Environment Variables (Non-Sensitive)
+# Configure sensitive secrets separately via `wrangler secret put` or Dashboard
+# Secrets (`GAS_MAIL_WEBHOOK_URL`, `GEMINI_API_KEY`, `OCC_FILE_SIGNING_SECRET`,
+# `OCC_SESSION_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`).
 # ------------------------------------------------------------------------------
 [vars]
 NODE_ENV = "production"
-APP_URL = "https://charter-operators.15dwingsltd.worker.dev"
+APP_URL = "https://charter-operators.15dwingsltd.workers.dev"
 SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
 SUPABASE_STORAGE_BUCKET = "occ-documents"
 VITE_SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
@@ -45,10 +47,3 @@ VITE_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_fmCwwyGOguTjtD7z0CO62Q_6yVE_XDh"
 DOC_INTELLIGENCE_WORKER_URL = "https://document-api.15dwingsltd.workers.dev"
 ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"
-
-# Temporarily placed in [vars] to allow initial bootstrap deployment:
-SUPABASE_SERVICE_ROLE_KEY = "placeholder_service_role_key_to_bypass_deploy_block"
-GEMINI_API_KEY = "placeholder_gemini_api_key_to_bypass_deploy_block"
-GAS_MAIL_WEBHOOK_URL = "https://script.google.com/macros/s/placeholder/exec"
-OCC_SESSION_SECRET = "placeholder_session_secret_32bytes_minimum"
-OCC_FILE_SIGNING_SECRET = "placeholder_file_signing_secret_32bytes_minimum"
