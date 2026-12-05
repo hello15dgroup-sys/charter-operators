@@ -45,7 +45,7 @@ bindings = []
 # ------------------------------------------------------------------------------
 [vars]
 NODE_ENV = "production"
-APP_URL = "https://charter-operators.workers.dev"
+APP_URL = "https://charter-operators.15dwingsltd.worker.dev"
 SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
 SUPABASE_STORAGE_BUCKET = "occ-documents"
 VITE_SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
