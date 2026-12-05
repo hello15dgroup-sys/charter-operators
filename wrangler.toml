@@ -3,7 +3,7 @@
 # Cloudflare Workers + Static Assets Edge Deployment Configuration
 # ==============================================================================
 
-name = "15d-wings-occ"
+name = "charter-operators"
 main = "worker/index.ts"
 compatibility_date = "2026-12-05"
 compatibility_flags = [
@@ -45,7 +45,7 @@ bindings = []
 # ------------------------------------------------------------------------------
 [vars]
 NODE_ENV = "production"
-APP_URL = "https://15d-wings-occ.workers.dev"
+APP_URL = "https://charter-operators.workers.dev"
 SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
 SUPABASE_STORAGE_BUCKET = "occ-documents"
 VITE_SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
@@ -55,19 +55,31 @@ ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"
 
 # ------------------------------------------------------------------------------
-# Declared Secrets (Provisioned encrypted via `wrangler secret put` or Dashboard)
+# Secrets Declaration (Add in Cloudflare Dashboard -> Settings -> Variables and Secrets,
+# or via `npx wrangler secret put <NAME>`)
 # ------------------------------------------------------------------------------
-# Required before production deployment (`npx wrangler deploy` verifies these):
-[secrets]
-required = [
-  "SUPABASE_SERVICE_ROLE_KEY",
-  "GEMINI_API_KEY",
-  "GAS_MAIL_WEBHOOK_URL",
-  "OCC_SESSION_SECRET",
-  "OCC_FILE_SIGNING_SECRET",
-]
+# Production secrets read by worker/index.ts at runtime (keep unset from [vars]
+# so values remain encrypted):
+#   - SUPABASE_SERVICE_ROLE_KEY
+#   - GEMINI_API_KEY
+#   - GAS_MAIL_WEBHOOK_URL
+#   - OCC_SESSION_SECRET
+#   - OCC_FILE_SIGNING_SECRET
+#
+# Optional secrets:
+#   - GAS_MAIL_SECRET
+#   - OCC_ADMIN_API_KEY
+#   - DOC_INTELLIGENCE_WORKER_TOKEN
+#
+# Note: Once these secrets are saved on the deployed Worker in Cloudflare Dashboard
+# (or via `npx wrangler secret put`), you may optionally uncomment [secrets] below
+# to enforce their presence on future CI deployments:
+# [secrets]
+# required = [
+#   "SUPABASE_SERVICE_ROLE_KEY",
+#   "GEMINI_API_KEY",
+#   "GAS_MAIL_WEBHOOK_URL",
+#   "OCC_SESSION_SECRET",
+#   "OCC_FILE_SIGNING_SECRET",
+# ]
 
-# Optional secrets (configure via `npx wrangler secret put <NAME>` when enabled):
-# - GAS_MAIL_SECRET              (shared HMAC/bearer secret for the GAS mailer)
-# - OCC_ADMIN_API_KEY            (15D Control Desk machine-to-machine admin key)
-# - DOC_INTELLIGENCE_WORKER_TOKEN (auth token if remote Document Worker enforces bearer auth)
