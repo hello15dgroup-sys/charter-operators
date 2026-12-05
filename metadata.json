@@ -1,0 +1,6 @@
+{
+  "name": "15D Wings | Operators Command Center",
+  "description": "Multi-tenant Airline Operator Command Center for 15D Wings aviation compliance, ORM mission engagement, OFIC financial identity, and controlled settlements.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

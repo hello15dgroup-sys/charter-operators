@@ -1,0 +1,671 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Briefcase,
+  CheckCircle2,
+  Database,
+  KeyRound,
+  LogOut,
+  Mail,
+  Plane,
+  RefreshCw,
+  ShieldCheck,
+  XCircle,
+} from 'lucide-react';
+import { DocumentIntelligenceCard } from '../components/DocumentIntelligenceCard';
+import { LiquidGlassButton } from '../components/LiquidGlassButton';
+import {
+  AuthoritativeStateText,
+  NeoCard,
+  NeoInset,
+} from '../components/NeumorphicPrimitives';
+import { occApi } from '../lib/api';
+
+interface PlatformDeskViewProps {
+  adminEmail: string;
+  adminName: string;
+  onLogout: () => Promise<void>;
+  onPreviewSignedFile: (signedPath: string, fileName: string) => void;
+}
+
+export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
+  adminEmail,
+  adminName,
+  onLogout,
+  onPreviewSignedFile,
+}) => {
+  const [data, setData] = useState<Awaited<ReturnType<typeof occApi.getAdminOverview>> | null>(
+    null,
+  );
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Access code form
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [inviteDays, setInviteDays] = useState('14');
+
+  // Publish mission form
+  const [msnOrgId, setMsnOrgId] = useState('');
+  const [msnDep, setMsnDep] = useState('DNMM');
+  const [msnArr, setMsnArr] = useState('EGLL');
+  const [msnAmount, setMsnAmount] = useState('42000');
+  const [msnCurrency, setMsnCurrency] = useState('USD');
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await occApi.getAdminOverview();
+      setData(res);
+      if (!msnOrgId && res.organisations.length > 0) {
+        setMsnOrgId(res.organisations[0].organisation.id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load platform overview.');
+    } finally {
+      setLoading(false);
+    }
+  }, [msnOrgId]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  async function runAdminAction(fn: () => Promise<unknown>, successMsg: string) {
+    setError(null);
+    setNotice(null);
+    try {
+      await fn();
+      await refresh();
+      setNotice(successMsg);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Action failed.');
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-[#09090D] text-[#F8FAFC]">
+      <header className="px-6 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-4 bg-[#09090D]/90 backdrop-blur-md sticky top-0 z-30">
+        <div className="flex items-center gap-3">
+          <span className="w-4 h-1 rounded-full silver-beam-bar" />
+          <div>
+            <h1 className="font-display-syncopate text-sm sm:text-base text-white">
+              15D WINGS · CONTROL DESK
+            </h1>
+            <div className="text-[11px] text-[#9E9CB5]">
+              Signed in as {adminName} ({adminEmail})
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <LiquidGlassButton mode="blue" size="xs" onClick={() => refresh()}>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </LiquidGlassButton>
+          <LiquidGlassButton mode="crimson" size="xs" onClick={onLogout}>
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign Out</span>
+          </LiquidGlassButton>
+        </div>
+      </header>
+
+      <main className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-6">
+        {notice && <NeoInset className="text-xs text-emerald-300 border-emerald-400/30">{notice}</NeoInset>}
+        {error && <NeoInset className="text-xs text-rose-300 border-rose-500/30">{error}</NeoInset>}
+
+        {/* System Connections Health */}
+        {data && (
+          <NeoCard className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+            <NeoInset className="space-y-1">
+              <div className="text-[#9E9CB5] flex items-center gap-1.5">
+                <Database className="w-3.5 h-3.5 text-sky-300" />
+                <span>Supabase Database</span>
+              </div>
+              <div className={data.diagnostics.schemaReady ? 'text-emerald-300' : 'text-amber-300'}>
+                {data.diagnostics.schemaReady
+                  ? 'Connected & Persisting'
+                  : data.diagnostics.supabaseConfigured
+                  ? 'Run supabase/schema.sql in SQL Editor'
+                  : 'Add SUPABASE_SERVICE_ROLE_KEY in Secrets'}
+              </div>
+            </NeoInset>
+            <NeoInset className="space-y-1">
+              <div className="text-[#9E9CB5] flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-sky-300" />
+                <span>Private Storage Bucket</span>
+              </div>
+              <div className={data.diagnostics.storageReady ? 'text-emerald-300' : 'text-amber-300'}>
+                {data.diagnostics.storageReady ? 'Private Bucket Active' : 'Local Fallback Storage'}
+              </div>
+            </NeoInset>
+            <NeoInset className="space-y-1">
+              <div className="text-[#9E9CB5] flex items-center gap-1.5">
+                <Mail className="w-3.5 h-3.5 text-sky-300" />
+                <span>GAS Email Relay</span>
+              </div>
+              <div className={data.diagnostics.mailerConfigured ? 'text-emerald-300' : 'text-amber-300'}>
+                {data.diagnostics.mailerConfigured
+                  ? 'Configured & Active'
+                  : 'Add GAS_MAIL_WEBHOOK_URL in Secrets'}
+              </div>
+            </NeoInset>
+            <NeoInset className="space-y-1">
+              <div className="text-[#9E9CB5]">Registered Operators</div>
+              <div className="text-white font-mono-tabular text-sm">
+                {data.organisations.length}
+              </div>
+            </NeoInset>
+          </NeoCard>
+        )}
+
+        {/* 1. Issue Invitation Access Codes */}
+        <NeoCard className="space-y-4">
+          <div className="font-display-syncopate text-xs text-white flex items-center gap-2">
+            <KeyRound className="w-4 h-4 text-sky-300" />
+            <span>Issue Airline Invitation Access Code</span>
+          </div>
+          <NeoInset className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-center">
+            <input
+              value={inviteName}
+              onChange={(e) => setInviteName(e.target.value)}
+              placeholder="Airline company name"
+              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+            />
+            <input
+              type="email"
+              value={inviteEmail}
+              onChange={(e) => setInviteEmail(e.target.value)}
+              placeholder="Operator email (sends via GAS)"
+              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+            />
+            <input
+              type="number"
+              value={inviteDays}
+              onChange={(e) => setInviteDays(e.target.value)}
+              placeholder="Valid days"
+              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular"
+            />
+            <LiquidGlassButton
+              mode="blue"
+              onClick={async () => {
+                setError(null);
+                setNotice(null);
+                try {
+                  const res = await occApi.adminIssueAccessCode({
+                    intended_email: inviteEmail.trim() || undefined,
+                    intended_operator_name: inviteName.trim() || undefined,
+                    valid_days: Number(inviteDays || 14),
+                  });
+                  await refresh();
+                  setInviteEmail('');
+                  setInviteName('');
+                  setNotice(
+                    `Access code ${res.access_code.code} created. ${res.mail_notice}`,
+                  );
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Could not issue code.');
+                }
+              }}
+            >
+              Issue &amp; Email Code
+            </LiquidGlassButton>
+          </NeoInset>
+
+          {data && data.access_codes.length > 0 && (
+            <div className="space-y-2">
+              {data.access_codes.map((c) => (
+                <NeoInset key={c.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <span className="font-mono-tabular text-white font-medium">{c.code}</span>
+                    <span className="text-[#9E9CB5] ml-3">
+                      {c.intended_operator_name || 'Open invitation'}
+                      {c.intended_email ? ` · ${c.intended_email}` : ''}
+                      {c.redeemed_by_email ? ` · Redeemed by ${c.redeemed_by_email}` : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <AuthoritativeStateText status={c.status} />
+                    {c.status === 'ISSUED' && (
+                      <LiquidGlassButton
+                        mode="crimson"
+                        size="xs"
+                        onClick={() =>
+                          runAdminAction(
+                            () => occApi.adminRevokeAccessCode(c.id),
+                            `Revoked code ${c.code}.`,
+                          )
+                        }
+                      >
+                        Revoke
+                      </LiquidGlassButton>
+                    )}
+                  </div>
+                </NeoInset>
+              ))}
+            </div>
+          )}
+        </NeoCard>
+
+        {/* 2. Documents, Fleet, Bases & Crew Review Queue */}
+        {data && (
+          <NeoCard className="space-y-4">
+            <div className="font-display-syncopate text-xs text-white flex items-center gap-2">
+              <Plane className="w-4 h-4 text-sky-300" />
+              <span>Compliance, Fleet &amp; Crew Authorisations</span>
+            </div>
+
+            {data.documents.length === 0 &&
+            data.crew_documents.length === 0 &&
+            data.aircraft.length === 0 &&
+            data.bases.length === 0 ? (
+              <NeoInset className="text-xs text-[#9E9CB5]">
+                No airline submissions waiting for review yet.
+              </NeoInset>
+            ) : (
+              <div className="space-y-3">
+                {data.documents.map((doc) => (
+                  <NeoInset key={doc.id} className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div>
+                        <span className="text-white font-medium">{doc.title}</span>{' '}
+                        <span className="text-[#9E9CB5] font-mono-tabular">
+                          ({doc.scope}) · {doc.document_number} · Exp {doc.expires_at}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <AuthoritativeStateText status={doc.status} />
+                        {doc.status !== 'ACCEPTED' && doc.status !== 'VERIFIED' && (
+                          <>
+                            <LiquidGlassButton
+                              mode="emerald"
+                              size="xs"
+                              onClick={() =>
+                                runAdminAction(
+                                  () =>
+                                    occApi.adminDecision({
+                                      action: 'APPROVE_DOCUMENT',
+                                      resource_id: doc.id,
+                                    }),
+                                  `Approved ${doc.title}.`,
+                                )
+                              }
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Approve</span>
+                            </LiquidGlassButton>
+                            <LiquidGlassButton
+                              mode="crimson"
+                              size="xs"
+                              onClick={() =>
+                                runAdminAction(
+                                  () =>
+                                    occApi.adminDecision({
+                                      action: 'REJECT_DOCUMENT',
+                                      resource_id: doc.id,
+                                    }),
+                                  `Requested replacement for ${doc.title}.`,
+                                )
+                              }
+                            >
+                              <XCircle className="w-3 h-3" />
+                              <span>Reject</span>
+                            </LiquidGlassButton>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {doc.latest_intelligence && (
+                      <DocumentIntelligenceCard
+                        intelligence={doc.latest_intelligence}
+                        fileName={doc.versions[doc.versions.length - 1]?.file_name}
+                        onPreviewFile={onPreviewSignedFile}
+                      />
+                    )}
+                  </NeoInset>
+                ))}
+
+                {data.crew_documents.map((cd) => (
+                  <NeoInset key={cd.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div>
+                      <span className="text-white font-medium">{cd.title}</span>{' '}
+                      <span className="text-[#9E9CB5] font-mono-tabular">
+                        · {cd.document_number} · Exp {cd.expires_at}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <AuthoritativeStateText status={cd.status} />
+                      {cd.status !== 'ACCEPTED' && (
+                        <LiquidGlassButton
+                          mode="emerald"
+                          size="xs"
+                          onClick={() =>
+                            runAdminAction(
+                              () =>
+                                occApi.adminDecision({
+                                  action: 'APPROVE_CREW_DOCUMENT',
+                                  resource_id: cd.id,
+                                }),
+                              `Approved crew credential ${cd.title}.`,
+                            )
+                          }
+                        >
+                          Approve Crew Doc
+                        </LiquidGlassButton>
+                      )}
+                    </div>
+                  </NeoInset>
+                ))}
+
+                {data.bases.map((b) => (
+                  <NeoInset key={b.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div>
+                      <span className="text-white font-medium">
+                        Base {b.airport_icao} — {b.airport_name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <AuthoritativeStateText status={b.status} />
+                      {b.status !== 'VERIFIED' && (
+                        <LiquidGlassButton
+                          mode="emerald"
+                          size="xs"
+                          onClick={() =>
+                            runAdminAction(
+                              () =>
+                                occApi.adminDecision({
+                                  action: 'VERIFY_BASE',
+                                  resource_id: b.id,
+                                }),
+                              `Verified operating base ${b.airport_icao}.`,
+                            )
+                          }
+                        >
+                          Verify Base
+                        </LiquidGlassButton>
+                      )}
+                    </div>
+                  </NeoInset>
+                ))}
+
+                {data.aircraft.map((ac) => (
+                  <NeoInset key={ac.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div>
+                      <span className="text-white font-medium">
+                        {ac.registration} · {ac.manufacturer} {ac.model}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <AuthoritativeStateText label="Auth" status={ac.authorisation_status} />
+                      <AuthoritativeStateText label="Maint" status={ac.maintenance_status} />
+                      {ac.authorisation_status !== 'VERIFIED' && (
+                        <LiquidGlassButton
+                          mode="emerald"
+                          size="xs"
+                          onClick={() =>
+                            runAdminAction(
+                              () =>
+                                occApi.adminDecision({
+                                  action: 'VERIFY_AIRCRAFT',
+                                  resource_id: ac.id,
+                                }),
+                              `Verified aircraft ${ac.registration}.`,
+                            )
+                          }
+                        >
+                          Verify Aircraft
+                        </LiquidGlassButton>
+                      )}
+                      {ac.maintenance_status !== 'MAINTENANCE_READY' && (
+                        <LiquidGlassButton
+                          mode="emerald"
+                          size="xs"
+                          onClick={() =>
+                            runAdminAction(
+                              () =>
+                                occApi.adminDecision({
+                                  action: 'RELEASE_MAINTENANCE',
+                                  resource_id: ac.id,
+                                }),
+                              `Released ${ac.registration} for service.`,
+                            )
+                          }
+                        >
+                          Release Maintenance
+                        </LiquidGlassButton>
+                      )}
+                    </div>
+                  </NeoInset>
+                ))}
+              </div>
+            )}
+          </NeoCard>
+        )}
+
+        {/* 3. Publish Charter Mission & Financial Settlement Controls */}
+        {data && (
+          <NeoCard className="space-y-4">
+            <div className="font-display-syncopate text-xs text-white flex items-center gap-2">
+              <Briefcase className="w-4 h-4 text-sky-300" />
+              <span>Missions &amp; Financial Operations</span>
+            </div>
+
+            {data.organisations.length > 0 && (
+              <NeoInset className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-center">
+                <select
+                  value={msnOrgId}
+                  onChange={(e) => setMsnOrgId(e.target.value)}
+                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+                >
+                  {data.organisations.map((o) => (
+                    <option key={o.organisation.id} value={o.organisation.id}>
+                      {o.organisation.legal_name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={msnDep}
+                  onChange={(e) => setMsnDep(e.target.value.toUpperCase())}
+                  placeholder="From ICAO"
+                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
+                />
+                <input
+                  value={msnArr}
+                  onChange={(e) => setMsnArr(e.target.value.toUpperCase())}
+                  placeholder="To ICAO"
+                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
+                />
+                <input
+                  value={msnAmount}
+                  onChange={(e) => setMsnAmount(e.target.value)}
+                  placeholder="Offer amount"
+                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular"
+                />
+                <LiquidGlassButton
+                  mode="blue"
+                  onClick={() =>
+                    runAdminAction(
+                      () =>
+                        occApi.adminCreateMission({
+                          organisation_id: msnOrgId,
+                          departure_airport: msnDep,
+                          arrival_airport: msnArr,
+                          aircraft_category: 'HEAVY',
+                          passenger_count: 8,
+                          departure_date: new Date(Date.now() + 3 * 86400_000)
+                            .toISOString()
+                            .slice(0, 10),
+                          disclosed_commercial_amount: msnAmount,
+                          currency: msnCurrency,
+                        }),
+                      `Published charter mission ${msnDep} -> ${msnArr}.`,
+                    )
+                  }
+                >
+                  Publish Mission
+                </LiquidGlassButton>
+              </NeoInset>
+            )}
+
+            <div className="space-y-2">
+              {data.missions.map((m) => (
+                <NeoInset key={m.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <span className="text-white font-medium">
+                      {m.mission_reference}: {m.departure_airport} → {m.arrival_airport}
+                    </span>{' '}
+                    <span className="font-mono-tabular text-[#9E9CB5]">
+                      · {m.disclosed_commercial_amount} {m.currency}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <AuthoritativeStateText status={m.status} />
+                    {m.status === 'ACCEPTED' && (
+                      <LiquidGlassButton
+                        mode="emerald"
+                        size="xs"
+                        onClick={() =>
+                          runAdminAction(
+                            () =>
+                              occApi.adminDecision({
+                                action: 'COMPLETE_MISSION_AND_CREDIT',
+                                resource_id: m.id,
+                              }),
+                            `Completed & settled ${m.mission_reference}.`,
+                          )
+                        }
+                      >
+                        Complete &amp; Settle Payout
+                      </LiquidGlassButton>
+                    )}
+                  </div>
+                </NeoInset>
+              ))}
+
+              {data.kyc_applications.map((k) => (
+                <NeoInset key={k.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <span className="text-white font-medium">KYC: {k.legal_entity_name}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <AuthoritativeStateText status={k.status} />
+                    {['SUBMITTED', 'PROVIDER_REVIEW', 'RESUBMITTED'].includes(k.status) && (
+                      <LiquidGlassButton
+                        mode="emerald"
+                        size="xs"
+                        onClick={() =>
+                          runAdminAction(
+                            () =>
+                              occApi.adminDecision({
+                                action: 'APPROVE_KYC',
+                                resource_id: k.id,
+                              }),
+                            `Approved KYC for ${k.legal_entity_name}.`,
+                          )
+                        }
+                      >
+                        Approve KYC
+                      </LiquidGlassButton>
+                    )}
+                  </div>
+                </NeoInset>
+              ))}
+
+              {data.financial_accounts.map((fa) => (
+                <NeoInset key={fa.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <span className="text-white font-medium">
+                      Account Request: {fa.currency_code} ({fa.network})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <AuthoritativeStateText status={fa.status} />
+                    {fa.status !== 'ISSUED' && (
+                      <LiquidGlassButton
+                        mode="emerald"
+                        size="xs"
+                        onClick={() =>
+                          runAdminAction(
+                            () =>
+                              occApi.adminDecision({
+                                action: 'ISSUE_DVA',
+                                resource_id: fa.id,
+                              }),
+                            'Issued financial account.',
+                          )
+                        }
+                      >
+                        Issue Account
+                      </LiquidGlassButton>
+                    )}
+                  </div>
+                </NeoInset>
+              ))}
+
+              {data.payout_destinations.map((dest) => (
+                <NeoInset key={dest.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <span className="text-white font-medium">
+                      Payout Destination: {dest.label} ({dest.account_identifier_masked})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <AuthoritativeStateText status={dest.status} />
+                    {dest.status !== 'VERIFIED' && (
+                      <LiquidGlassButton
+                        mode="emerald"
+                        size="xs"
+                        onClick={() =>
+                          runAdminAction(
+                            () =>
+                              occApi.adminDecision({
+                                action: 'VERIFY_DESTINATION',
+                                resource_id: dest.id,
+                              }),
+                            `Verified destination ${dest.label}.`,
+                          )
+                        }
+                      >
+                        Verify Bank
+                      </LiquidGlassButton>
+                    )}
+                  </div>
+                </NeoInset>
+              ))}
+
+              {data.withdrawals.map((wd) => (
+                <NeoInset key={wd.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <span className="text-white font-medium">
+                      Withdrawal {wd.id}: {wd.amount} {wd.currency}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <AuthoritativeStateText status={wd.status} />
+                    {['REQUESTED', 'PROCESSING'].includes(wd.status) && (
+                      <LiquidGlassButton
+                        mode="emerald"
+                        size="xs"
+                        onClick={() =>
+                          runAdminAction(
+                            () =>
+                              occApi.adminDecision({
+                                action: 'SETTLE_WITHDRAWAL',
+                                resource_id: wd.id,
+                              }),
+                            `Settled withdrawal ${wd.id}.`,
+                          )
+                        }
+                      >
+                        Confirm Settlement
+                      </LiquidGlassButton>
+                    )}
+                  </div>
+                </NeoInset>
+              ))}
+            </div>
+          </NeoCard>
+        )}
+      </main>
+    </div>
+  );
+};

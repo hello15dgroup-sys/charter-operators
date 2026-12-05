@@ -1,0 +1,700 @@
+import type {
+  ActiveSessionRecord,
+  AircraftRecord,
+  AuditEvent,
+  AuthConfigResponse,
+  BrokerAttributionInfo,
+  ClosureStatusInfo,
+  CrewDocument,
+  DocumentExpirationRecord,
+  DocumentIntelligenceSummary,
+  DocumentRequirement,
+  FinancialAccountApplication,
+  FinancialProduct,
+  IntegrityDispute,
+  IntegrityEvent,
+  KycApplication,
+  LedgerEntry,
+  MemberItem,
+  MeResponse,
+  MissionEngagement,
+  MissionPayoutRecord,
+  OnboardingReadiness,
+  OperatingBase,
+  OperatorDocument,
+  OperatorNotification,
+  OperatorWebhook,
+  OrganisationProfile,
+  PayoutDestination,
+  PersonnelRecord,
+  ResourceControls,
+  SandboxPersona,
+  WalletBalances,
+  WithdrawalRequest,
+} from '../types/occ';
+
+let memoryBearerToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  memoryBearerToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return memoryBearerToken;
+}
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  requestId?: string;
+
+  constructor(status: number, code: string, message: string, requestId?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.requestId = requestId;
+  }
+}
+
+interface MasterResponse<T> {
+  success: boolean;
+  data?: T;
+  error?: { code: string; message: string; details?: Record<string, unknown> };
+  meta?: { request_id: string; timestamp: string };
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options.headers as Record<string, string>) || {}),
+  };
+
+  if (memoryBearerToken) {
+    headers['Authorization'] = `Bearer ${memoryBearerToken}`;
+  }
+
+  const res = await fetch(`/v1/operator${path}`, {
+    ...options,
+    headers,
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as MasterResponse<T>;
+  if (!res.ok || payload.success === false) {
+    throw new ApiError(
+      res.status,
+      payload.error?.code || 'REQUEST_FAILED',
+      payload.error?.message || `Request failed (${res.status})`,
+      payload.meta?.request_id,
+    );
+  }
+  return payload.data as T;
+}
+
+async function requestMultipart<T>(
+  path: string,
+  formData: FormData,
+  idempotencyKey?: string,
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (memoryBearerToken) {
+    headers['Authorization'] = `Bearer ${memoryBearerToken}`;
+  }
+  if (idempotencyKey) {
+    headers['Idempotency-Key'] = idempotencyKey;
+  }
+
+  const res = await fetch(`/v1/operator${path}`, {
+    method: 'POST',
+    headers,
+    body: formData,
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as MasterResponse<T>;
+  if (!res.ok || payload.success === false) {
+    throw new ApiError(
+      res.status,
+      payload.error?.code || 'UPLOAD_FAILED',
+      payload.error?.message || `Upload failed (${res.status})`,
+      payload.meta?.request_id,
+    );
+  }
+  return payload.data as T;
+}
+
+async function requestAdmin<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options.headers as Record<string, string>) || {}),
+  };
+
+  if (memoryBearerToken) {
+    headers['Authorization'] = `Bearer ${memoryBearerToken}`;
+  }
+
+  const res = await fetch(`/v1/admin${path}`, {
+    ...options,
+    headers,
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as MasterResponse<T>;
+  if (!res.ok || payload.success === false) {
+    throw new ApiError(
+      res.status,
+      payload.error?.code || 'ADMIN_REQUEST_FAILED',
+      payload.error?.message || `Admin request failed (${res.status})`,
+      payload.meta?.request_id,
+    );
+  }
+  return payload.data as T;
+}
+
+export const occApi = {
+  // Real Production Auth, Access Code Registration & Recovery
+  getAuthConfig: () => request<AuthConfigResponse>('/auth/config'),
+  login: async (email: string, password: string) => {
+    const res = await request<{
+      token: string;
+      user: {
+        id: string;
+        email: string;
+        full_name: string;
+        role: string;
+        organisation_id: string;
+        is_platform_admin?: boolean;
+      };
+    }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+    setAuthToken(res.token);
+    return res;
+  },
+  loginWithAccessCode: async (email: string, access_code: string) => {
+    const res = await request<{
+      token: string;
+      is_new_workspace: boolean;
+      user: {
+        id: string;
+        email: string;
+        full_name: string;
+        role: string;
+        organisation_id: string;
+        is_platform_admin?: boolean;
+        password_configured?: boolean;
+      };
+    }>('/auth/code-login', {
+      method: 'POST',
+      body: JSON.stringify({ email, access_code }),
+    });
+    setAuthToken(res.token);
+    return res;
+  },
+  changeEmail: (body: {
+    new_email: string;
+    current_password?: string;
+    update_business_email?: boolean;
+  }) =>
+    request<{
+      email: string;
+      previous_email: string;
+      organisation_business_email: string | null;
+    }>('/auth/change-email', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  setPassword: (body: { current_password?: string; new_password: string }) =>
+    request<{ password_configured: boolean }>('/auth/set-password', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  logout: async () => {
+    try {
+      await request<{ status: string }>('/auth/logout', { method: 'POST' });
+    } finally {
+      setAuthToken(null);
+    }
+  },
+  resendVerification: (email: string) =>
+    request<{ sent: boolean; mail_dispatched: boolean; verification_token_preview?: string }>(
+      '/auth/resend-verification',
+      { method: 'POST', body: JSON.stringify({ email }) },
+    ),
+  forgotPassword: (email: string) =>
+    request<{ mail_dispatched: boolean; message: string }>('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  resetPassword: (reset_token: string, new_password: string) =>
+    request<{ password_reset: boolean }>('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ reset_token, new_password }),
+    }),
+
+  // First-Run Platform Admin Bootstrap & 15D Control Desk
+  bootstrapPlatformAdmin: async (body: {
+    email: string;
+    full_name: string;
+    password: string;
+  }) => {
+    const res = await requestAdmin<{
+      token: string;
+      user: { id: string; email: string; full_name: string; is_platform_admin: boolean };
+    }>('/bootstrap', { method: 'POST', body: JSON.stringify(body) });
+    setAuthToken(res.token);
+    return res;
+  },
+  getAdminOverview: () =>
+    requestAdmin<{
+      diagnostics: {
+        supabaseConfigured: boolean;
+        supabaseConnected: boolean;
+        schemaReady: boolean;
+        storageReady: boolean;
+        mailerConfigured: boolean;
+        lastPersistedAt: string | null;
+        lastError: string | null;
+      };
+      access_codes: Array<{
+        id: string;
+        code: string;
+        operator_category: string;
+        status: string;
+        intended_email: string | null;
+        intended_operator_name: string | null;
+        expires_at: string;
+        redeemed_by_email: string | null;
+      }>;
+      organisations: Array<{
+        organisation: OrganisationProfile;
+        readiness: OnboardingReadiness;
+      }>;
+      documents: OperatorDocument[];
+      crew_documents: CrewDocument[];
+      bases: OperatingBase[];
+      aircraft: AircraftRecord[];
+      personnel: PersonnelRecord[];
+      kyc_applications: KycApplication[];
+      financial_accounts: FinancialAccountApplication[];
+      payout_destinations: PayoutDestination[];
+      missions: MissionEngagement[];
+      mission_payouts: MissionPayoutRecord[];
+      withdrawals: WithdrawalRequest[];
+    }>('/overview'),
+  adminIssueAccessCode: (body: {
+    intended_email?: string;
+    intended_operator_name?: string;
+    operator_category?: string;
+    valid_days?: number;
+  }) =>
+    requestAdmin<{
+      access_code: { id: string; code: string; expires_at: string };
+      mail_dispatched: boolean;
+      mail_notice: string;
+    }>('/access-codes', { method: 'POST', body: JSON.stringify(body) }),
+  adminRevokeAccessCode: (id: string) =>
+    requestAdmin<unknown>(`/access-codes/${id}/revoke`, { method: 'POST' }),
+  adminCreateMission: (body: {
+    organisation_id: string;
+    departure_airport: string;
+    arrival_airport: string;
+    aircraft_category: string;
+    passenger_count: number;
+    departure_date: string;
+    disclosed_commercial_amount: string;
+    currency: string;
+  }) => requestAdmin<MissionEngagement>('/missions', { method: 'POST', body: JSON.stringify(body) }),
+  adminDecision: (body: { action: string; resource_id: string; note?: string }) =>
+    requestAdmin<unknown>('/decisions', { method: 'POST', body: JSON.stringify(body) }),
+
+  // Sandbox & Access Code Auth (§3)
+  getSandboxPersonas: () => request<{ personas: SandboxPersona[] }>('/auth/sandbox-personas'),
+  switchSandboxPersona: async (userId: string) => {
+    const res = await request<{
+      token: string;
+      organisation_id: string;
+      role: string;
+      user: { id: string; email: string; full_name: string };
+    }>('/auth/switch-sandbox', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId }),
+    });
+    setAuthToken(res.token);
+    return res;
+  },
+  validateAccessCode: (access_code: string, email?: string) =>
+    request<{ valid: boolean; operator_category: string; expires_at: string; registration_allowed: boolean }>(
+      '/access-codes/validate',
+      { method: 'POST', body: JSON.stringify({ access_code, ...(email ? { email } : {}) }) },
+    ),
+  registerWithAccessCode: (body: {
+    access_code: string;
+    email: string;
+    full_name: string;
+    password: string;
+    legal_name: string;
+    registration_number: string;
+  }) =>
+    request<{
+      user_id: string;
+      organisation_id: string;
+      email: string;
+      mail_dispatched?: boolean;
+      verification_token_preview?: string;
+      account_status: string;
+    }>('/auth/register', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': `reg-${body.access_code}-${body.email}` },
+      body: JSON.stringify(body),
+    }),
+  verifyEmail: async (email: string, verification_token: string) => {
+    const res = await request<{ token: string; organisation_id: string; role: string }>(
+      '/auth/verify-email',
+      { method: 'POST', body: JSON.stringify({ email, verification_token }) },
+    );
+    setAuthToken(res.token);
+    return res;
+  },
+
+  // Identity, Organisation, Sessions & Security (§3.6, §3.7, §18)
+  getMe: () => request<MeResponse>('/me'),
+  getOrganisation: () => request<ResourceControls<OrganisationProfile>>('/organisation'),
+  updateOrganisation: (patch: Partial<OrganisationProfile>) =>
+    request<OrganisationProfile>('/organisation', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  getMembers: () => request<{ permitted_actions: string[]; items: MemberItem[] }>('/organisation/users'),
+  inviteMember: (body: { email: string; full_name: string; role: string }) =>
+    request<MemberItem>('/organisation/users/invitations', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateMember: (id: string, body: { role?: string; status?: string }) =>
+    request<MemberItem>(`/members/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getSessions: () => request<ActiveSessionRecord[]>('/sessions'),
+  revokeSession: (sid: string) => request<{ revoked: boolean }>(`/sessions/${sid}`, { method: 'DELETE' }),
+  enableMfa: () => request<{ mfa_enabled: boolean }>('/security/enable-mfa', { method: 'POST' }),
+  disableMfa: () => request<{ mfa_enabled: boolean }>('/security/disable-mfa', { method: 'POST' }),
+
+  // Onboarding, Documents, Expirations, Bases, Fleet & Personnel (§4–§5 + Document Intelligence)
+  getOnboardingStatus: () => request<OnboardingReadiness>('/onboarding/status'),
+  getDocumentRequirements: (scope?: 'operator' | 'pilot' | 'fleet' | 'mission') =>
+    request<{ requirements: DocumentRequirement[] }>(
+      scope ? `/documents/requirements?scope=${scope}` : '/documents/requirements',
+    ),
+  getDocumentExpirations: () =>
+    request<{
+      summary: {
+        expired: number;
+        within_24h: number;
+        within_7d: number;
+        within_30d: number;
+        valid: number;
+      };
+      expirations: DocumentExpirationRecord[];
+    }>('/documents/expirations'),
+  getDocuments: () => request<Array<ResourceControls<OperatorDocument>>>('/documents'),
+  uploadOperatorDocument: (formData: FormData, idempotencyKey?: string) =>
+    requestMultipart<
+      ResourceControls<OperatorDocument> & { document_intelligence: DocumentIntelligenceSummary }
+    >('/documents/upload', formData, idempotencyKey),
+  replaceDocumentWithFile: (id: string, formData: FormData, idempotencyKey?: string) =>
+    requestMultipart<
+      ResourceControls<OperatorDocument> & { document_intelligence: DocumentIntelligenceSummary }
+    >(`/documents/${id}/replace`, formData, idempotencyKey),
+  submitDocument: (body: {
+    document_type: string;
+    title: string;
+    issuing_authority: string;
+    document_number: string;
+    expires_at: string;
+    file_name: string;
+  }) =>
+    request<ResourceControls<OperatorDocument>>('/documents', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': `doc-${body.document_type}-${body.document_number}-${Date.now()}` },
+      body: JSON.stringify(body),
+    }),
+  replaceDocument: (
+    id: string,
+    body: { file_name: string; document_number?: string; expires_at?: string },
+  ) =>
+    request<ResourceControls<OperatorDocument>>(`/documents/${id}/replace`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  fetchSignedDocumentBlob: async (signedViewPath: string): Promise<Blob> => {
+    const headers: Record<string, string> = {};
+    if (memoryBearerToken) {
+      headers['Authorization'] = `Bearer ${memoryBearerToken}`;
+    }
+    const res = await fetch(signedViewPath, { headers });
+    if (!res.ok) {
+      throw new ApiError(res.status, 'DOCUMENT_FETCH_FAILED', 'Could not open private document.');
+    }
+    return res.blob();
+  },
+  getBases: () => request<Array<ResourceControls<OperatingBase>>>('/bases'),
+  submitBase: (body: {
+    airport_icao: string;
+    airport_name: string;
+    country: string;
+    jurisdiction: string;
+    base_type: string;
+    operational_contact: { name: string; email: string; phone: string };
+  }) =>
+    request<ResourceControls<OperatingBase>>('/bases', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getFleet: () => request<Array<ResourceControls<AircraftRecord>>>('/fleet'),
+  registerAircraft: (body: {
+    registration: string;
+    manufacturer: string;
+    model: string;
+    aircraft_category: string;
+    passenger_capacity: number;
+    ownership_type: string;
+    home_base_icao: string;
+  }) =>
+    request<ResourceControls<AircraftRecord>>('/fleet/aircraft', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  uploadAircraftDocument: (aircraftId: string, formData: FormData, idempotencyKey?: string) =>
+    requestMultipart<
+      ResourceControls<OperatorDocument> & {
+        document_intelligence: DocumentIntelligenceSummary;
+        aircraft?: ResourceControls<AircraftRecord>;
+      }
+    >(`/fleet/aircraft/${aircraftId}/documents/upload`, formData, idempotencyKey),
+  uploadMaintenanceDocument: (aircraftId: string, formData: FormData, idempotencyKey?: string) =>
+    requestMultipart<
+      ResourceControls<OperatorDocument> & {
+        document_intelligence: DocumentIntelligenceSummary;
+        aircraft?: ResourceControls<AircraftRecord>;
+      }
+    >(`/fleet/aircraft/${aircraftId}/maintenance-records`, formData, idempotencyKey),
+  submitMaintenanceRelease: (
+    aircraftId: string,
+    body: { release_ref: string; next_inspection_due: string; notes: string },
+  ) =>
+    request<ResourceControls<AircraftRecord>>(`/fleet/aircraft/${aircraftId}/maintenance-records`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getPersonnel: () => request<PersonnelRecord[]>('/personnel'),
+  uploadCrewDocument: (personnelId: string, formData: FormData, idempotencyKey?: string) =>
+    requestMultipart<{
+      document: CrewDocument;
+      personnel: PersonnelRecord;
+      document_intelligence: DocumentIntelligenceSummary;
+    }>(`/personnel/${personnelId}/documents/upload`, formData, idempotencyKey),
+  registerPersonnel: (body: {
+    full_name: string;
+    role: string;
+    licence_number: string;
+    issuing_authority: string;
+    qualifications: string[];
+  }) =>
+    request<PersonnelRecord>('/personnel', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // OII Integrity & Disputes (§6)
+  getIntegrity: () =>
+    request<{
+      integrity_status: string;
+      integrity_band: string;
+      score: number;
+      last_evaluated_at: string;
+      factors: Record<string, string>;
+      events: IntegrityEvent[];
+      disputes: IntegrityDispute[];
+    }>('/integrity'),
+  submitIntegrityDispute: (body: { integrity_event_id: string; reason: string }) =>
+    request<IntegrityDispute>('/integrity/disputes', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Missions, Assurance, Heartbeat, Execution & Pivot (§7–§10)
+  getEngagements: () => request<Array<ResourceControls<MissionEngagement>>>('/missions/engagements'),
+  submitQuote: (
+    offerId: string,
+    body: { quoted_amount: string; currency: string; aircraft_id: string; notes: string },
+  ) =>
+    request<ResourceControls<MissionEngagement>>(`/missions/offers/${offerId}/quote`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': `quote-${offerId}-${Date.now()}` },
+      body: JSON.stringify(body),
+    }),
+  acknowledgeEngagement: (engagementId: string, body: { aircraft_id: string }) =>
+    request<ResourceControls<MissionEngagement>>(
+      `/missions/engagements/${engagementId}/acknowledge`,
+      {
+        method: 'POST',
+        headers: { 'Idempotency-Key': `ack-${engagementId}-${Date.now()}` },
+        body: JSON.stringify({ decision: 'ACCEPT', confirmation: true, ...body }),
+      },
+    ),
+  declineEngagement: (engagementId: string, body: { reason_code: string; reason: string }) =>
+    request<ResourceControls<MissionEngagement>>(
+      `/missions/engagements/${engagementId}/decline`,
+      {
+        method: 'POST',
+        headers: { 'Idempotency-Key': `dec-${engagementId}-${Date.now()}` },
+        body: JSON.stringify(body),
+      },
+    ),
+  uploadMissionEvidenceFile: (missionRef: string, formData: FormData, idempotencyKey?: string) =>
+    requestMultipart<{
+      mission: ResourceControls<MissionEngagement>;
+      document_intelligence: DocumentIntelligenceSummary;
+    }>(`/missions/${missionRef}/assurance/evidence`, formData, idempotencyKey),
+  submitMissionEvidence: (
+    missionRef: string,
+    body: { evidence_type: string; file_name: string },
+  ) =>
+    request<ResourceControls<MissionEngagement>>(
+      `/missions/${missionRef}/assurance/evidence`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  sendHeartbeat: (
+    missionRef: string,
+    body: { operational_status: string; location_reference: string },
+  ) =>
+    request<ResourceControls<MissionEngagement>>(`/missions/${missionRef}/heartbeat`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reportIncident: (
+    missionRef: string,
+    body: { incident_type: string; severity: string; reason: string },
+  ) =>
+    request<ResourceControls<MissionEngagement>>(`/missions/${missionRef}/incidents`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  respondRecovery: (
+    missionRef: string,
+    body: { recovery_request_id: string; response: string; reason: string },
+  ) =>
+    request<ResourceControls<MissionEngagement>>(
+      `/missions/${missionRef}/recovery-responses`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  // OFIC KYC, Products, DVA & Destinations (§11–§12, §15)
+  getKycStatus: () => request<ResourceControls<KycApplication>>('/financial/kyc/status'),
+  addKycParty: (
+    appId: string,
+    body: { party_type: string; full_name: string; ownership_percentage: number; nationality_code: string },
+  ) =>
+    request<ResourceControls<KycApplication>>(`/financial/kyc/applications/${appId}/parties`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  submitKycEvidence: (appId: string, evidence_name: string) =>
+    request<ResourceControls<KycApplication>>(`/financial/kyc/applications/${appId}/evidence`, {
+      method: 'POST',
+      body: JSON.stringify({ evidence_name }),
+    }),
+  submitKycToProvider: (appId: string, body: { source_of_funds: string; jurisdiction_code: string }) =>
+    request<ResourceControls<KycApplication>>(`/financial/kyc/applications/${appId}/submit`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': `kyc-sub-${appId}-${Date.now()}` },
+      body: JSON.stringify({ confirm_information_accuracy: true, ...body }),
+    }),
+  refreshFinancialCompliance: () =>
+    request<ResourceControls<KycApplication>>('/financial/compliance/refresh', { method: 'POST' }),
+  getFinancialProducts: () => request<FinancialProduct[]>('/financial/accounts/products'),
+  getDvaApplications: () =>
+    request<Array<ResourceControls<FinancialAccountApplication>>>('/financial/dvas/applications'),
+  applyDvaAccount: (body: {
+    product_id: string;
+    account_kind: string;
+    currency_code: string;
+    network: string;
+  }) =>
+    request<ResourceControls<FinancialAccountApplication>>('/financial/dvas/applications', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': `dva-${body.product_id}-${Date.now()}` },
+      body: JSON.stringify(body),
+    }),
+  getDestinations: () =>
+    request<Array<ResourceControls<PayoutDestination>>>('/financial/destinations'),
+  registerDestination: (body: {
+    destination_type: string;
+    label: string;
+    provider_code: string;
+    currency: string;
+    asset: string;
+    network: string;
+    account_identifier: string;
+    beneficiary_name: string;
+  }) =>
+    request<ResourceControls<PayoutDestination>>('/financial/destinations', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  verifyDestination: (id: string) =>
+    request<ResourceControls<PayoutDestination>>(`/financial/destinations/${id}/verify`, {
+      method: 'POST',
+    }),
+
+  // Wallet, Payouts, Withdrawals & Transactions (§13–§14)
+  getWallet: () => request<WalletBalances>('/financial/wallet'),
+  getMissionPayouts: () => request<MissionPayoutRecord[]>('/financial/payouts'),
+  getTransactions: () => request<LedgerEntry[]>('/financial/transactions'),
+  getWithdrawals: () =>
+    request<Array<ResourceControls<WithdrawalRequest>>>('/financial/withdrawals'),
+  requestWithdrawal: (body: {
+    destination_id: string;
+    amount: string;
+    currency: string;
+    idempotency_key: string;
+    description?: string;
+  }) =>
+    request<ResourceControls<WithdrawalRequest>>('/financial/withdrawals', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': body.idempotency_key },
+      body: JSON.stringify(body),
+    }),
+  cancelWithdrawal: (id: string) =>
+    request<ResourceControls<WithdrawalRequest>>(`/financial/withdrawals/${id}/cancel`, {
+      method: 'POST',
+    }),
+
+  // Broker Attribution, Notifications, Webhooks, Closure & Audit (§16–§19)
+  getBrokerAttribution: () => request<BrokerAttributionInfo>('/broker-attribution'),
+  getNotifications: () => request<OperatorNotification[]>('/notifications'),
+  markNotificationRead: (id: string) =>
+    request<OperatorNotification>(`/notifications/${id}/read`, { method: 'POST' }),
+  getWebhooks: () => request<OperatorWebhook[]>('/webhooks'),
+  createWebhook: (body: { url: string; events: string[] }) =>
+    request<OperatorWebhook>('/webhooks', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteWebhook: (id: string) =>
+    request<{ deleted: boolean }>(`/webhooks/${id}`, { method: 'DELETE' }),
+  getClosureStatus: () => request<ClosureStatusInfo>('/account/closure-status'),
+  requestClosure: (body: { reason: string; requested_effective_date: string }) =>
+    request<ClosureStatusInfo>('/account/closure-requests', {
+      method: 'POST',
+      body: JSON.stringify({ ...body, confirmation: true }),
+    }),
+  getAudit: () => request<AuditEvent[]>('/audit'),
+
+  // Provider / ICC Simulator
+  simulateWebhook: (body: { event_type: string; resource_id: string; recovery_state?: string }) =>
+    request<{ resource_id: string; resulting_state: string }>('/webhooks/simulate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+};

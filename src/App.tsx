@@ -1,0 +1,1038 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  Briefcase,
+  Building2,
+  FileCheck2,
+  Landmark,
+  LayoutGrid,
+  LogOut,
+  Plane,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
+import { DocumentPreviewModal } from './components/DocumentPreviewModal';
+import { LiquidGlassButton, statusToGlassMode } from './components/LiquidGlassButton';
+import { AuthoritativeStateText, NeoCard } from './components/NeumorphicPrimitives';
+import { OnboardingWelcomeModal } from './components/OnboardingWelcomeModal';
+import { TenantSwitcherModal } from './components/TenantSwitcherModal';
+import { ApiError, getAuthToken, occApi, setAuthToken } from './lib/api';
+import {
+  friendlyBackendMessage,
+  getDisplayCompanyName,
+  humanizeRole,
+  humanizeValidationFeedback,
+} from './lib/plainLanguage';
+import type {
+  ActiveSessionRecord,
+  AircraftRecord,
+  AuditEvent,
+  AuthConfigResponse,
+  ClosureStatusInfo,
+  DocumentExpirationRecord,
+  DocumentIntelligenceSummary,
+  DocumentRequirement,
+  FinancialAccountApplication,
+  FinancialProduct,
+  KycApplication,
+  LedgerEntry,
+  MemberItem,
+  MeResponse,
+  MissionEngagement,
+  MissionPayoutRecord,
+  OnboardingReadiness,
+  OperatingBase,
+  OperatorDocument,
+  OperatorNotification,
+  OrganisationProfile,
+  PayoutDestination,
+  PersonnelRecord,
+  ResourceControls,
+  SandboxPersona,
+  WalletBalances,
+  WithdrawalRequest,
+} from './types/occ';
+import { ActivityView } from './views/ActivityView';
+import { AuthView } from './views/AuthView';
+import { CommandDeckView } from './views/CommandDeckView';
+import { CompanyView } from './views/CompanyView';
+import { ComplianceView } from './views/ComplianceView';
+import { FinancialsOficView } from './views/FinancialsOficView';
+import { FleetView } from './views/FleetView';
+import { MissionsPivotView } from './views/MissionsPivotView';
+import { PlatformDeskView } from './views/PlatformDeskView';
+
+type TabId =
+  | 'overview'
+  | 'company'
+  | 'compliance'
+  | 'fleet'
+  | 'missions'
+  | 'finance'
+  | 'activity';
+
+interface ToastState {
+  title: string;
+  message: string;
+  mode: 'blue' | 'violet' | 'emerald' | 'amber' | 'crimson';
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<TabId>('overview');
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<{
+    signedPath: string;
+    fileName: string;
+  } | null>(null);
+
+  const [personas, setPersonas] = useState<SandboxPersona[]>([]);
+  const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null);
+  const [authDeepLink, setAuthDeepLink] = useState<{
+    mode?: 'paired' | 'login' | 'register' | 'verify' | 'reset' | 'bootstrap';
+    email?: string;
+    token?: string;
+    accessCode?: string;
+  }>({});
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const [organisation, setOrganisation] = useState<OrganisationProfile | null>(null);
+  const [onboarding, setOnboarding] = useState<OnboardingReadiness | null>(null);
+  const [requirements, setRequirements] = useState<DocumentRequirement[]>([]);
+  const [documents, setDocuments] = useState<Array<ResourceControls<OperatorDocument>>>([]);
+  const [expirations, setExpirations] = useState<DocumentExpirationRecord[]>([]);
+  const [bases, setBases] = useState<Array<ResourceControls<OperatingBase>>>([]);
+  const [fleet, setFleet] = useState<Array<ResourceControls<AircraftRecord>>>([]);
+  const [personnel, setPersonnel] = useState<PersonnelRecord[]>([]);
+  const [missions, setMissions] = useState<Array<ResourceControls<MissionEngagement>>>([]);
+  const [kyc, setKyc] = useState<ResourceControls<KycApplication> | null>(null);
+  const [products, setProducts] = useState<FinancialProduct[]>([]);
+  const [accounts, setAccounts] = useState<Array<ResourceControls<FinancialAccountApplication>>>([]);
+  const [destinations, setDestinations] = useState<Array<ResourceControls<PayoutDestination>>>([]);
+  const [wallet, setWallet] = useState<WalletBalances | null>(null);
+  const [missionPayouts, setMissionPayouts] = useState<MissionPayoutRecord[]>([]);
+  const [withdrawals, setWithdrawals] = useState<Array<ResourceControls<WithdrawalRequest>>>([]);
+  const [ledger, setLedger] = useState<LedgerEntry[]>([]);
+  const [notifications, setNotifications] = useState<OperatorNotification[]>([]);
+  const [members, setMembers] = useState<MemberItem[]>([]);
+  const [memberActions, setMemberActions] = useState<string[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [sessions, setSessions] = useState<ActiveSessionRecord[]>([]);
+  const [closureStatus, setClosureStatus] = useState<ClosureStatusInfo | null>(null);
+  const [telemetrySeries, setTelemetrySeries] = useState<number[]>([
+    72, 76, 74, 80, 82, 79, 85, 88, 84, 81, 86, 89, 85, 83, 84, 83,
+  ]);
+
+  const showToast = useCallback(
+    (title: string, message: string, mode: ToastState['mode'] = 'blue') => {
+      setToast({ title, message: friendlyBackendMessage(message), mode });
+      setTimeout(() => {
+        setToast((prev) => (prev?.title === title ? null : prev));
+      }, 3600);
+    },
+    [],
+  );
+
+  const loadAllOperatorData = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const [
+        meRes,
+        orgRes,
+        onbRes,
+        reqRes,
+        docsRes,
+        expRes,
+        basesRes,
+        fleetRes,
+        persRes,
+        missionsRes,
+        kycRes,
+        prodRes,
+        accRes,
+        destRes,
+        walletRes,
+        mpRes,
+        wdRes,
+        txRes,
+        ntfRes,
+        memRes,
+        audRes,
+        sessRes,
+        clsRes,
+      ] = await Promise.all([
+        occApi.getMe(),
+        occApi.getOrganisation(),
+        occApi.getOnboardingStatus(),
+        occApi.getDocumentRequirements(),
+        occApi.getDocuments(),
+        occApi.getDocumentExpirations(),
+        occApi.getBases(),
+        occApi.getFleet(),
+        occApi.getPersonnel(),
+        occApi.getEngagements(),
+        occApi.getKycStatus(),
+        occApi.getFinancialProducts(),
+        occApi.getDvaApplications(),
+        occApi.getDestinations(),
+        occApi.getWallet(),
+        occApi.getMissionPayouts(),
+        occApi.getWithdrawals(),
+        occApi.getTransactions(),
+        occApi.getNotifications(),
+        occApi.getMembers(),
+        occApi.getAudit(),
+        occApi.getSessions(),
+        occApi.getClosureStatus(),
+      ]);
+
+      setMe(meRes);
+      setOrganisation(orgRes.data);
+      setOnboarding(onbRes);
+      setRequirements(reqRes.requirements);
+      setDocuments(docsRes);
+      setExpirations(expRes.expirations);
+      setBases(basesRes);
+      setFleet(fleetRes);
+      setPersonnel(persRes);
+      setMissions(missionsRes);
+      setKyc(kycRes);
+      setProducts(prodRes);
+      setAccounts(accRes);
+      setDestinations(destRes);
+      setWallet(walletRes);
+      setMissionPayouts(mpRes);
+      setWithdrawals(wdRes);
+      setLedger(txRes);
+      setNotifications(ntfRes);
+      setMembers(memRes.items);
+      setMemberActions(memRes.permitted_actions);
+      setAuditEvents(audRes);
+      setSessions(sessRes);
+      setClosureStatus(clsRes);
+      setTelemetrySeries((prev) => [...prev.slice(1), onbRes.readiness_percentage]);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'Unable to load your workspace.';
+      showToast('Workspace Sync', msg, 'crimson');
+    } finally {
+      setRefreshing(false);
+      setLoading(false);
+    }
+  }, [showToast]);
+
+  const handleAuthenticated = useCallback(async () => {
+    setLoading(true);
+    try {
+      const cfg = await occApi.getAuthConfig();
+      setAuthConfig(cfg);
+      const meRes = await occApi.getMe();
+      setMe(meRes);
+      if (meRes.organisation_id === '__PLATFORM__') {
+        setLoading(false);
+        return;
+      }
+      await loadAllOperatorData();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'Unable to initialize your session.';
+      showToast('Sign-In Notice', msg, 'crimson');
+      setLoading(false);
+    }
+  }, [loadAllOperatorData, showToast]);
+
+  const handleLogout = useCallback(async () => {
+    await occApi.logout();
+    setMe(null);
+    setOrganisation(null);
+    setOnboarding(null);
+    setWallet(null);
+    setKyc(null);
+    setClosureStatus(null);
+    setActiveTab('overview');
+    setAuthDeepLink({});
+    try {
+      const cfg = await occApi.getAuthConfig();
+      setAuthConfig(cfg);
+    } catch {
+      // Keep previous config if refresh fails
+    }
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const verifyEmail = params.get('verify_email') || '';
+        const verifyToken = params.get('token') || '';
+        const resetToken = params.get('reset_token') || '';
+        const invitedCode = params.get('access_code') || params.get('code') || '';
+        const invitedEmail = params.get('email') || params.get('mail') || '';
+
+        if (verifyEmail || verifyToken || resetToken || invitedCode || invitedEmail) {
+          if (verifyEmail && verifyToken) {
+            setAuthDeepLink({ mode: 'verify', email: verifyEmail, token: verifyToken });
+          } else if (resetToken) {
+            setAuthDeepLink({ mode: 'reset', token: resetToken });
+          } else {
+            setAuthDeepLink({
+              mode: 'paired',
+              email: invitedEmail,
+              accessCode: invitedCode,
+            });
+          }
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+
+        const cfg = await occApi.getAuthConfig();
+        setAuthConfig(cfg);
+
+        if (cfg.sandbox_enabled) {
+          const personaRes = await occApi.getSandboxPersonas();
+          setPersonas(personaRes.personas);
+          if (
+            !getAuthToken() &&
+            !verifyEmail &&
+            !resetToken &&
+            !invitedCode &&
+            personaRes.personas.length > 0
+          ) {
+            await occApi.switchSandboxPersona(personaRes.personas[0].user_id);
+          }
+        }
+
+        if (getAuthToken()) {
+          try {
+            const meRes = await occApi.getMe();
+            setMe(meRes);
+            if (meRes.organisation_id === '__PLATFORM__') {
+              setLoading(false);
+              return;
+            }
+            await loadAllOperatorData();
+            return;
+          } catch {
+            setAuthToken(null);
+          }
+        }
+
+        setLoading(false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to reach 15D Wings services.';
+        showToast('Connection Notice', msg, 'crimson');
+        setLoading(false);
+      }
+    })();
+  }, [loadAllOperatorData, showToast]);
+
+  async function runAction<T>(
+    action: () => Promise<T>,
+    successTitle: string,
+    successMsg: string,
+    mode: ToastState['mode'] = 'emerald',
+  ): Promise<T | undefined> {
+    try {
+      const res = await action();
+      await loadAllOperatorData();
+      showToast(successTitle, successMsg, mode);
+      return res;
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? err.message : 'We could not complete that request right now.';
+      showToast('Action Could Not Be Completed', msg, 'crimson');
+      return undefined;
+    }
+  }
+
+  async function runDocumentUploadAction<
+    T extends { document_intelligence?: DocumentIntelligenceSummary },
+  >(action: () => Promise<T>, defaultTitle: string): Promise<T | undefined> {
+    try {
+      const res = await action();
+      await loadAllOperatorData();
+      const intel = res?.document_intelligence;
+      const decision = intel?.validation_decision;
+      const mode: ToastState['mode'] =
+        decision === 'CONSISTENT_WITH_SUBMITTED_DETAILS'
+          ? 'blue'
+          : decision === 'REJECTED_INVALID_DOCUMENT'
+          ? 'crimson'
+          : 'amber';
+      showToast(defaultTitle, humanizeValidationFeedback(decision), mode);
+      return res;
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? err.message : 'We could not process that document right now.';
+      showToast('Document Upload Issue', msg, 'crimson');
+      return undefined;
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#09090D] flex items-center justify-center p-6">
+        <NeoCard className="max-w-md w-full text-center space-y-3 py-10">
+          <div className="w-10 h-10 rounded-full neo-icon-btn mx-auto flex items-center justify-center text-sky-300">
+            <RefreshCw className="w-4 h-4 animate-spin" />
+          </div>
+          <div className="font-display-syncopate text-xs text-white">15D Wings</div>
+          <p className="text-xs text-[#9E9CB5]">Connecting to 15D Wings command services...</p>
+        </NeoCard>
+      </div>
+    );
+  }
+
+  if (!me) {
+    return (
+      <>
+        {toast && (
+          <div className="fixed bottom-5 right-5 z-50 max-w-sm w-full pointer-events-none">
+            <div className="neo-card p-4 flex items-start gap-3 shadow-2xl">
+              <span
+                className={`px-2.5 py-1 liquid-glass-pill lg-mode-${toast.mode} text-[10px] shrink-0`}
+              >
+                ●
+              </span>
+              <div>
+                <div className="text-xs font-medium text-white">{toast.title}</div>
+                <div className="text-[11px] text-[#B4B2C8] mt-0.5">{toast.message}</div>
+              </div>
+            </div>
+          </div>
+        )}
+        <AuthView
+          authConfig={
+            authConfig || {
+              sandbox_enabled: false,
+              needs_bootstrap: false,
+              supabase_configured: false,
+              supabase_connected: false,
+              schema_ready: false,
+              storage_ready: false,
+              mail_configured: false,
+            }
+          }
+          initialMode={authDeepLink.mode}
+          initialEmail={authDeepLink.email}
+          initialToken={authDeepLink.token}
+          initialAccessCode={authDeepLink.accessCode}
+          onAuthenticated={handleAuthenticated}
+        />
+      </>
+    );
+  }
+
+  if (me.organisation_id === '__PLATFORM__') {
+    return (
+      <>
+        <PlatformDeskView
+          adminEmail={me.email}
+          adminName={me.full_name}
+          onLogout={handleLogout}
+          onPreviewSignedFile={(signedPath, fileName) =>
+            setPreviewTarget({ signedPath, fileName })
+          }
+        />
+        <DocumentPreviewModal
+          target={previewTarget}
+          onClose={() => setPreviewTarget(null)}
+        />
+      </>
+    );
+  }
+
+  if (!organisation || !onboarding || !wallet || !kyc || !closureStatus) {
+    return (
+      <div className="min-h-screen bg-[#09090D] flex items-center justify-center p-6">
+        <NeoCard className="max-w-md w-full text-center space-y-3 py-10">
+          <div className="w-10 h-10 rounded-full neo-icon-btn mx-auto flex items-center justify-center text-sky-300">
+            <RefreshCw className="w-4 h-4 animate-spin" />
+          </div>
+          <div className="font-display-syncopate text-xs text-white">15D Wings</div>
+          <p className="text-xs text-[#9E9CB5]">Loading your operator workspace...</p>
+        </NeoCard>
+      </div>
+    );
+  }
+
+  const displayCompanyName = getDisplayCompanyName(organisation.legal_name, organisation.trading_name);
+
+  const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
+    { id: 'overview', label: 'Overview', icon: <LayoutGrid className="w-4 h-4" /> },
+    { id: 'company', label: 'My Company', icon: <Building2 className="w-4 h-4" /> },
+    { id: 'compliance', label: 'Compliance', icon: <FileCheck2 className="w-4 h-4" /> },
+    { id: 'fleet', label: 'Fleet', icon: <Plane className="w-4 h-4" /> },
+    { id: 'missions', label: 'Missions', icon: <Briefcase className="w-4 h-4" /> },
+    { id: 'finance', label: 'Finance', icon: <Landmark className="w-4 h-4" /> },
+    { id: 'activity', label: 'Activity', icon: <Activity className="w-4 h-4" /> },
+  ];
+
+  const tabTitles: Record<TabId, string> = {
+    overview: 'Overview',
+    company: 'My Company',
+    compliance: 'Compliance & Documents',
+    fleet: 'Fleet & Operating Bases',
+    missions: 'Missions',
+    finance: 'Finance & Payments',
+    activity: 'Activity & Updates',
+  };
+
+  return (
+    <div className="min-h-screen bg-[#09090D] text-[#F8FAFC] flex flex-col lg:flex-row">
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 max-w-sm w-full pointer-events-none">
+          <div className="neo-card p-4 flex items-start gap-3 shadow-2xl">
+            <span
+              className={`px-2.5 py-1 liquid-glass-pill lg-mode-${toast.mode} text-[10px] shrink-0`}
+            >
+              ●
+            </span>
+            <div>
+              <div className="text-xs font-medium text-white">{toast.title}</div>
+              <div className="text-[11px] text-[#B4B2C8] mt-0.5">{toast.message}</div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Left Sidebar Rail — 7 Clear Navigation Areas */}
+      <aside className="lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-white/10 bg-[#0B0C11] p-5 flex flex-col justify-between gap-6">
+        <div className="space-y-6">
+          <div className="flex items-center gap-2.5">
+            <span className="w-4 h-1 rounded-full silver-beam-bar" />
+            <span className="font-display-syncopate text-sm text-white whitespace-nowrap">
+              15D WINGS
+            </span>
+          </div>
+
+          <nav className="flex lg:flex-col gap-1.5 overflow-x-auto pb-1 lg:pb-0">
+            {navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs transition-all whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'neo-card text-white font-normal'
+                      : 'text-[#9E9CB5] hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  <span className={active ? 'text-sky-300' : 'text-[#9E9CB5]'}>{item.icon}</span>
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Company Identity & Separate Administrator Profile */}
+        <div className="hidden lg:block neo-inset rounded-2xl p-4 space-y-2 text-xs">
+          <div className="text-[10px] uppercase tracking-wider text-[#9E9CB5]">
+            Operator Workspace
+          </div>
+          <div className="text-white font-medium truncate">{displayCompanyName}</div>
+          <div className="pt-2 border-t border-white/10 space-y-1">
+            <div className="text-[11px] text-[#9E9CB5]">Signed in as</div>
+            <div className="text-slate-200 truncate">{me.full_name}</div>
+            <div className="text-[11px] text-[#B4B2C8] truncate font-mono-tabular">{me.email}</div>
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="text-[11px] text-sky-300 truncate">{humanizeRole(me.role)}</span>
+              <button
+                type="button"
+                onClick={() => setActiveTab('company')}
+                className="text-[10px] text-sky-300 hover:underline shrink-0"
+              >
+                Change email
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main OCC Viewport */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="px-6 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-6 bg-[#09090D]/90 backdrop-blur-md sticky top-0 z-30">
+          <h1 className="font-display-syncopate text-sm sm:text-base text-white whitespace-nowrap shrink-0">
+            {tabTitles[activeTab]}
+          </h1>
+
+          <div className="hidden md:flex items-center gap-4 text-xs text-[#9E9CB5] whitespace-nowrap">
+            <span className="text-white font-medium">{displayCompanyName}</span>
+            <span>·</span>
+            <AuthoritativeStateText status={onboarding.orm_eligibility_status} />
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {authConfig?.sandbox_enabled && (
+              <LiquidGlassButton
+                mode={statusToGlassMode(onboarding.organisation_standing)}
+                onClick={() => setSwitcherOpen(true)}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Switch Workspace</span>
+              </LiquidGlassButton>
+            )}
+            <LiquidGlassButton
+              mode={authConfig?.sandbox_enabled ? 'violet' : statusToGlassMode(onboarding.organisation_standing)}
+              onClick={handleLogout}
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </LiquidGlassButton>
+          </div>
+        </header>
+
+        <main className="p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto flex-1">
+          {activeTab === 'overview' && (
+            <CommandDeckView
+              me={me}
+              organisation={organisation}
+              onboarding={onboarding}
+              missions={missions}
+              wallet={wallet}
+              notifications={notifications}
+              telemetrySeries={telemetrySeries}
+              refreshing={refreshing}
+              onRefresh={loadAllOperatorData}
+              onNavigate={(tab) => setActiveTab(tab as TabId)}
+              onMarkNotificationRead={(id) =>
+                runAction(
+                  () => occApi.markNotificationRead(id),
+                  'Update Marked Read',
+                  'Notification marked as read.',
+                  'blue',
+                )
+              }
+            />
+          )}
+
+          {activeTab === 'company' && (
+            <CompanyView
+              organisation={organisation}
+              currentUserEmail={me.email}
+              onboardingEmail={me.onboarding_email}
+              passwordConfigured={me.password_configured}
+              members={members}
+              memberActions={memberActions}
+              sessions={sessions}
+              closureStatus={closureStatus}
+              mfaEnabled={me.mfa_enabled}
+              permissions={me.permissions}
+              onUpdateOrganisation={async (patch) => {
+                await runAction(
+                  () => occApi.updateOrganisation(patch),
+                  'Company Details Saved',
+                  'Your company information has been updated.',
+                  'blue',
+                );
+              }}
+              onChangeLoginEmail={async (payload) => {
+                await runAction(
+                  () => occApi.changeEmail(payload),
+                  'Login Email Updated',
+                  `Your sign-in email is now ${payload.new_email.trim().toLowerCase()}.`,
+                  'emerald',
+                );
+              }}
+              onSetPassword={async (payload) => {
+                await runAction(
+                  () => occApi.setPassword(payload),
+                  'Password Updated',
+                  'Your permanent sign-in password has been saved.',
+                  'emerald',
+                );
+              }}
+              onInviteMember={async (payload) => {
+                await runAction(
+                  () => occApi.inviteMember(payload),
+                  'Team Member Invited',
+                  'Your colleague has been added to this workspace.',
+                  'blue',
+                );
+              }}
+              onUpdateMember={async (id, payload) => {
+                await runAction(
+                  () => occApi.updateMember(id, payload),
+                  'Team Access Updated',
+                  payload.status === 'REVOKED'
+                    ? 'Team member access has been removed.'
+                    : 'Team member role has been updated.',
+                  payload.status === 'REVOKED' ? 'crimson' : 'blue',
+                );
+              }}
+              onToggleMfa={async (enable) => {
+                await runAction(
+                  () => (enable ? occApi.enableMfa() : occApi.disableMfa()),
+                  enable ? 'Two-Step Sign-In Enabled' : 'Two-Step Sign-In Disabled',
+                  'Your sign-in security preferences have been updated.',
+                  enable ? 'emerald' : 'amber',
+                );
+              }}
+              onRevokeSession={async (sid) => {
+                await runAction(
+                  () => occApi.revokeSession(sid),
+                  'Device Signed Out',
+                  'That browser session has been signed out.',
+                  'amber',
+                );
+              }}
+              onRequestClosure={async (payload) => {
+                await runAction(
+                  () => occApi.requestClosure(payload),
+                  'Closure Request Received',
+                  'We are checking your open missions and payments before closing.',
+                  'amber',
+                );
+              }}
+              onOpenOnboarding={() => setOnboardingOpen(true)}
+            />
+          )}
+
+          {activeTab === 'compliance' && (
+            <ComplianceView
+              onboarding={onboarding}
+              requirements={requirements}
+              documents={documents}
+              expirations={expirations}
+              permissions={me.permissions}
+              onUploadOperatorDocumentFile={(formData) =>
+                runDocumentUploadAction(
+                  () => occApi.uploadOperatorDocument(formData),
+                  'Document Checked',
+                )
+              }
+              onReplaceDocumentFile={(id, formData) =>
+                runDocumentUploadAction(
+                  () => occApi.replaceDocumentWithFile(id, formData),
+                  'Replacement Checked',
+                )
+              }
+              onPreviewSignedFile={(signedPath, fileName) =>
+                setPreviewTarget({ signedPath, fileName })
+              }
+              onSimulateDeskWebhook={async (eventType, resourceId) => {
+                await runAction(
+                  () => occApi.simulateWebhook({ event_type: eventType, resource_id: resourceId }),
+                  'Document Approved',
+                  'Your documentation has been accepted.',
+                  'emerald',
+                );
+              }}
+            />
+          )}
+
+          {activeTab === 'fleet' && (
+            <FleetView
+              onboarding={onboarding}
+              bases={bases}
+              fleet={fleet}
+              fleetDocuments={documents.filter((d) => d.data.scope === 'fleet')}
+              personnel={personnel}
+              permissions={me.permissions}
+              onSubmitBase={async (payload) => {
+                await runAction(
+                  () => occApi.submitBase(payload),
+                  'Operating Base Submitted',
+                  'Your operating base has been submitted for verification.',
+                  'blue',
+                );
+              }}
+              onRegisterAircraft={async (payload) => {
+                await runAction(
+                  () => occApi.registerAircraft(payload),
+                  'Aircraft Added',
+                  'Your aircraft has been added and awaits document & maintenance clearance.',
+                  'amber',
+                );
+              }}
+              onSubmitMaintenance={async (acId, payload) => {
+                await runAction(
+                  () => occApi.submitMaintenanceRelease(acId, payload),
+                  'Maintenance Update Submitted',
+                  'Your aircraft maintenance update is being reviewed.',
+                  'blue',
+                );
+              }}
+              onUploadAircraftDocFile={(acId, formData) =>
+                runDocumentUploadAction(
+                  () => occApi.uploadAircraftDocument(acId, formData),
+                  'Aircraft Document Checked',
+                )
+              }
+              onUploadMaintenanceFile={(acId, formData) =>
+                runDocumentUploadAction(
+                  () => occApi.uploadMaintenanceDocument(acId, formData),
+                  'Maintenance Release Checked',
+                )
+              }
+              onRegisterPersonnel={async (payload) => {
+                await runAction(
+                  () => occApi.registerPersonnel(payload),
+                  'Crew Member Added',
+                  'Crew details submitted for verification.',
+                  'blue',
+                );
+              }}
+              onUploadCrewDocFile={(persId, formData) =>
+                runDocumentUploadAction(
+                  () => occApi.uploadCrewDocument(persId, formData),
+                  'Crew Credential Checked',
+                )
+              }
+              onPreviewSignedFile={(signedPath, fileName) =>
+                setPreviewTarget({ signedPath, fileName })
+              }
+              onSimulateDeskWebhook={async (eventType, resourceId) => {
+                await runAction(
+                  () => occApi.simulateWebhook({ event_type: eventType, resource_id: resourceId }),
+                  'Approval Confirmed',
+                  'Your record has been updated.',
+                  'emerald',
+                );
+              }}
+            />
+          )}
+
+          {activeTab === 'missions' && (
+            <MissionsPivotView
+              missions={missions}
+              fleet={fleet}
+              missionPayouts={missionPayouts}
+              onSubmitQuote={async (offerId, payload) => {
+                await runAction(
+                  () => occApi.submitQuote(offerId, payload),
+                  'Quotation Sent',
+                  'Your quotation has been received. You can confirm the mission separately.',
+                  'blue',
+                );
+              }}
+              onAcknowledgeEngagement={async (engagementId, payload) => {
+                await runAction(
+                  () => occApi.acknowledgeEngagement(engagementId, payload),
+                  'Engagement Confirmed',
+                  'You have been assigned this mission. Review your next steps below.',
+                  'emerald',
+                );
+              }}
+              onDeclineEngagement={async (engagementId, payload) => {
+                await runAction(
+                  () => occApi.declineEngagement(engagementId, payload),
+                  'Offer Declined',
+                  'Your response has been received.',
+                  'crimson',
+                );
+              }}
+              onUploadMissionEvidenceFile={(missionRef, formData) =>
+                runDocumentUploadAction(
+                  () => occApi.uploadMissionEvidenceFile(missionRef, formData),
+                  'Mission Document Checked',
+                )
+              }
+              onPreviewSignedFile={(signedPath, fileName) =>
+                setPreviewTarget({ signedPath, fileName })
+              }
+              onSimulateDeskWebhook={async (eventType, resourceId) => {
+                await runAction(
+                  () => occApi.simulateWebhook({ event_type: eventType, resource_id: resourceId }),
+                  'Mission Document Approved',
+                  'Your mission document has been accepted.',
+                  'emerald',
+                );
+              }}
+              onSendHeartbeat={async (missionRef, payload) => {
+                await runAction(
+                  () => occApi.sendHeartbeat(missionRef, payload),
+                  'Mission Update Saved',
+                  'Your mission readiness status has been updated.',
+                  'emerald',
+                );
+              }}
+              onReportIncident={async (missionRef, payload) => {
+                await runAction(
+                  () => occApi.reportIncident(missionRef, payload),
+                  'Issue Reported',
+                  'Our operations team has received your update.',
+                  'amber',
+                );
+              }}
+              onRespondRecovery={async (missionRef, payload) => {
+                await runAction(
+                  () => occApi.respondRecovery(missionRef, payload),
+                  'Confirmation Received',
+                  payload.response === 'RECOVERED'
+                    ? 'Your confirmation is under review.'
+                    : 'Your update has been received.',
+                  'amber',
+                );
+              }}
+              onSimulatePivotWebhook={async (missionId, recoveryState) => {
+                await runAction(
+                  () =>
+                    occApi.simulateWebhook({
+                      event_type: 'PIVOT_CONTINUITY_NOTICE',
+                      resource_id: missionId,
+                      recovery_state: recoveryState,
+                    }),
+                  'Mission Details Updated',
+                  'Please review and confirm your readiness on this mission.',
+                  'amber',
+                );
+              }}
+              onNavigateFinance={() => setActiveTab('finance')}
+            />
+          )}
+
+          {activeTab === 'finance' && (
+            <FinancialsOficView
+              kyc={kyc}
+              products={products}
+              accounts={accounts}
+              destinations={destinations}
+              wallet={wallet}
+              missionPayouts={missionPayouts}
+              withdrawals={withdrawals}
+              ledger={ledger}
+              permissions={me.permissions}
+              onAddKycParty={async (appId, payload) => {
+                await runAction(
+                  () => occApi.addKycParty(appId, payload),
+                  'Company Person Added',
+                  'Ownership details saved to your verification.',
+                  'blue',
+                );
+              }}
+              onSubmitKycEvidence={async (appId, ev) => {
+                await runAction(
+                  () => occApi.submitKycEvidence(appId, ev),
+                  'Document Attached',
+                  'Your supporting document has been added.',
+                  'blue',
+                );
+              }}
+              onSubmitKycToProvider={async (appId, payload) => {
+                await runAction(
+                  () => occApi.submitKycToProvider(appId, payload),
+                  'Verification Submitted',
+                  'Your company information has been submitted for verification.',
+                  'blue',
+                );
+              }}
+              onRefreshCompliance={async () => {
+                await runAction(
+                  () => occApi.refreshFinancialCompliance(),
+                  'Verification Update Requested',
+                  'Your financial verification is being reviewed.',
+                  'blue',
+                );
+              }}
+              onApplyDva={async (payload) => {
+                await runAction(
+                  () => occApi.applyDvaAccount(payload),
+                  'Application Submitted',
+                  'Your account application is being processed.',
+                  'blue',
+                );
+              }}
+              onRegisterDestination={async (payload) => {
+                await runAction(
+                  () => occApi.registerDestination(payload),
+                  'Bank Account Saved',
+                  'Verify your bank account before requesting withdrawals.',
+                  'amber',
+                );
+              }}
+              onVerifyDestination={async (id) => {
+                await runAction(
+                  () => occApi.verifyDestination(id),
+                  'Verification Started',
+                  'We are verifying your bank account details.',
+                  'blue',
+                );
+              }}
+              onRequestWithdrawal={async (payload) => {
+                await runAction(
+                  () => occApi.requestWithdrawal(payload),
+                  'Withdrawal Request Received',
+                  'Your withdrawal is being processed.',
+                  'blue',
+                );
+              }}
+              onCancelWithdrawal={async (id) => {
+                await runAction(
+                  () => occApi.cancelWithdrawal(id),
+                  'Withdrawal Cancelled',
+                  'Your available balance has been restored.',
+                  'amber',
+                );
+              }}
+              onSimulateWebhook={async (eventType, resourceId) => {
+                await runAction(
+                  () => occApi.simulateWebhook({ event_type: eventType, resource_id: resourceId }),
+                  'Update Confirmed',
+                  eventType.includes('TIMEOUT')
+                    ? 'We are checking the payment status with our payment partner.'
+                    : 'Your financial status has been updated.',
+                  eventType.includes('TIMEOUT') ? 'amber' : 'emerald',
+                );
+              }}
+            />
+          )}
+
+          {activeTab === 'activity' && (
+            <ActivityView
+              notifications={notifications}
+              auditEvents={auditEvents}
+              onMarkNotificationRead={(id) =>
+                runAction(
+                  () => occApi.markNotificationRead(id),
+                  'Update Marked Read',
+                  'Notification marked as read.',
+                  'blue',
+                )
+              }
+            />
+          )}
+        </main>
+      </div>
+
+      {authConfig?.sandbox_enabled && (
+        <TenantSwitcherModal
+          open={switcherOpen}
+          personas={personas}
+          activeUserId={me.user_id}
+          onSelectPersona={async (userId) => {
+            await occApi.switchSandboxPersona(userId);
+            await loadAllOperatorData();
+            showToast(
+              'Workspace Switched',
+              'You are now viewing this operator workspace.',
+              'blue',
+            );
+          }}
+          onOpenOnboarding={() => setOnboardingOpen(true)}
+          onClose={() => setSwitcherOpen(false)}
+        />
+      )}
+
+      <OnboardingWelcomeModal
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        onCompleted={async () => {
+          if (authConfig?.sandbox_enabled) {
+            const personaRes = await occApi.getSandboxPersonas();
+            setPersonas(personaRes.personas);
+          }
+          await loadAllOperatorData();
+          setActiveTab('overview');
+        }}
+      />
+
+      <DocumentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
+      />
+    </div>
+  );
+}

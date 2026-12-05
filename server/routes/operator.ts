@@ -1,0 +1,3165 @@
+import crypto from 'node:crypto';
+import { Router, type Response } from 'express';
+import {
+  hashPassword,
+  hasPermission,
+  issueSessionToken,
+  requireOperatorAuth,
+  ROLE_PERMISSIONS,
+  sendError,
+  sendSuccess,
+  verifyPassword,
+  verifySessionToken,
+  type AuthenticatedRequest,
+} from '../auth.ts';
+import {
+  computeClosureBlockers,
+  computeCrewCredentialState,
+  computeReadinessAndEligibility,
+  computeRestrictions,
+  envelopeAircraft,
+  envelopeBase,
+  envelopeDestination,
+  envelopeDocument,
+  envelopeDva,
+  envelopeKyc,
+  envelopeMission,
+  envelopeWithdrawal,
+  getOrganisationBalances,
+} from '../stateEngine.ts';
+import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
+import {
+  isMailerConfigured,
+  sendPasswordResetEmail,
+  sendTeamInvitationEmail,
+  sendVerificationEmail,
+} from '../services/mailer.ts';
+import { getPersistenceDiagnostics } from '../services/persistence.ts';
+import {
+  lookupOperatorAccessCode,
+  syncExternalAccessCodeEmailChange,
+  syncExternalAccessCodeRedemption,
+} from '../services/operatorAccessCodes.ts';
+import { isSupabaseConfigured } from '../services/supabase.ts';
+import {
+  aircraftDocumentUploadHandler,
+  analyzeCentralEndpointHandler,
+  crewDocumentUploadHandler,
+  getDocumentEventsHandler,
+  getDocumentExpirationsHandler,
+  getMissionComplianceHandler,
+  handleOptionalSingleFileUpload,
+  handleRequiredSingleFileUpload,
+  maintenanceRecordHandler,
+  missionEvidenceHandler,
+  operatorUploadEndpointHandler,
+  replaceDocumentMultipartOrJsonHandler,
+  serveSignedPrivateFileHandler,
+} from './documents.ts';
+import type {
+  HeartbeatStatus,
+  OperatorDocument,
+  OperatorRole,
+  PivotRecoveryState,
+} from '../types.ts';
+
+export const operatorRouter = Router();
+
+function hashPayload(body: unknown): string {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify(body ?? {}))
+    .digest('hex');
+}
+
+function checkIdempotency(
+  scopeKey: string,
+  req: AuthenticatedRequest,
+  res: Response,
+  requestId: string,
+): { replayed: boolean; cacheKey: string | null; payloadHash: string } {
+  const idempKey = String(req.headers['idempotency-key'] || (req.body && req.body.idempotency_key) || '').trim();
+  const payloadHash = hashPayload(req.body);
+  if (!idempKey) {
+    return { replayed: false, cacheKey: null, payloadHash };
+  }
+  const cacheKey = `${scopeKey}:${idempKey}`;
+  const existing = store.idempotencyCache.get(cacheKey);
+  if (existing) {
+    if (existing.payloadHash !== payloadHash) {
+      sendError(
+        res,
+        409,
+        'IDEMPOTENCY_KEY_REUSED',
+        'Idempotency-Key was reused with a materially different request payload.',
+        requestId,
+      );
+      return { replayed: true, cacheKey, payloadHash };
+    }
+    res.status(existing.status).json(existing.body);
+    return { replayed: true, cacheKey, payloadHash };
+  }
+  return { replayed: false, cacheKey, payloadHash };
+}
+
+function storeIdempotencyResponse(
+  cacheKey: string | null,
+  payloadHash: string,
+  status: number,
+  body: unknown,
+) {
+  if (cacheKey) {
+    store.idempotencyCache.set(cacheKey, { payloadHash, status, body });
+  }
+}
+
+// ============================================================================
+// 0. BLOCK ANY INTERNAL ENGINE PATHS EXPLICITLY (SECTION 20)
+// ============================================================================
+operatorRouter.all('/internal/*', (req: AuthenticatedRequest, res) => {
+  sendError(
+    res,
+    403,
+    'INTERNAL_ENGINE_FORBIDDEN',
+    'Internal ICC, ORM, Pivot, and Financial Operations endpoints are never exposed to operators.',
+    req.requestId,
+  );
+});
+
+// ============================================================================
+// 1. ACCESS-CODE VALIDATION, REGISTRATION, EMAIL VERIFICATION & AUTH (§3)
+// ============================================================================
+
+function isSandboxEnabled(): boolean {
+  return process.env.ALLOW_SANDBOX_MODE === 'true';
+}
+
+operatorRouter.get('/auth/config', (_req, res) => {
+  const diag = getPersistenceDiagnostics();
+  sendSuccess(res, 200, {
+    needs_bootstrap: !store.users.some((u) => u.is_platform_admin),
+    sandbox_enabled: isSandboxEnabled(),
+    mail_configured: isMailerConfigured(),
+    supabase_configured: isSupabaseConfigured(),
+    supabase_connected: diag.supabaseConnected,
+    schema_ready: diag.schemaReady,
+    storage_ready: diag.storageReady,
+  });
+});
+
+operatorRouter.get('/auth/access-codes/preview', (req, res) => {
+  if (!isSandboxEnabled()) {
+    sendError(res, 403, 'SANDBOX_DISABLED', 'Access code preview is disabled in production.');
+    return;
+  }
+  sendSuccess(res, 200, {
+    available_codes: store.accessCodes.map((c) => ({
+      code: c.code,
+      status: c.status,
+      intended_operator_name: c.intended_operator_name,
+      expires_at: c.expires_at,
+    })),
+  });
+});
+
+operatorRouter.post('/access-codes/validate', async (req: AuthenticatedRequest, res) => {
+  const code = String(req.body?.access_code || req.body?.code || '').trim();
+  const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
+  const match = await lookupOperatorAccessCode(code, email || undefined);
+
+  if (!match.matched || !match.record) {
+    const map: Record<string, { status: number; code: string; msg: string }> = {
+      EMAIL_REQUIRED: {
+        status: 400,
+        code: 'EMAIL_REQUIRED_FOR_ACCESS_CODE',
+        msg: 'Enter the email address matched to this access code.',
+      },
+      EMAIL_MISMATCH: {
+        status: 403,
+        code: 'ACCESS_CODE_EMAIL_MISMATCH',
+        msg: 'This access code does not match that email address.',
+      },
+      EMAIL_UPDATED_USE_NEW_LOGIN: {
+        status: 403,
+        code: 'EMAIL_UPDATED_USE_NEW_LOGIN',
+        msg: 'Your login email was updated after onboarding. Please sign in with your updated email.',
+      },
+      ALREADY_REDEEMED: {
+        status: 409,
+        code: 'ACCESS_CODE_ALREADY_REDEEMED',
+        msg: 'Single-use access code has already been redeemed.',
+      },
+      EXPIRED: {
+        status: 410,
+        code: 'ACCESS_CODE_EXPIRED',
+        msg: 'Access code has expired.',
+      },
+      REVOKED: {
+        status: 403,
+        code: 'ACCESS_CODE_REVOKED',
+        msg: 'Access code has been revoked.',
+      },
+    };
+    const err = map[match.reason || ''] || {
+      status: 404,
+      code: 'ACCESS_CODE_INVALID',
+      msg: 'Access code was not found.',
+    };
+    sendError(res, err.status, err.code, err.msg);
+    return;
+  }
+
+  // Never reveal introducing broker identity
+  sendSuccess(res, 200, {
+    valid: true,
+    operator_category: match.record.operator_category,
+    expires_at: match.record.expires_at,
+    existing_workspace: Boolean(match.existingOrganisationId),
+    registration_allowed: true,
+  });
+});
+
+operatorRouter.post('/auth/access-code/redeem', async (req: AuthenticatedRequest, res) => {
+  const code = String(req.body?.access_code || req.body?.code || '').trim();
+  const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
+  const match = await lookupOperatorAccessCode(code, email || undefined);
+  if (!match.matched || !match.record || match.existingOrganisationId) {
+    sendError(
+      res,
+      400,
+      'ACCESS_CODE_NOT_REDEEMABLE',
+      'Access code is invalid, mismatched, expired, or already redeemed.',
+    );
+    return;
+  }
+  sendSuccess(res, 200, {
+    valid: true,
+    code: match.record.code,
+    operator_category: match.record.operator_category,
+    expires_at: match.record.expires_at,
+    registration_allowed: true,
+  });
+});
+
+operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) => {
+  const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
+  const code = String(req.body?.access_code || req.body?.code || '').trim();
+
+  if (!email || !code) {
+    sendError(
+      res,
+      400,
+      'INVALID_ACCESS_LOGIN_INPUT',
+      'Your onboarding email and access code are both required.',
+    );
+    return;
+  }
+
+  const match = await lookupOperatorAccessCode(code, email);
+  if (!match.matched || !match.record) {
+    const map: Record<string, { status: number; code: string; msg: string }> = {
+      EMAIL_MISMATCH: {
+        status: 403,
+        code: 'ACCESS_CODE_EMAIL_MISMATCH',
+        msg: 'The email address does not match this access code.',
+      },
+      EMAIL_UPDATED_USE_NEW_LOGIN: {
+        status: 403,
+        code: 'EMAIL_UPDATED_USE_NEW_LOGIN',
+        msg: 'Your login email has already been changed since onboarding. Sign in with your updated email and password.',
+      },
+      ALREADY_REDEEMED: {
+        status: 409,
+        code: 'ACCESS_CODE_ALREADY_REDEEMED',
+        msg: 'This access code has already been redeemed.',
+      },
+      EXPIRED: {
+        status: 410,
+        code: 'ACCESS_CODE_EXPIRED',
+        msg: 'This access code has expired.',
+      },
+      REVOKED: {
+        status: 403,
+        code: 'ACCESS_CODE_REVOKED',
+        msg: 'This access code has been revoked.',
+      },
+    };
+    const err = map[match.reason || ''] || {
+      status: 401,
+      code: 'ACCESS_CODE_INVALID',
+      msg: 'Invalid email or access code.',
+    };
+    sendError(res, err.status, err.code, err.msg);
+    return;
+  }
+
+  // Returning operator signing in via their active email + access code
+  if (match.existingOrganisationId && match.existingUserId) {
+    const user = store.users.find((u) => u.id === match.existingUserId);
+    const membership = store.memberships.find(
+      (m) =>
+        m.user_id === match.existingUserId &&
+        m.organisation_id === match.existingOrganisationId &&
+        m.status === 'ACTIVE',
+    );
+    if (!user || !membership) {
+      sendError(res, 403, 'MEMBERSHIP_REVOKED', 'Membership is not active.');
+      return;
+    }
+
+    const token = issueSessionToken(
+      user.id,
+      membership.organisation_id,
+      req.headers['user-agent'],
+    );
+    sendSuccess(res, 200, {
+      token,
+      is_new_workspace: false,
+      user: {
+        id: user.id,
+        email: user.email,
+        full_name: user.full_name,
+        role: membership.role,
+        organisation_id: membership.organisation_id,
+        is_platform_admin: false,
+        password_configured: Boolean(user.password_configured),
+      },
+    });
+    return;
+  }
+
+  if (store.users.some((u) => u.email.toLowerCase() === email)) {
+    sendError(
+      res,
+      409,
+      'EMAIL_ALREADY_REGISTERED',
+      'This email is already registered to an operator account. Sign in with your email and password.',
+    );
+    return;
+  }
+
+  const orgId = `org_${crypto.randomUUID().slice(0, 8)}`;
+  const userId = `usr_${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const fullName = match.metadata?.fullName || email.split('@')[0] || 'Operator Owner';
+  const legalName =
+    match.metadata?.companyName ||
+    match.metadata?.operatorName ||
+    'Airline Operator (Setup Pending)';
+  const registrationNumber =
+    match.metadata?.registrationNumber ||
+    `PENDING-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+
+  match.record.status = 'REDEEMED';
+  match.record.redeemed_at = now;
+  match.record.redeemed_by_email = email;
+  match.record.organisation_id = orgId;
+  await syncExternalAccessCodeRedemption(match.record, orgId, email);
+
+  store.organisations.push({
+    id: orgId,
+    uuid: crypto.randomUUID(),
+    legal_name: legalName,
+    trading_name: legalName,
+    registration_number: registrationNumber,
+    incorporation_country: 'PENDING',
+    registered_address: 'Pending Profile Completion',
+    operational_address: 'Pending Profile Completion',
+    business_email: email,
+    business_phone: match.metadata?.phone || '',
+    website: '',
+    aoc_number: 'PENDING',
+    operating_jurisdictions: [],
+    authorised_representatives: [fullName],
+    beneficial_owners_summary: 'Pending OFIC KYC disclosure',
+    standing: 'ONBOARDING',
+    onboarded_by_broker_id: match.record.broker_id,
+    earned_broker_attribution_id: null,
+    broker_attribution_status: match.record.broker_id ? 'PENDING_QUALIFICATION' : 'NOT_REFERRED',
+    broker_commission_status: 'NOT_ENTITLED',
+    closure_status: 'NONE',
+    closure_reason: null,
+    closure_requested_effective_date: null,
+    closure_blockers: [],
+    updated_at: now,
+  });
+
+  store.users.push({
+    id: userId,
+    email,
+    first_name: fullName.split(' ')[0] || 'Operator',
+    last_name: fullName.split(' ').slice(1).join(' ') || 'User',
+    full_name: fullName,
+    phone: match.metadata?.phone || '',
+    password_hash: hashPassword(crypto.randomBytes(24).toString('hex')),
+    password_configured: false,
+    onboarding_email: email,
+    auth_source: 'ACCESS_CODE',
+    email_verified: true,
+    email_verify_token: null,
+    password_reset_token: null,
+    mfa_enabled: false,
+    created_at: now,
+  });
+
+  store.memberships.push({
+    id: `mem_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: orgId,
+    user_id: userId,
+    role: 'ORG_OWNER',
+    status: 'ACTIVE',
+    invited_by: null,
+    created_at: now,
+  });
+
+  store.kycApplications.push({
+    id: `kyc_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: orgId,
+    provider_code: 'OFIC_SUMSUB_CORP',
+    provider_name: 'Sumsub Corporate KYB',
+    status: 'NOT_STARTED',
+    jurisdiction_code: 'NG',
+    legal_entity_name: legalName,
+    registration_number: registrationNumber,
+    application_purpose: 'OPERATOR_DVA',
+    parties: [],
+    source_of_funds: '',
+    evidence_refs: [],
+    provider_reference: null,
+    additional_info_request: null,
+    rejection_reason: null,
+    submitted_at: null,
+    decided_at: null,
+    expires_at: null,
+    updated_at: now,
+  });
+
+  createAuditEvent({
+    request_id: req.requestId || 'req_code_login',
+    correlation_id: `CODE-${orgId}`,
+    actor_id: userId,
+    actor_role: 'ORG_OWNER',
+    organisation_id: orgId,
+    resource_id: orgId,
+    event_type: 'OPERATOR_AUTHENTICATED_WITH_ACCESS_CODE',
+    previous_state: 'INVITED',
+    resulting_state: 'ACTIVE_SESSION',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  const token = issueSessionToken(userId, orgId, req.headers['user-agent']);
+  sendSuccess(res, 200, {
+    token,
+    is_new_workspace: true,
+    user: {
+      id: userId,
+      email,
+      full_name: fullName,
+      role: 'ORG_OWNER',
+      organisation_id: orgId,
+      is_platform_admin: false,
+      password_configured: false,
+    },
+  });
+});
+
+operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => {
+  const idemp = checkIdempotency('public_register', req, res, 'req_reg');
+  if (idemp.replayed) return;
+
+  const code = String(req.body?.access_code || req.body?.code || '').trim();
+  const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const firstName = String(req.body?.first_name || '').trim();
+  const lastName = String(req.body?.last_name || '').trim();
+  const fullName = String(req.body?.full_name || `${firstName} ${lastName}`.trim()).trim();
+  const phone = String(req.body?.phone || '');
+  const legalName = String(req.body?.legal_name || `${fullName} Aviation Ltd`).trim();
+  const registrationNumber = String(req.body?.registration_number || `RC-${Math.floor(1000000 + Math.random() * 8999999)}`).trim();
+
+  if (!code || !email || !fullName || password.length < 8) {
+    sendError(
+      res,
+      400,
+      'INVALID_REGISTRATION_INPUT',
+      'Access code, email, full name, and password (min 8 chars) are required.',
+    );
+    return;
+  }
+
+  const match = await lookupOperatorAccessCode(code, email);
+  if (!match.matched || !match.record || match.existingOrganisationId) {
+    if (match.reason === 'EMAIL_MISMATCH') {
+      sendError(
+        res,
+        403,
+        'ACCESS_CODE_EMAIL_MISMATCH',
+        'This invitation code was issued for a different operator email address.',
+      );
+      return;
+    }
+    sendError(res, 400, 'ACCESS_CODE_NOT_REDEEMABLE', 'Access code is invalid, expired, or already redeemed.');
+    return;
+  }
+  const accessRecord = match.record;
+
+  if (store.organisations.some((o) => o.registration_number.toLowerCase() === registrationNumber.toLowerCase())) {
+    sendError(res, 409, 'DUPLICATE_CORPORATE_IDENTITY', 'Corporate registration number already exists.');
+    return;
+  }
+  if (store.users.some((u) => u.email.toLowerCase() === email)) {
+    sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'Email address is already registered.');
+    return;
+  }
+
+  const orgId = `org_${crypto.randomUUID().slice(0, 8)}`;
+  const userId = `usr_${crypto.randomUUID().slice(0, 8)}`;
+  const verifyToken = `VRF-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  const now = new Date().toISOString();
+
+  accessRecord.status = 'REDEEMED';
+  accessRecord.redeemed_at = now;
+  accessRecord.redeemed_by_email = email;
+  accessRecord.organisation_id = orgId;
+  await syncExternalAccessCodeRedemption(accessRecord, orgId, email);
+
+  store.organisations.push({
+    id: orgId,
+    uuid: crypto.randomUUID(),
+    legal_name: legalName,
+    trading_name: legalName,
+    registration_number: registrationNumber,
+    incorporation_country: 'PENDING',
+    registered_address: 'Pending Profile Completion',
+    operational_address: 'Pending Profile Completion',
+    business_email: email,
+    business_phone: phone,
+    website: '',
+    aoc_number: 'PENDING',
+    operating_jurisdictions: [],
+    authorised_representatives: [fullName],
+    beneficial_owners_summary: 'Pending OFIC KYC disclosure',
+    standing: 'ONBOARDING',
+    onboarded_by_broker_id: accessRecord.broker_id,
+    earned_broker_attribution_id: null,
+    broker_attribution_status: accessRecord.broker_id ? 'PENDING_QUALIFICATION' : 'NOT_REFERRED',
+    broker_commission_status: 'NOT_ENTITLED',
+    closure_status: 'NONE',
+    closure_reason: null,
+    closure_requested_effective_date: null,
+    closure_blockers: [],
+    updated_at: now,
+  });
+
+  store.users.push({
+    id: userId,
+    email,
+    first_name: firstName || fullName.split(' ')[0] || 'Operator',
+    last_name: lastName || fullName.split(' ').slice(1).join(' ') || 'User',
+    full_name: fullName,
+    phone,
+    password_hash: hashPassword(password),
+    password_configured: true,
+    onboarding_email: email,
+    auth_source: 'ACCESS_CODE',
+    email_verified: false,
+    email_verify_token: verifyToken,
+    password_reset_token: null,
+    mfa_enabled: false,
+    created_at: now,
+  });
+
+  store.memberships.push({
+    id: `mem_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: orgId,
+    user_id: userId,
+    role: 'ORG_OWNER',
+    status: 'ACTIVE',
+    invited_by: null,
+    created_at: now,
+  });
+
+  store.kycApplications.push({
+    id: `kyc_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: orgId,
+    provider_code: 'OFIC_SUMSUB_CORP',
+    provider_name: 'Sumsub Corporate KYB',
+    status: 'NOT_STARTED',
+    jurisdiction_code: 'NG',
+    legal_entity_name: legalName,
+    registration_number: registrationNumber,
+    application_purpose: 'OPERATOR_DVA',
+    parties: [],
+    source_of_funds: '',
+    evidence_refs: [],
+    provider_reference: null,
+    additional_info_request: null,
+    rejection_reason: null,
+    submitted_at: null,
+    decided_at: null,
+    expires_at: null,
+    updated_at: now,
+  });
+
+  createAuditEvent({
+    request_id: 'req_reg',
+    correlation_id: `REG-${orgId}`,
+    actor_id: userId,
+    actor_role: 'ORG_OWNER',
+    organisation_id: orgId,
+    resource_id: orgId,
+    event_type: 'OPERATOR_REGISTERED_WITH_ACCESS_CODE',
+    previous_state: 'UNREGISTERED',
+    resulting_state: 'EMAIL_VERIFICATION_PENDING',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  const mailRes = await sendVerificationEmail({
+    to: email,
+    fullName,
+    organisationName: legalName,
+    verificationToken: verifyToken,
+  });
+
+  const body = {
+    success: true,
+    data: {
+      user_id: userId,
+      organisation_id: orgId,
+      email,
+      verification_required: true,
+      mail_dispatched: mailRes.dispatched,
+      ...(isSandboxEnabled() && !mailRes.dispatched
+        ? { verification_token_preview: verifyToken }
+        : {}),
+      account_status: 'EMAIL_VERIFICATION_PENDING',
+    },
+    meta: { request_id: 'req_reg', timestamp: now },
+  };
+  storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 201, body);
+  res.status(201).json(body);
+});
+
+operatorRouter.post('/auth/verify-email', (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const token = String(req.body?.verification_token || req.body?.token || '').trim();
+  const user = store.users.find(
+    (u) => (!email || u.email === email) && u.email_verify_token === token,
+  );
+  if (!user || !token) {
+    sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Verification token is invalid or expired.');
+    return;
+  }
+
+  user.email_verified = true;
+  user.email_verify_token = null;
+  const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
+  if (!membership) {
+    sendError(res, 403, 'NO_ACTIVE_MEMBERSHIP', 'No active organisation membership found.');
+    return;
+  }
+
+  const sessionToken = issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
+  sendSuccess(res, 200, {
+    status: 'EMAIL_VERIFIED',
+    token: sessionToken,
+    organisation_id: membership.organisation_id,
+    role: membership.role,
+  });
+});
+
+operatorRouter.post('/auth/resend-verification', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const user = store.users.find((u) => u.email === email && !u.email_verified);
+  if (!user) {
+    sendSuccess(res, 200, { sent: true, mail_dispatched: false });
+    return;
+  }
+  user.email_verify_token = `VRF-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  const membership = store.memberships.find((m) => m.user_id === user.id);
+  const org = membership ? store.organisations.find((o) => o.id === membership.organisation_id) : null;
+  const mailRes = await sendVerificationEmail({
+    to: user.email,
+    fullName: user.full_name,
+    organisationName: org?.legal_name || '15D Wings Operator',
+    verificationToken: user.email_verify_token,
+  });
+  sendSuccess(res, 200, {
+    sent: true,
+    mail_dispatched: mailRes.dispatched,
+    ...(isSandboxEnabled() && !mailRes.dispatched
+      ? { verification_token_preview: user.email_verify_token }
+      : {}),
+  });
+});
+
+operatorRouter.post('/auth/login', (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const user = store.users.find((u) => u.email === email);
+  if (!user || !verifyPassword(password, user.password_hash)) {
+    sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
+    return;
+  }
+  if (!user.email_verified) {
+    sendError(res, 403, 'EMAIL_NOT_VERIFIED', 'Complete email verification before signing in.');
+    return;
+  }
+  const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
+  if (!membership && !user.is_platform_admin) {
+    sendError(res, 403, 'MEMBERSHIP_REVOKED', 'Membership is not active.');
+    return;
+  }
+  const orgId = membership?.organisation_id || '__PLATFORM__';
+  const role = membership?.role || 'ORG_OWNER';
+  const token = issueSessionToken(user.id, orgId, req.headers['user-agent']);
+  sendSuccess(res, 200, {
+    token,
+    user: {
+      id: user.id,
+      email: user.email,
+      full_name: user.full_name,
+      role,
+      organisation_id: orgId,
+      is_platform_admin: Boolean(user.is_platform_admin),
+    },
+  });
+});
+
+operatorRouter.post('/auth/refresh', (req, res) => {
+  const authHeader = req.headers.authorization;
+  const oldToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const parsed = verifySessionToken(oldToken);
+  if (!parsed) {
+    sendError(res, 401, 'INVALID_REFRESH_SESSION', 'Valid active session token required.');
+    return;
+  }
+  const newToken = issueSessionToken(parsed.uid, parsed.orgId, req.headers['user-agent']);
+  sendSuccess(res, 200, { token: newToken });
+});
+
+operatorRouter.post('/auth/forgot-password', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const user = store.users.find((u) => u.email === email);
+  let mailDispatched = false;
+  if (user) {
+    user.password_reset_token = `RST-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const mailRes = await sendPasswordResetEmail({
+      to: user.email,
+      fullName: user.full_name,
+      resetToken: user.password_reset_token,
+    });
+    mailDispatched = mailRes.dispatched;
+  }
+  sendSuccess(res, 200, {
+    mail_dispatched: mailDispatched,
+    message: 'If the account exists, recovery instructions have been sent to your email.',
+  });
+});
+
+operatorRouter.post('/auth/reset-password', (req, res) => {
+  const token = String(req.body?.reset_token || '').trim();
+  const newPassword = String(req.body?.new_password || '');
+  const user = store.users.find((u) => u.password_reset_token === token);
+  if (!user || !token || newPassword.length < 8) {
+    sendError(res, 400, 'INVALID_RESET_REQUEST', 'Invalid reset token or password too short.');
+    return;
+  }
+  user.password_hash = hashPassword(newPassword);
+  user.password_reset_token = null;
+  user.email_verified = true;
+  sendSuccess(res, 200, { password_reset: true });
+});
+
+operatorRouter.get('/auth/sandbox-personas', (_req, res) => {
+  if (!isSandboxEnabled()) {
+    sendError(res, 403, 'SANDBOX_DISABLED', 'Sandbox personas are disabled.');
+    return;
+  }
+  sendSuccess(res, 200, {
+    personas: store.memberships
+      .filter((m) => m.status === 'ACTIVE')
+      .map((m) => {
+        const u = store.users.find((usr) => usr.id === m.user_id);
+        const org = store.organisations.find((o) => o.id === m.organisation_id);
+        return {
+          user_id: m.user_id,
+          full_name: u?.full_name ?? 'Operator User',
+          email: u?.email ?? '',
+          role: m.role,
+          organisation_id: m.organisation_id,
+          organisation_name: org?.trading_name ?? m.organisation_id,
+          standing: org?.standing ?? 'ACTIVE',
+        };
+      }),
+  });
+});
+
+operatorRouter.post('/auth/switch-sandbox', (req, res) => {
+  if (!isSandboxEnabled()) {
+    sendError(res, 403, 'SANDBOX_DISABLED', 'Sandbox persona switching is disabled.');
+    return;
+  }
+  const requestedUserId = String(req.body?.user_id || 'usr_meridian_owner');
+  const user = store.users.find((u) => u.id === requestedUserId);
+  if (!user) {
+    sendError(res, 404, 'SANDBOX_USER_NOT_FOUND', 'Sandbox user not found.');
+    return;
+  }
+  const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
+  if (!membership) {
+    sendError(res, 403, 'MEMBERSHIP_NOT_ACTIVE', 'Sandbox membership is not active.');
+    return;
+  }
+  const token = issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
+  sendSuccess(res, 200, {
+    token,
+    organisation_id: membership.organisation_id,
+    role: membership.role,
+    user: { id: user.id, email: user.email, full_name: user.full_name },
+  });
+});
+
+// ============================================================================
+// PROTECTED OPERATOR API ROUTES
+// ============================================================================
+operatorRouter.use(requireOperatorAuth);
+
+operatorRouter.post('/auth/logout', (req: AuthenticatedRequest, res) => {
+  if (req.auth) {
+    store.revokedSessionIds.add(req.auth.sessionId);
+    const s = store.sessions.find((item) => item.sid === req.auth!.sessionId);
+    if (s) s.revoked = true;
+  }
+  sendSuccess(res, 200, { status: 'LOGGED_OUT' }, req.requestId);
+});
+
+// ============================================================================
+// 2. AUTHENTICATED USER, ORGANISATION, SESSIONS & SECURITY (§3.6, §3.7, §18)
+// ============================================================================
+
+operatorRouter.post('/auth/change-email', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const user = store.users.find((u) => u.id === auth.userId);
+  if (!user) {
+    sendError(res, 404, 'USER_NOT_FOUND', 'User account not found.', req.requestId);
+    return;
+  }
+
+  const newEmail = String(req.body?.new_email || req.body?.email || '').trim().toLowerCase();
+  const currentPassword = String(req.body?.current_password || '');
+  const updateBusinessEmail = req.body?.update_business_email !== false;
+
+  if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+    sendError(res, 400, 'INVALID_EMAIL', 'Please provide a valid email address.', req.requestId);
+    return;
+  }
+
+  if (user.email.toLowerCase() === newEmail) {
+    sendError(
+      res,
+      400,
+      'SAME_EMAIL',
+      'New email address matches your current sign-in email.',
+      req.requestId,
+    );
+    return;
+  }
+
+  const hasPasswordConfigured = user.password_configured !== false && user.auth_source !== 'ACCESS_CODE'
+    ? true
+    : Boolean(user.password_configured);
+
+  if (hasPasswordConfigured && !verifyPassword(currentPassword, user.password_hash)) {
+    sendError(
+      res,
+      401,
+      'INVALID_PASSWORD',
+      'Enter your current password to confirm changing your sign-in email.',
+      req.requestId,
+    );
+    return;
+  }
+
+  if (store.users.some((u) => u.id !== user.id && u.email.toLowerCase() === newEmail)) {
+    sendError(
+      res,
+      409,
+      'EMAIL_ALREADY_REGISTERED',
+      'Another account is already using that email address.',
+      req.requestId,
+    );
+    return;
+  }
+
+  const previousEmail = user.email;
+  const now = new Date().toISOString();
+  user.email = newEmail;
+  user.email_verified = true;
+  user.email_verify_token = null;
+
+  const org = store.organisations.find((o) => o.id === auth.organisationId);
+  if (org && updateBusinessEmail) {
+    org.business_email = newEmail;
+    org.updated_at = now;
+  }
+
+  if (org) {
+    for (const ac of store.accessCodes) {
+      if (ac.organisation_id === org.id) {
+        ac.redeemed_by_email = newEmail;
+      }
+    }
+    await syncExternalAccessCodeEmailChange(org.id, newEmail);
+  }
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `EMAIL-${user.id}`,
+    actor_id: user.id,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: user.id,
+    event_type: 'OPERATOR_EMAIL_CHANGED',
+    previous_state: previousEmail,
+    resulting_state: newEmail,
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  sendSuccess(
+    res,
+    200,
+    {
+      email: user.email,
+      previous_email: previousEmail,
+      organisation_business_email: org?.business_email || null,
+    },
+    req.requestId,
+  );
+});
+
+operatorRouter.post('/auth/set-password', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const user = store.users.find((u) => u.id === auth.userId);
+  if (!user) {
+    sendError(res, 404, 'USER_NOT_FOUND', 'User account not found.', req.requestId);
+    return;
+  }
+
+  const currentPassword = String(req.body?.current_password || '');
+  const newPassword = String(req.body?.new_password || '');
+  if (newPassword.length < 8) {
+    sendError(
+      res,
+      400,
+      'INVALID_PASSWORD',
+      'New password must be at least 8 characters.',
+      req.requestId,
+    );
+    return;
+  }
+
+  const hasPasswordConfigured =
+    user.password_configured === true ||
+    (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
+
+  if (hasPasswordConfigured && !verifyPassword(currentPassword, user.password_hash)) {
+    sendError(
+      res,
+      401,
+      'INVALID_PASSWORD',
+      'Your current password is incorrect.',
+      req.requestId,
+    );
+    return;
+  }
+
+  user.password_hash = hashPassword(newPassword);
+  user.password_configured = true;
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `PWD-${user.id}`,
+    actor_id: user.id,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: user.id,
+    event_type: 'OPERATOR_PASSWORD_UPDATED',
+    previous_state: hasPasswordConfigured ? 'PASSWORD_SET' : 'ACCESS_CODE_ONLY',
+    resulting_state: 'PASSWORD_SET',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  sendSuccess(res, 200, { password_configured: true }, req.requestId);
+});
+
+operatorRouter.get('/me', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const user = store.users.find((u) => u.id === auth.userId)!;
+  const org = store.organisations.find((o) => o.id === auth.organisationId);
+  const passwordConfigured =
+    user.password_configured === true ||
+    (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
+
+  sendSuccess(
+    res,
+    200,
+    {
+      user_id: user.id,
+      operator_id: org?.id || '__PLATFORM__',
+      organisation_id: org?.id || '__PLATFORM__',
+      organisation_name: org?.legal_name || '15D Wings Operations Control',
+      email: user.email,
+      onboarding_email: user.onboarding_email || null,
+      password_configured: passwordConfigured,
+      full_name: user.full_name,
+      email_verified: user.email_verified,
+      mfa_enabled: user.mfa_enabled,
+      account_status: org?.standing || 'ACTIVE',
+      role: auth.role,
+      permissions: auth.permissions,
+      is_platform_admin: Boolean(user.is_platform_admin),
+    },
+    req.requestId,
+  );
+});
+
+operatorRouter.get('/permissions', (req: AuthenticatedRequest, res) => {
+  sendSuccess(
+    res,
+    200,
+    { role: req.auth!.role, permissions: req.auth!.permissions, role_matrix: ROLE_PERMISSIONS },
+    req.requestId,
+  );
+});
+
+const getOrgHandler = (req: AuthenticatedRequest, res: Response) => {
+  const auth = req.auth!;
+  const org = store.organisations.find((o) => o.id === auth.organisationId);
+  if (!org) {
+    sendError(res, 404, 'ORGANISATION_NOT_FOUND', 'Organisation record not found.', req.requestId);
+    return;
+  }
+  sendSuccess(
+    res,
+    200,
+    {
+      resource_id: org.id,
+      status: org.standing,
+      permitted_actions: hasPermission(auth, 'EDIT_ORGANISATION') ? ['UPDATE_PROFILE'] : [],
+      required_actions: org.standing === 'ONBOARDING' ? ['COMPLETE_ORGANISATION_PROFILE'] : [],
+      restriction: org.standing === 'RESTRICTED' ? 'Active compliance restrictions present.' : null,
+      operator_actionable_reason:
+        org.standing === 'ACTIVE'
+          ? 'Organisation active. Material corporate edits trigger compliance review.'
+          : 'Organisation requires onboarding completion or restriction resolution.',
+      deadline: null,
+      last_updated_at: org.updated_at,
+      data: org,
+    },
+    req.requestId,
+  );
+};
+
+const patchOrgHandler = (req: AuthenticatedRequest, res: Response) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'EDIT_ORGANISATION')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot modify organisation profile.', req.requestId);
+    return;
+  }
+  const org = store.organisations.find((o) => o.id === auth.organisationId)!;
+  const prevStanding = org.standing;
+  const fields = [
+    'trading_name',
+    'incorporation_country',
+    'registered_address',
+    'operational_address',
+    'business_email',
+    'business_phone',
+    'website',
+    'aoc_number',
+  ] as const;
+  for (const key of fields) {
+    if (typeof req.body?.[key] === 'string') {
+      org[key] = req.body[key].trim();
+    }
+  }
+  if (Array.isArray(req.body?.operating_jurisdictions)) {
+    org.operating_jurisdictions = req.body.operating_jurisdictions.map(String);
+  }
+  org.updated_at = new Date().toISOString();
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `ORG-${org.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: org.id,
+    resource_id: org.id,
+    event_type: 'ORGANISATION_PROFILE_UPDATED',
+    previous_state: prevStanding,
+    resulting_state: org.standing,
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  sendSuccess(res, 200, org, req.requestId);
+};
+
+operatorRouter.get('/organisation', getOrgHandler);
+operatorRouter.patch('/organisation', patchOrgHandler);
+operatorRouter.get('/profile', getOrgHandler);
+operatorRouter.patch('/profile', patchOrgHandler);
+
+// Organisation Users & Memberships (§18.3)
+const listMembersHandler = (req: AuthenticatedRequest, res: Response) => {
+  const auth = req.auth!;
+  const items = store.memberships
+    .filter((m) => m.organisation_id === auth.organisationId)
+    .map((m) => {
+      const u = store.users.find((usr) => usr.id === m.user_id);
+      return {
+        id: m.id,
+        user_id: m.user_id,
+        email: u?.email ?? '',
+        full_name: u?.full_name ?? '',
+        role: m.role,
+        status: m.status,
+        mfa_enabled: u?.mfa_enabled ?? false,
+        created_at: m.created_at,
+      };
+    });
+  sendSuccess(
+    res,
+    200,
+    {
+      permitted_actions: hasPermission(auth, 'MANAGE_MEMBERS')
+        ? ['INVITE_MEMBER', 'UPDATE_MEMBER_ROLE', 'REMOVE_MEMBER']
+        : [],
+      items,
+    },
+    req.requestId,
+  );
+};
+
+const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'MANAGE_MEMBERS')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Insufficient permission to invite users.', req.requestId);
+    return;
+  }
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const fullName = String(req.body?.full_name || '').trim();
+  const role = String(req.body?.role || 'READ_ONLY') as OperatorRole;
+  if (!email || !fullName || !(role in ROLE_PERMISSIONS)) {
+    sendError(res, 400, 'INVALID_MEMBER_PAYLOAD', 'Valid email, full name, and role are required.', req.requestId);
+    return;
+  }
+  let user = store.users.find((u) => u.email === email);
+  const setupToken = `RST-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  if (!user) {
+    user = {
+      id: `usr_${crypto.randomUUID().slice(0, 8)}`,
+      email,
+      first_name: fullName.split(' ')[0] || 'Member',
+      last_name: fullName.split(' ').slice(1).join(' ') || 'User',
+      full_name: fullName,
+      phone: '',
+      password_hash: hashPassword(crypto.randomBytes(16).toString('hex')),
+      email_verified: true,
+      email_verify_token: null,
+      password_reset_token: setupToken,
+      mfa_enabled: false,
+      created_at: new Date().toISOString(),
+    };
+    store.users.push(user);
+  }
+  const existing = store.memberships.find(
+    (m) => m.organisation_id === auth.organisationId && m.user_id === user.id && m.status !== 'REVOKED',
+  );
+  if (existing) {
+    sendError(res, 409, 'MEMBER_ALREADY_EXISTS', 'User already belongs to this organisation.', req.requestId);
+    return;
+  }
+  const membership = {
+    id: `mem_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: auth.organisationId,
+    user_id: user.id,
+    role,
+    status: 'ACTIVE' as const,
+    invited_by: auth.userId,
+    created_at: new Date().toISOString(),
+  };
+  store.memberships.push(membership);
+
+  const org = store.organisations.find((o) => o.id === auth.organisationId);
+  await sendTeamInvitationEmail({
+    to: email,
+    fullName,
+    organisationName: org?.legal_name || '15D Wings Operator',
+    role,
+    invitedBy: auth.fullName,
+    resetToken: user.password_reset_token || setupToken,
+  });
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `MEM-${membership.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: membership.id,
+    event_type: 'MEMBER_INVITED',
+    previous_state: 'NONE',
+    resulting_state: `ACTIVE:${role}`,
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+  sendSuccess(res, 201, membership, req.requestId);
+};
+
+operatorRouter.get('/members', listMembersHandler);
+operatorRouter.post('/members/invite', inviteMemberHandler);
+operatorRouter.get('/organisation/users', listMembersHandler);
+operatorRouter.post('/organisation/users/invitations', inviteMemberHandler);
+
+operatorRouter.patch('/members/:id', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'MANAGE_MEMBERS')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Insufficient permission.', req.requestId);
+    return;
+  }
+  const membership = store.memberships.find(
+    (m) => m.id === req.params.id && m.organisation_id === auth.organisationId,
+  );
+  if (!membership) {
+    sendError(res, 404, 'MEMBER_NOT_FOUND', 'Organisation member not found.', req.requestId);
+    return;
+  }
+  const prev = `${membership.status}:${membership.role}`;
+  if (req.body?.role && req.body.role in ROLE_PERMISSIONS) {
+    if (membership.user_id === auth.userId && req.body.role !== auth.role) {
+      sendError(res, 403, 'SELF_ROLE_MODIFICATION_FORBIDDEN', 'Users cannot elevate or modify their own role.', req.requestId);
+      return;
+    }
+    membership.role = req.body.role as OperatorRole;
+  }
+  if (req.body?.status === 'REVOKED' || req.body?.status === 'SUSPENDED' || req.body?.status === 'ACTIVE') {
+    if (membership.user_id === auth.userId && req.body.status !== 'ACTIVE') {
+      sendError(res, 400, 'CANNOT_REVOKE_SELF', 'Users cannot revoke their own membership.', req.requestId);
+      return;
+    }
+    membership.status = req.body.status;
+  }
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `MEM-${membership.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: membership.id,
+    event_type: 'MEMBER_UPDATED',
+    previous_state: prev,
+    resulting_state: `${membership.status}:${membership.role}`,
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+  sendSuccess(res, 200, membership, req.requestId);
+});
+
+// Sessions & Security Controls (§18.1–§18.2)
+operatorRouter.get('/sessions', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const items = store.sessions.filter(
+    (s) => s.user_id === auth.userId && s.organisation_id === auth.organisationId && !s.revoked,
+  );
+  sendSuccess(res, 200, items, req.requestId);
+});
+
+operatorRouter.delete('/sessions/:session_id', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const sess = store.sessions.find(
+    (s) => s.sid === req.params.session_id && s.user_id === auth.userId,
+  );
+  if (!sess) {
+    sendError(res, 404, 'SESSION_NOT_FOUND', 'Session not found.', req.requestId);
+    return;
+  }
+  sess.revoked = true;
+  store.revokedSessionIds.add(sess.sid);
+  sendSuccess(res, 200, { revoked: true, session_id: sess.sid }, req.requestId);
+});
+
+operatorRouter.get('/security/status', (req: AuthenticatedRequest, res) => {
+  const user = store.users.find((u) => u.id === req.auth!.userId)!;
+  sendSuccess(
+    res,
+    200,
+    { mfa_enabled: user.mfa_enabled, email_verified: user.email_verified },
+    req.requestId,
+  );
+});
+
+operatorRouter.post('/security/enable-mfa', (req: AuthenticatedRequest, res) => {
+  const user = store.users.find((u) => u.id === req.auth!.userId)!;
+  user.mfa_enabled = true;
+  sendSuccess(res, 200, { mfa_enabled: true }, req.requestId);
+});
+
+operatorRouter.post('/security/disable-mfa', (req: AuthenticatedRequest, res) => {
+  const user = store.users.find((u) => u.id === req.auth!.userId)!;
+  user.mfa_enabled = false;
+  sendSuccess(res, 200, { mfa_enabled: false }, req.requestId);
+});
+
+operatorRouter.post('/security/change-password', (req: AuthenticatedRequest, res) => {
+  const user = store.users.find((u) => u.id === req.auth!.userId)!;
+  const currentPassword = String(req.body?.current_password || '');
+  const newPassword = String(req.body?.new_password || '');
+  if (!verifyPassword(currentPassword, user.password_hash) || newPassword.length < 8) {
+    sendError(res, 400, 'INVALID_PASSWORD_CHANGE', 'Current password invalid or new password under 8 characters.', req.requestId);
+    return;
+  }
+  user.password_hash = hashPassword(newPassword);
+  sendSuccess(res, 200, { password_updated: true }, req.requestId);
+});
+
+// ============================================================================
+// 3. ONBOARDING, DOCUMENTS, VERIFICATION, BASES, FLEET, PERSONNEL (§4–§5)
+// ============================================================================
+
+const onboardingHandler = (req: AuthenticatedRequest, res: Response) => {
+  const auth = req.auth!;
+  const summary = computeReadinessAndEligibility(auth.organisationId);
+  sendSuccess(res, 200, summary, req.requestId);
+};
+
+operatorRouter.get('/onboarding', onboardingHandler);
+operatorRouter.get('/onboarding/status', onboardingHandler);
+
+operatorRouter.get('/verification/status', (req: AuthenticatedRequest, res) => {
+  const summary = computeReadinessAndEligibility(req.auth!.organisationId);
+  sendSuccess(
+    res,
+    200,
+    {
+      aviation_compliance_status: summary.aviation_compliance_status,
+      sections: summary.sections,
+      restrictions: summary.restrictions,
+    },
+    req.requestId,
+  );
+});
+
+operatorRouter.post('/verification/resubmit', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `VRF-${auth.organisationId}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: auth.organisationId,
+    event_type: 'AVIATION_VERIFICATION_RESUBMITTED',
+    previous_state: 'ACTION_REQUIRED',
+    resulting_state: 'UNDER_REVIEW',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+  sendSuccess(res, 202, { status: 'UNDER_REVIEW', message: 'Verification dossier queued for ICC review.' }, req.requestId);
+});
+
+operatorRouter.get('/documents/requirements', (req: AuthenticatedRequest, res) => {
+  const scopeFilter = String(req.query.scope || '').trim().toLowerCase();
+  const requirements = store.documentRequirements.filter(
+    (r) => r.active && (!scopeFilter || r.scope === scopeFilter),
+  );
+  sendSuccess(res, 200, { requirements }, req.requestId);
+});
+
+operatorRouter.get('/documents/expirations', getDocumentExpirationsHandler);
+
+operatorRouter.get('/documents/file', serveSignedPrivateFileHandler);
+
+operatorRouter.post(
+  '/documents/analyze',
+  handleRequiredSingleFileUpload,
+  analyzeCentralEndpointHandler,
+);
+
+operatorRouter.post(
+  '/documents/upload',
+  handleRequiredSingleFileUpload,
+  operatorUploadEndpointHandler,
+);
+
+operatorRouter.get('/documents', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  syncDocumentExpirations(auth.organisationId);
+  const docs = store.documents
+    .filter((d) => d.organisation_id === auth.organisationId)
+    .map((d) => envelopeDocument(d, auth));
+  sendSuccess(res, 200, docs, req.requestId);
+});
+
+operatorRouter.get('/documents/:id/events', getDocumentEventsHandler);
+
+operatorRouter.get('/documents/:id', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const doc = store.documents.find(
+    (d) => d.id === req.params.id && d.organisation_id === auth.organisationId,
+  );
+  if (!doc) {
+    sendError(res, 404, 'DOCUMENT_NOT_FOUND', 'Document not found.', req.requestId);
+    return;
+  }
+  sendSuccess(res, 200, envelopeDocument(doc, auth), req.requestId);
+});
+
+operatorRouter.post('/documents', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'SUBMIT_DOCUMENTS')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit compliance documents.', req.requestId);
+    return;
+  }
+  const idemp = checkIdempotency(`doc:${auth.organisationId}`, req, res, req.requestId!);
+  if (idemp.replayed) return;
+
+  if (req.body?.status && req.body.status !== 'SUBMITTED') {
+    sendError(
+      res,
+      422,
+      'STATE_TRANSITION_FORBIDDEN',
+      'Operators cannot approve or verify their own documents.',
+      req.requestId,
+    );
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const id = `doc_${crypto.randomUUID().slice(0, 8)}`;
+  const fileName = String(req.body?.file_name || 'uploaded_certificate.pdf');
+  const aircraftId = req.body?.aircraft_id ? String(req.body.aircraft_id) : null;
+  const ac = aircraftId
+    ? store.aircraft.find((a) => a.id === aircraftId && a.organisation_id === auth.organisationId)
+    : null;
+  const isFleet = Boolean(ac);
+
+  const doc: OperatorDocument = {
+    id,
+    organisation_id: auth.organisationId,
+    scope: isFleet ? 'fleet' : 'operator',
+    stakeholder_type: isFleet ? 'fleet' : 'operator',
+    stakeholder_id: ac?.uuid || auth.organisationId,
+    document_type: req.body?.document_type || 'AIR_OPERATOR_CERTIFICATE',
+    title: String(req.body?.title || 'Aviation Certificate'),
+    issuing_authority: String(req.body?.issuing_authority || 'Civil Aviation Authority'),
+    issuer_country: String(req.body?.issuer_country || 'NG'),
+    document_number: String(req.body?.document_number || `DOC-${id.toUpperCase()}`),
+    issued_at: String(req.body?.issued_at || now.slice(0, 10)),
+    expires_at: String(req.body?.expires_at || '2027-12-31'),
+    aircraft_id: ac?.id || null,
+    aircraft_uuid: ac?.uuid || null,
+    status: 'SUBMITTED',
+    authenticity_status: 'NOT_INDEPENDENTLY_VERIFIED',
+    current_version: 1,
+    rejection_reason: null,
+    latest_event_id: null,
+    latest_intelligence: null,
+    versions: [
+      {
+        version: 1,
+        file_reference: `${isFleet ? `fleet/${ac?.uuid}` : `operator/${auth.organisationId}`}/${id}_v1-${fileName}`,
+        file_name: fileName,
+        submitted_at: now,
+        submitted_by: auth.userId,
+        status: 'SUBMITTED',
+        reviewer_decision_reason: null,
+        reviewed_at: null,
+        authenticity_status: 'NOT_INDEPENDENTLY_VERIFIED',
+      },
+    ],
+    updated_at: now,
+  };
+
+  store.documents.unshift(doc);
+  syncDocumentExpirations(auth.organisationId);
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `DOC-${doc.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: doc.id,
+    event_type: 'DOCUMENT_SUBMITTED',
+    previous_state: 'PENDING',
+    resulting_state: 'SUBMITTED',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  const body = {
+    success: true,
+    data: envelopeDocument(doc, auth),
+    meta: { request_id: req.requestId!, timestamp: now },
+  };
+  storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 201, body);
+  res.status(201).json(body);
+});
+
+operatorRouter.post(
+  '/documents/:id/replace',
+  handleOptionalSingleFileUpload,
+  replaceDocumentMultipartOrJsonHandler,
+);
+
+// Bases
+operatorRouter.get('/bases', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const items = store.bases
+    .filter((b) => b.organisation_id === auth.organisationId)
+    .map((b) => envelopeBase(b, auth));
+  sendSuccess(res, 200, items, req.requestId);
+});
+
+operatorRouter.post('/bases', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'MANAGE_BASES')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit bases.', req.requestId);
+    return;
+  }
+  const icao = String(req.body?.airport_icao || '').trim().toUpperCase();
+  if (icao.length !== 4) {
+    sendError(res, 400, 'INVALID_ICAO_CODE', 'Valid 4-letter ICAO code is required.', req.requestId);
+    return;
+  }
+  const now = new Date().toISOString();
+  const base = {
+    id: `base_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: auth.organisationId,
+    airport_icao: icao,
+    airport_iata: String(req.body?.airport_iata || icao.slice(1, 4)).toUpperCase(),
+    airport_name: String(req.body?.airport_name || `${icao} Airport`),
+    country: String(req.body?.country || 'International'),
+    jurisdiction: String(req.body?.jurisdiction || 'ICAO'),
+    base_type: req.body?.base_type || 'SECONDARY',
+    operational_contact: req.body?.operational_contact || {
+      name: auth.fullName,
+      email: auth.email,
+      phone: '',
+    },
+    effective_from: now.slice(0, 10),
+    status: 'SUBMITTED' as const,
+    documents: [],
+    rejection_reason: null,
+    updated_at: now,
+  };
+  store.bases.push(base);
+  sendSuccess(res, 201, envelopeBase(base, auth), req.requestId);
+});
+
+// Fleet & Maintenance
+operatorRouter.get('/fleet', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const items = store.aircraft
+    .filter((a) => a.organisation_id === auth.organisationId)
+    .map((a) => envelopeAircraft(a, auth));
+  sendSuccess(res, 200, items, req.requestId);
+});
+
+operatorRouter.post('/fleet/aircraft', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'MANAGE_FLEET')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot register aircraft.', req.requestId);
+    return;
+  }
+  const reg = String(req.body?.registration || '').trim().toUpperCase();
+  if (!reg) {
+    sendError(res, 400, 'INVALID_REGISTRATION', 'Aircraft registration is required.', req.requestId);
+    return;
+  }
+  const now = new Date().toISOString();
+  const acId = `ac_${crypto.randomUUID().slice(0, 6)}`;
+  const acUuid = crypto.randomUUID();
+  const ownershipType = (req.body?.ownership_type || 'OWNED') as 'OWNED' | 'DRY_LEASE' | 'ACMI_MANAGED';
+  const ac = {
+    id: acId,
+    uuid: acUuid,
+    organisation_id: auth.organisationId,
+    registration: reg,
+    manufacturer: String(req.body?.manufacturer || 'Bombardier'),
+    model: String(req.body?.model || 'Global 6500'),
+    aircraft_category: req.body?.aircraft_category || 'ULTRA',
+    manufacturing_year: Number(req.body?.manufacturing_year || 2022),
+    serial_number: String(req.body?.serial_number || `SN-${Math.floor(1000 + Math.random() * 8999)}`),
+    passenger_capacity: Number(req.body?.passenger_capacity || 14),
+    ownership_type: ownershipType,
+    home_base_id: String(req.body?.home_base_id || ''),
+    home_base_icao: String(req.body?.home_base_icao || 'DNMM').toUpperCase(),
+    authorisation_status: 'PENDING' as const,
+    authorisation_reason: 'Submit CoA, Registration, Insurance, and Radio Licence for authorisation.',
+    maintenance_status: 'UNKNOWN' as const,
+    maintenance_release_ref: null,
+    next_inspection_due: now.slice(0, 10),
+    reported_defects: 'Initial Part-145 maintenance release required.',
+    documents: [],
+    updated_at: now,
+  };
+  store.aircraft.push(ac);
+  store.operatorAircraftAuthorizations.push({
+    id: `auth_${crypto.randomUUID().slice(0, 8)}`,
+    operator_id: auth.organisationId,
+    aircraft_uuid: acUuid,
+    aircraft_id: acId,
+    registration: reg,
+    authority_type: ownershipType,
+    status: 'ACTIVE',
+    valid_from: now,
+    valid_until: new Date(Date.now() + 365 * 86400_000).toISOString(),
+    revoked_at: null,
+  });
+  sendSuccess(res, 201, envelopeAircraft(ac, auth), req.requestId);
+});
+
+operatorRouter.post(
+  '/fleet/aircraft/:id/documents/upload',
+  handleRequiredSingleFileUpload,
+  aircraftDocumentUploadHandler,
+);
+
+operatorRouter.post(
+  '/fleet/aircraft/:id/maintenance-records',
+  handleOptionalSingleFileUpload,
+  maintenanceRecordHandler,
+);
+
+// Personnel (§5.5)
+operatorRouter.get('/personnel', (req: AuthenticatedRequest, res) => {
+  const items = store.personnel
+    .filter((p) => p.organisation_id === req.auth!.organisationId)
+    .map((p) => ({
+      ...p,
+      ...computeCrewCredentialState(p),
+    }));
+  sendSuccess(res, 200, items, req.requestId);
+});
+
+operatorRouter.get('/personnel/:id/documents', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const person = store.personnel.find(
+    (p) => p.id === req.params.id && p.organisation_id === auth.organisationId,
+  );
+  if (!person) {
+    sendError(res, 404, 'CREW_MEMBER_NOT_FOUND', 'Crew member not found.', req.requestId);
+    return;
+  }
+  const crewState = computeCrewCredentialState(person);
+  sendSuccess(res, 200, { personnel: person, ...crewState }, req.requestId);
+});
+
+operatorRouter.post(
+  '/personnel/:id/documents/upload',
+  handleRequiredSingleFileUpload,
+  crewDocumentUploadHandler,
+);
+
+operatorRouter.post('/personnel', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'MANAGE_PERSONNEL')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot register personnel.', req.requestId);
+    return;
+  }
+  const fullName = String(req.body?.full_name || '').trim();
+  const licenceNumber = String(req.body?.licence_number || '').trim();
+  if (!fullName || !licenceNumber) {
+    sendError(res, 400, 'INVALID_PERSONNEL_INPUT', 'Full name and licence number are required.', req.requestId);
+    return;
+  }
+  const person = {
+    id: `prs_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: auth.organisationId,
+    full_name: fullName,
+    role: req.body?.role || 'PIC_CAPTAIN',
+    licence_number: licenceNumber,
+    issuing_authority: String(req.body?.issuing_authority || 'NCAA'),
+    qualifications: Array.isArray(req.body?.qualifications) ? req.body.qualifications.map(String) : ['Type Rated'],
+    medical_valid_until: String(req.body?.medical_valid_until || '2027-09-30'),
+    status: 'SUBMITTED' as const,
+    documents: [],
+    updated_at: new Date().toISOString(),
+  };
+  store.personnel.push(person);
+  sendSuccess(res, 201, { ...person, ...computeCrewCredentialState(person) }, req.requestId);
+});
+
+// ============================================================================
+// 4. OII & ORM ELIGIBILITY (§6–§7.1)
+// ============================================================================
+
+operatorRouter.get('/integrity', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const state = computeReadinessAndEligibility(auth.organisationId);
+  const events = store.integrityEvents.filter((e) => e.organisation_id === auth.organisationId);
+  const disputes = store.integrityDisputes.filter((d) => d.organisation_id === auth.organisationId);
+  sendSuccess(
+    res,
+    200,
+    {
+      ...state.oii_operator_summary,
+      events,
+      disputes,
+    },
+    req.requestId,
+  );
+});
+
+operatorRouter.get('/integrity/history', (req: AuthenticatedRequest, res) => {
+  const events = store.integrityEvents.filter((e) => e.organisation_id === req.auth!.organisationId);
+  sendSuccess(res, 200, events, req.requestId);
+});
+
+operatorRouter.post('/integrity/disputes', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'DISPUTE_INTEGRITY')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot file integrity disputes.', req.requestId);
+    return;
+  }
+  const eventId = String(req.body?.integrity_event_id || '');
+  const reason = String(req.body?.reason || '').trim();
+  const evt = store.integrityEvents.find(
+    (e) => e.id === eventId && e.organisation_id === auth.organisationId,
+  );
+  if (!evt || !reason) {
+    sendError(res, 400, 'INVALID_DISPUTE_INPUT', 'Valid integrity event ID and dispute reason are required.', req.requestId);
+    return;
+  }
+  const dispute = {
+    id: `disp_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: auth.organisationId,
+    integrity_event_id: evt.id,
+    reason,
+    evidence_references: Array.isArray(req.body?.evidence_references)
+      ? req.body.evidence_references.map(String)
+      : [],
+    status: 'UNDER_REVIEW' as const,
+    submitted_by: auth.userId,
+    submitted_at: new Date().toISOString(),
+  };
+  // Dispute initiates review — does NOT automatically remove or alter the OII event
+  store.integrityDisputes.unshift(dispute);
+  sendSuccess(res, 201, dispute, req.requestId);
+});
+
+operatorRouter.get('/eligibility', (req: AuthenticatedRequest, res) => {
+  const state = computeReadinessAndEligibility(req.auth!.organisationId);
+  sendSuccess(
+    res,
+    200,
+    {
+      orm_eligible: state.orm_eligible,
+      eligibility_status: state.orm_eligibility_status,
+      last_evaluated_at: state.oii_operator_summary.last_evaluated_at,
+      requirements: state.requirements,
+      note: state.orm_eligibility_note,
+      restrictions: state.restrictions,
+    },
+    req.requestId,
+  );
+});
+
+operatorRouter.get('/restrictions', (req: AuthenticatedRequest, res) => {
+  sendSuccess(res, 200, computeRestrictions(req.auth!.organisationId), req.requestId);
+});
+
+// ============================================================================
+// 5. ORM OFFERS, ENGAGEMENTS, ASSURANCE, HEARTBEAT, EXECUTION & PIVOT (§7–§10)
+// ============================================================================
+
+operatorRouter.get('/missions/offers', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  let list = store.missions.filter(
+    (m) => m.organisation_id === auth.organisationId && ['OPEN', 'QUOTED', 'AWAITING_OPERATOR_RESPONSE'].includes(m.status),
+  );
+  if (req.query.aircraft_category) {
+    list = list.filter((m) => m.aircraft_category === String(req.query.aircraft_category));
+  }
+  if (req.query.departure_airport) {
+    list = list.filter((m) => m.departure_airport === String(req.query.departure_airport).toUpperCase());
+  }
+  sendSuccess(res, 200, list.map((m) => envelopeMission(m, auth)), req.requestId);
+});
+
+operatorRouter.get('/missions/engagements', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const items = store.missions
+    .filter((m) => m.organisation_id === auth.organisationId)
+    .map((m) => envelopeMission(m, auth));
+  sendSuccess(res, 200, items, req.requestId);
+});
+
+operatorRouter.post('/missions/offers/:offer_id/quote', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'SUBMIT_QUOTE')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit mission quotes.', req.requestId);
+    return;
+  }
+  const idemp = checkIdempotency(`quote:${auth.organisationId}:${req.params.offer_id}`, req, res, req.requestId!);
+  if (idemp.replayed) return;
+
+  const msn = store.missions.find(
+    (m) => m.id === req.params.offer_id && m.organisation_id === auth.organisationId,
+  );
+  if (!msn) {
+    sendError(res, 404, 'OFFER_NOT_FOUND', 'Mission offer not found.', req.requestId);
+    return;
+  }
+  if (new Date(msn.response_deadline).getTime() < Date.now()) {
+    sendError(res, 422, 'RESPONSE_WINDOW_CLOSED', 'Offer deadline has passed.', req.requestId);
+    return;
+  }
+  const aircraftId = String(req.body?.aircraft_id || '');
+  const ac = store.aircraft.find(
+    (a) => a.id === aircraftId && a.organisation_id === auth.organisationId,
+  );
+  if (!ac || ac.authorisation_status !== 'VERIFIED' || ac.maintenance_status !== 'MAINTENANCE_READY') {
+    sendError(res, 422, 'AIRCRAFT_NOT_ELIGIBLE', 'Selected aircraft must be VERIFIED and MAINTENANCE_READY.', req.requestId);
+    return;
+  }
+
+  const quotedAmount = Number(req.body?.quoted_amount || msn.disclosed_commercial_amount).toFixed(2);
+  const now = new Date().toISOString();
+  const prev = msn.status;
+  msn.quotes.push({
+    version: msn.quotes.length + 1,
+    currency: String(req.body?.currency || msn.currency),
+    quoted_amount: quotedAmount,
+    aircraft_id: ac.id,
+    estimated_availability_at: String(req.body?.estimated_availability_at || msn.operating_window_start),
+    valid_until: String(req.body?.valid_until || msn.response_deadline),
+    notes: String(req.body?.notes || ''),
+    submitted_by: auth.userId,
+    submitted_at: now,
+  });
+  msn.status = 'QUOTED';
+  msn.assigned_aircraft_id = ac.id;
+  msn.disclosed_commercial_amount = quotedAmount;
+  msn.updated_at = now;
+  msn.activity_log.unshift({
+    id: `act_${crypto.randomUUID().slice(0, 6)}`,
+    timestamp: now,
+    event: `Quote v${msn.quotes.length} (${quotedAmount} ${msn.currency}) submitted for ${ac.registration}. Acknowledgement remains separate.`,
+    actor: auth.fullName,
+  });
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `MSN-${msn.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: msn.id,
+    event_type: 'MISSION_QUOTE_SUBMITTED',
+    previous_state: prev,
+    resulting_state: 'QUOTED',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  const body = {
+    success: true,
+    data: envelopeMission(msn, auth),
+    meta: { request_id: req.requestId!, timestamp: now },
+  };
+  storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 200, body);
+  res.status(200).json(body);
+});
+
+operatorRouter.post('/missions/offers/:offer_id/availability', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const msn = store.missions.find(
+    (m) => m.id === req.params.offer_id && m.organisation_id === auth.organisationId,
+  );
+  if (!msn) {
+    sendError(res, 404, 'OFFER_NOT_FOUND', 'Mission offer not found.', req.requestId);
+    return;
+  }
+  msn.availability_confirmed = true;
+  msn.updated_at = new Date().toISOString();
+  sendSuccess(res, 200, envelopeMission(msn, auth), req.requestId);
+});
+
+operatorRouter.post('/missions/engagements/:engagement_id/acknowledge', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'ACKNOWLEDGE_MISSION')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot acknowledge engagements.', req.requestId);
+    return;
+  }
+  const idemp = checkIdempotency(`ack:${auth.organisationId}:${req.params.engagement_id}`, req, res, req.requestId!);
+  if (idemp.replayed) return;
+
+  const msn = store.missions.find(
+    (m) => m.id === req.params.engagement_id && m.organisation_id === auth.organisationId,
+  );
+  if (!msn) {
+    sendError(res, 404, 'ENGAGEMENT_NOT_FOUND', 'Mission engagement not found.', req.requestId);
+    return;
+  }
+  if (new Date(msn.response_deadline).getTime() < Date.now()) {
+    sendError(res, 422, 'RESPONSE_WINDOW_CLOSED', 'Response deadline has passed.', req.requestId);
+    return;
+  }
+  if (!['OPEN', 'QUOTED', 'AWAITING_OPERATOR_RESPONSE'].includes(msn.status)) {
+    sendError(res, 409, 'INVALID_STATE_TRANSITION', `Cannot acknowledge mission in ${msn.status} state.`, req.requestId);
+    return;
+  }
+
+  const aircraftId = String(req.body?.aircraft_id || msn.assigned_aircraft_id || '');
+  const ac = store.aircraft.find(
+    (a) => a.id === aircraftId && a.organisation_id === auth.organisationId,
+  );
+  if (!ac || ac.authorisation_status !== 'VERIFIED' || ac.maintenance_status !== 'MAINTENANCE_READY') {
+    sendError(res, 422, 'AIRCRAFT_NOT_ELIGIBLE', 'Verified and maintenance-ready aircraft required.', req.requestId);
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const prev = msn.status;
+  msn.assigned_aircraft_id = ac.id;
+  msn.status = 'ACCEPTED';
+  msn.acknowledgement_decision = 'ACCEPT';
+  msn.acknowledgement_at = now;
+  msn.updated_at = now;
+  msn.activity_log.unshift({
+    id: `act_${crypto.randomUUID().slice(0, 6)}`,
+    timestamp: now,
+    event: `Engagement acknowledged (ACCEPT) with ${ac.registration}.`,
+    actor: auth.fullName,
+  });
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `MSN-${msn.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: msn.id,
+    event_type: 'MISSION_ENGAGEMENT_ACCEPTED',
+    previous_state: prev,
+    resulting_state: 'ACCEPTED',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  const body = {
+    success: true,
+    data: envelopeMission(msn, auth),
+    meta: { request_id: req.requestId!, timestamp: now },
+  };
+  storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 200, body);
+  res.status(200).json(body);
+});
+
+operatorRouter.post('/missions/engagements/:engagement_id/decline', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'ACKNOWLEDGE_MISSION')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot decline engagements.', req.requestId);
+    return;
+  }
+  const idemp = checkIdempotency(`dec:${auth.organisationId}:${req.params.engagement_id}`, req, res, req.requestId!);
+  if (idemp.replayed) return;
+
+  const msn = store.missions.find(
+    (m) => m.id === req.params.engagement_id && m.organisation_id === auth.organisationId,
+  );
+  if (!msn) {
+    sendError(res, 404, 'ENGAGEMENT_NOT_FOUND', 'Mission engagement not found.', req.requestId);
+    return;
+  }
+  const now = new Date().toISOString();
+  const prev = msn.status;
+  msn.status = 'DECLINED';
+  msn.acknowledgement_decision = 'DECLINE';
+  msn.decline_reason_code = String(req.body?.reason_code || 'OPERATOR_DECLINED');
+  msn.acknowledgement_at = now;
+  msn.updated_at = now;
+  msn.activity_log.unshift({
+    id: `act_${crypto.randomUUID().slice(0, 6)}`,
+    timestamp: now,
+    event: `Offer declined (${msn.decline_reason_code}); passed to ORM internal rotation.`,
+    actor: auth.fullName,
+  });
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `MSN-${msn.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: msn.id,
+    event_type: 'MISSION_ENGAGEMENT_DECLINED',
+    previous_state: prev,
+    resulting_state: 'DECLINED',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  const body = {
+    success: true,
+    data: envelopeMission(msn, auth),
+    meta: { request_id: req.requestId!, timestamp: now },
+  };
+  storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 200, body);
+  res.status(200).json(body);
+});
+
+operatorRouter.post('/missions/engagements/:engagement_id/commitment', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const msn = store.missions.find(
+    (m) => m.id === req.params.engagement_id && m.organisation_id === auth.organisationId,
+  );
+  if (!msn || msn.status !== 'ACCEPTED') {
+    sendError(res, 409, 'ENGAGEMENT_NOT_ACCEPTED', 'Commitment requires an accepted engagement.', req.requestId);
+    return;
+  }
+  const now = new Date().toISOString();
+  msn.commitment_confirmed = true;
+  msn.updated_at = now;
+  msn.activity_log.unshift({
+    id: `act_${crypto.randomUUID().slice(0, 6)}`,
+    timestamp: now,
+    event: 'Operational commitment confirmed within TTA window.',
+    actor: auth.fullName,
+  });
+  sendSuccess(res, 200, envelopeMission(msn, auth), req.requestId);
+});
+
+operatorRouter.get('/missions/:mission_reference/compliance', getMissionComplianceHandler);
+
+operatorRouter.post(
+  '/missions/:mission_reference/assurance/evidence',
+  handleOptionalSingleFileUpload,
+  missionEvidenceHandler,
+);
+
+operatorRouter.post('/missions/:mission_reference/heartbeat', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const msn = store.missions.find(
+    (m) =>
+      (m.mission_reference === req.params.mission_reference || m.id === req.params.mission_reference) &&
+      m.organisation_id === auth.organisationId,
+  );
+  if (!msn || msn.status !== 'ACCEPTED') {
+    sendError(res, 409, 'ENGAGEMENT_NOT_ACTIVE', 'Active engagement required.', req.requestId);
+    return;
+  }
+  const allowed: HeartbeatStatus[] = ['NOT_READY', 'PREPARING', 'HOT_READY', 'DELAYED', 'UNAVAILABLE', 'COMPLETED'];
+  const status = String(req.body?.operational_status || 'PREPARING') as HeartbeatStatus;
+  if (!allowed.includes(status)) {
+    sendError(res, 400, 'INVALID_HEARTBEAT_STATUS', 'Heartbeat status must match permitted state model.', req.requestId);
+    return;
+  }
+  const now = new Date().toISOString();
+  msn.latest_heartbeat = {
+    operational_status: status,
+    location_reference: String(req.body?.location_reference || msn.departure_airport).toUpperCase(),
+    reported_at: now,
+  };
+  msn.updated_at = now;
+  msn.activity_log.unshift({
+    id: `act_${crypto.randomUUID().slice(0, 6)}`,
+    timestamp: now,
+    event: `Operational heartbeat: ${status} @ ${msn.latest_heartbeat.location_reference} (PIC retains dispatch authority).`,
+    actor: auth.fullName,
+  });
+  sendSuccess(res, 200, envelopeMission(msn, auth), req.requestId);
+});
+
+operatorRouter.post('/missions/:mission_reference/execution-events', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const msn = store.missions.find(
+    (m) =>
+      (m.mission_reference === req.params.mission_reference || m.id === req.params.mission_reference) &&
+      m.organisation_id === auth.organisationId,
+  );
+  if (!msn) {
+    sendError(res, 404, 'MISSION_NOT_FOUND', 'Mission not found.', req.requestId);
+    return;
+  }
+  const now = new Date().toISOString();
+  const evt = {
+    id: `ex_${crypto.randomUUID().slice(0, 6)}`,
+    event_type: String(req.body?.event_type || 'AIRCRAFT_POSITIONED'),
+    location_reference: String(req.body?.location_reference || msn.departure_airport).toUpperCase(),
+    occurred_at: now,
+    notes: String(req.body?.notes || 'Execution update reported.'),
+  };
+  msn.execution_events.unshift(evt);
+  msn.updated_at = now;
+  msn.activity_log.unshift({
+    id: `act_${crypto.randomUUID().slice(0, 6)}`,
+    timestamp: now,
+    event: `Execution event ${evt.event_type} @ ${evt.location_reference}.`,
+    actor: auth.fullName,
+  });
+  sendSuccess(res, 201, envelopeMission(msn, auth), req.requestId);
+});
+
+operatorRouter.post('/missions/:mission_reference/incidents', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const msn = store.missions.find(
+    (m) =>
+      (m.mission_reference === req.params.mission_reference || m.id === req.params.mission_reference) &&
+      m.organisation_id === auth.organisationId,
+  );
+  if (!msn) {
+    sendError(res, 404, 'MISSION_NOT_FOUND', 'Mission not found.', req.requestId);
+    return;
+  }
+  const now = new Date().toISOString();
+  const inc = {
+    id: `inc_${crypto.randomUUID().slice(0, 6)}`,
+    incident_type: String(req.body?.incident_type || 'AIRCRAFT_UNAVAILABLE'),
+    severity: String(req.body?.severity || 'HIGH'),
+    reason: String(req.body?.reason || 'Technical operational issue reported.'),
+    occurred_at: now,
+  };
+  msn.incidents.unshift(inc);
+  msn.pivot_recovery_state = 'UNDER_REVIEW';
+  msn.pivot_operator_notice = 'Incident transmitted to Pivot continuity engine. Recovery assessment in progress.';
+  msn.updated_at = now;
+  msn.activity_log.unshift({
+    id: `act_${crypto.randomUUID().slice(0, 6)}`,
+    timestamp: now,
+    event: `Incident reported (${inc.incident_type}); Pivot continuity state moved to UNDER_REVIEW.`,
+    actor: auth.fullName,
+  });
+  sendSuccess(res, 201, envelopeMission(msn, auth), req.requestId);
+});
+
+operatorRouter.post('/missions/:mission_reference/recovery-responses', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const msn = store.missions.find(
+    (m) =>
+      (m.mission_reference === req.params.mission_reference || m.id === req.params.mission_reference) &&
+      m.organisation_id === auth.organisationId,
+  );
+  if (!msn) {
+    sendError(res, 404, 'MISSION_NOT_FOUND', 'Mission not found.', req.requestId);
+    return;
+  }
+  const reqId = String(req.body?.recovery_request_id || '');
+  const rr = msn.recovery_requests.find((r) => r.recovery_request_id === reqId);
+  if (!rr) {
+    sendError(res, 404, 'RECOVERY_REQUEST_NOT_FOUND', 'Recovery request not found.', req.requestId);
+    return;
+  }
+  const now = new Date().toISOString();
+  rr.response = String(req.body?.response || 'UNABLE_TO_RECOVER');
+  rr.reason = String(req.body?.reason || '');
+  rr.responded_at = now;
+  msn.pivot_recovery_state = rr.response === 'RECOVERED' ? 'HOLD_AND_VERIFY' : 'REPLACEMENT_IN_PROGRESS';
+  msn.pivot_operator_notice =
+    rr.response === 'RECOVERED'
+      ? 'HOLD_AND_VERIFY: Recovery response recorded pending internal Pivot verification.'
+      : 'Pivot & ORM coordinating replacement sourcing internally.';
+  msn.updated_at = now;
+  sendSuccess(res, 200, envelopeMission(msn, auth), req.requestId);
+});
+
+// ============================================================================
+// 6. OFIC KYC, COMPLIANCE MAINTENANCE, PRODUCTS, DVA & DESTINATIONS (§11–§12, §15)
+// ============================================================================
+
+operatorRouter.get('/financial/kyc/status', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
+  if (!kyc) {
+    sendError(res, 404, 'KYC_NOT_FOUND', 'OFIC KYC record not found.', req.requestId);
+    return;
+  }
+  sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
+});
+
+operatorRouter.get('/financial/kyc/requirements', (req: AuthenticatedRequest, res) => {
+  sendSuccess(
+    res,
+    200,
+    {
+      requirements: [
+        'CAC / Corporate Registration Extract',
+        'Registered Business Address Proof',
+        'Directors & Identity Verification',
+        'Beneficial Ownership (>=25%) & Control Structure',
+        'Authorised Signatories & Board Resolution',
+        'Source of Funds & Charter Revenue Profile',
+      ],
+    },
+    req.requestId,
+  );
+});
+
+operatorRouter.post('/financial/kyc/applications', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'SUBMIT_KYC')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot create KYC applications.', req.requestId);
+    return;
+  }
+  const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
+  if (!kyc) {
+    sendError(res, 404, 'KYC_NOT_FOUND', 'OFIC record not found.', req.requestId);
+    return;
+  }
+  if (req.body?.source_of_funds) kyc.source_of_funds = String(req.body.source_of_funds);
+  if (req.body?.jurisdiction_code) kyc.jurisdiction_code = String(req.body.jurisdiction_code);
+  if (kyc.status === 'NOT_STARTED') kyc.status = 'DRAFT';
+  kyc.updated_at = new Date().toISOString();
+  sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
+});
+
+operatorRouter.post('/financial/kyc/applications/:id/parties', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'SUBMIT_KYC')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot modify KYC parties.', req.requestId);
+    return;
+  }
+  const kyc = store.kycApplications.find(
+    (k) => k.id === req.params.id && k.organisation_id === auth.organisationId,
+  );
+  if (!kyc) {
+    sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
+    return;
+  }
+  const party = {
+    id: `pty_${crypto.randomUUID().slice(0, 6)}`,
+    party_type: req.body?.party_type || 'BENEFICIAL_OWNER',
+    full_name: String(req.body?.full_name || '').trim(),
+    date_of_birth: String(req.body?.date_of_birth || '1980-01-01'),
+    nationality_code: String(req.body?.nationality_code || 'NG').toUpperCase(),
+    residence_country_code: String(req.body?.residence_country_code || 'NG').toUpperCase(),
+    ownership_percentage: Number(req.body?.ownership_percentage || 25),
+    control_basis: String(req.body?.control_basis || 'DIRECT_OWNERSHIP'),
+  };
+  if (!party.full_name) {
+    sendError(res, 400, 'INVALID_PARTY_NAME', 'Party full name is required.', req.requestId);
+    return;
+  }
+  kyc.parties.push(party);
+  kyc.updated_at = new Date().toISOString();
+  sendSuccess(res, 201, envelopeKyc(kyc, auth), req.requestId);
+});
+
+operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'SUBMIT_KYC')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC evidence.', req.requestId);
+    return;
+  }
+  const kyc = store.kycApplications.find(
+    (k) => k.id === req.params.id && k.organisation_id === auth.organisationId,
+  );
+  if (!kyc) {
+    sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
+    return;
+  }
+  kyc.evidence_refs.push(String(req.body?.evidence_name || 'UBO_Evidence.pdf'));
+  if (kyc.status === 'NOT_STARTED') kyc.status = 'DRAFT';
+  kyc.updated_at = new Date().toISOString();
+  sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
+});
+
+operatorRouter.post('/financial/kyc/applications/:id/submit', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'SUBMIT_KYC')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC.', req.requestId);
+    return;
+  }
+  const idemp = checkIdempotency(`kyc_sub:${auth.organisationId}:${req.params.id}`, req, res, req.requestId!);
+  if (idemp.replayed) return;
+
+  const kyc = store.kycApplications.find(
+    (k) => k.id === req.params.id && k.organisation_id === auth.organisationId,
+  );
+  if (!kyc) {
+    sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
+    return;
+  }
+  const prev = kyc.status;
+  const now = new Date().toISOString();
+  if (req.body?.source_of_funds) kyc.source_of_funds = String(req.body.source_of_funds);
+  if (req.body?.jurisdiction_code) kyc.jurisdiction_code = String(req.body.jurisdiction_code);
+  kyc.status = 'PROVIDER_REVIEW';
+  kyc.provider_reference = `SB-CORP-${Math.floor(1000000 + Math.random() * 8999999)}`;
+  kyc.submitted_at = now;
+  kyc.rejection_reason = null;
+  kyc.updated_at = now;
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `KYC-${kyc.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: kyc.id,
+    event_type: 'OFIC_KYC_SUBMITTED_TO_PROVIDER',
+    previous_state: prev,
+    resulting_state: 'PROVIDER_REVIEW',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  const body = {
+    success: true,
+    data: envelopeKyc(kyc, auth),
+    meta: { request_id: req.requestId!, timestamp: now },
+  };
+  storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 200, body);
+  res.status(200).json(body);
+});
+
+operatorRouter.post('/financial/compliance/refresh', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'SUBMIT_KYC')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot trigger compliance refresh.', req.requestId);
+    return;
+  }
+  const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
+  if (!kyc) {
+    sendError(res, 404, 'KYC_NOT_FOUND', 'KYC record not found.', req.requestId);
+    return;
+  }
+  const prev = kyc.status;
+  kyc.status = 'PROVIDER_REVIEW';
+  kyc.updated_at = new Date().toISOString();
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `KYC-REF-${kyc.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: kyc.id,
+    event_type: 'FINANCIAL_COMPLIANCE_REFRESH_REQUESTED',
+    previous_state: prev,
+    resulting_state: 'PROVIDER_REVIEW',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+  sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
+});
+
+// Financial Products & DVA Applications (§12)
+operatorRouter.get('/financial/accounts/products', (req: AuthenticatedRequest, res) => {
+  sendSuccess(res, 200, store.financialProducts, req.requestId);
+});
+
+operatorRouter.get('/financial/dvas/applications', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const items = store.financialAccounts
+    .filter((f) => f.organisation_id === auth.organisationId)
+    .map((f) => envelopeDva(f, auth));
+  sendSuccess(res, 200, items, req.requestId);
+});
+
+operatorRouter.post('/financial/dvas/applications', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'APPLY_FINANCIAL_ACCOUNT')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot apply for DVA accounts.', req.requestId);
+    return;
+  }
+  const idemp = checkIdempotency(`dva:${auth.organisationId}`, req, res, req.requestId!);
+  if (idemp.replayed) return;
+
+  const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
+  if (!kyc || kyc.status !== 'VERIFIED') {
+    sendError(
+      res,
+      422,
+      'KYC_GATE_BLOCKED',
+      'OFIC Corporate KYC must be VERIFIED before applying for a virtual account.',
+      req.requestId,
+    );
+    return;
+  }
+
+  const productId = String(req.body?.product_id || '');
+  const product =
+    store.financialProducts.find((p) => p.product_id === productId) ||
+    store.financialProducts[0];
+
+  const now = new Date().toISOString();
+  const app = {
+    id: `dva_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: auth.organisationId,
+    kyc_application_id: kyc.id,
+    financial_provider_id: product.financial_provider_id,
+    provider_code: product.provider_code,
+    provider_name: product.provider_name,
+    account_kind: req.body?.account_kind || product.account_kind,
+    currency_code: String(req.body?.currency_code || product.currency_code).toUpperCase(),
+    network: String(req.body?.network || product.network),
+    status: 'PROVIDER_REVIEW' as const,
+    external_provider_ref: `PRV-APP-${Math.floor(10000 + Math.random() * 89999)}`,
+    issued_account_number_masked: null,
+    issued_bank_or_network: null,
+    issued_at: null,
+    rejection_reason: null,
+    updated_at: now,
+  };
+
+  store.financialAccounts.push(app);
+  const body = {
+    success: true,
+    data: envelopeDva(app, auth),
+    meta: { request_id: req.requestId!, timestamp: now },
+  };
+  storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 201, body);
+  res.status(201).json(body);
+});
+
+// Payout Destinations (§12.6)
+operatorRouter.get('/financial/destinations', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const items = store.payoutDestinations
+    .filter((d) => d.organisation_id === auth.organisationId)
+    .map((d) => envelopeDestination(d, auth));
+  sendSuccess(res, 200, items, req.requestId);
+});
+
+operatorRouter.post('/financial/destinations', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot register payout destinations.', req.requestId);
+    return;
+  }
+  const label = String(req.body?.label || '').trim();
+  const rawIdentifier = String(req.body?.account_identifier || '').trim();
+  const beneficiary = String(req.body?.beneficiary_name || '').trim();
+  if (!label || !rawIdentifier || !beneficiary) {
+    sendError(res, 400, 'INVALID_DESTINATION_INPUT', 'Label, account identifier, and beneficiary are required.', req.requestId);
+    return;
+  }
+  const masked =
+    rawIdentifier.length > 8
+      ? `${rawIdentifier.slice(0, 4)} •••• ${rawIdentifier.slice(-4)}`
+      : `•••• ${rawIdentifier.slice(-4)}`;
+
+  const dest = {
+    id: `dest_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: auth.organisationId,
+    destination_type: req.body?.destination_type || 'BANK_ACCOUNT',
+    label,
+    provider_code: String(req.body?.provider_code || 'SWIFT_WIRE'),
+    currency: String(req.body?.currency || 'USD').toUpperCase(),
+    asset: String(req.body?.asset || 'USD').toUpperCase(),
+    network: req.body?.network ? String(req.body.network) : 'SWIFT',
+    account_identifier_masked: masked,
+    beneficiary_name: beneficiary,
+    status: 'UNVERIFIED' as const,
+    rejection_reason: null,
+    verified_at: null,
+    updated_at: new Date().toISOString(),
+  };
+  store.payoutDestinations.push(dest);
+  sendSuccess(res, 201, envelopeDestination(dest, auth), req.requestId);
+});
+
+operatorRouter.post('/financial/destinations/:id/verify', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot verify destinations.', req.requestId);
+    return;
+  }
+  const dest = store.payoutDestinations.find(
+    (d) => d.id === req.params.id && d.organisation_id === auth.organisationId,
+  );
+  if (!dest) {
+    sendError(res, 404, 'DESTINATION_NOT_FOUND', 'Destination not found.', req.requestId);
+    return;
+  }
+  dest.status = 'VERIFICATION_PENDING';
+  dest.updated_at = new Date().toISOString();
+  sendSuccess(res, 200, envelopeDestination(dest, auth), req.requestId);
+});
+
+// ============================================================================
+// 7. MISSION PAYOUTS, LEDGER, WALLET & WITHDRAWALS (§13–§14)
+// ============================================================================
+
+operatorRouter.get('/financial/wallet', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  sendSuccess(
+    res,
+    200,
+    {
+      ...getOrganisationBalances(auth.organisationId),
+      permitted_actions: hasPermission(auth, 'REQUEST_WITHDRAWAL') ? ['REQUEST_WITHDRAWAL'] : [],
+    },
+    req.requestId,
+  );
+});
+
+operatorRouter.get('/financial/payouts', (req: AuthenticatedRequest, res) => {
+  const payouts = store.missionPayouts.filter((p) => p.organisation_id === req.auth!.organisationId);
+  sendSuccess(res, 200, payouts, req.requestId);
+});
+
+operatorRouter.get('/financial/transactions', (req: AuthenticatedRequest, res) => {
+  const entries = store.ledgerEntries.filter((e) => e.organisation_id === req.auth!.organisationId);
+  sendSuccess(res, 200, entries, req.requestId);
+});
+
+operatorRouter.get('/financial/withdrawals', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const items = store.withdrawals
+    .filter((w) => w.organisation_id === auth.organisationId)
+    .map((w) => envelopeWithdrawal(w, auth));
+  sendSuccess(res, 200, items, req.requestId);
+});
+
+operatorRouter.post('/financial/withdrawals', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'REQUEST_WITHDRAWAL')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot request withdrawals.', req.requestId);
+    return;
+  }
+
+  const idempKey = String(req.headers['idempotency-key'] || req.body?.idempotency_key || '').trim();
+  if (!idempKey) {
+    sendError(res, 400, 'IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key is required for withdrawal requests.', req.requestId);
+    return;
+  }
+
+  const idemp = checkIdempotency(`wd:${auth.organisationId}`, req, res, req.requestId!);
+  if (idemp.replayed) return;
+
+  const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
+  if (!kyc || kyc.status !== 'VERIFIED') {
+    sendError(res, 422, 'OFIC_KYC_REQUIRED', 'Withdrawals blocked until OFIC Corporate KYC is VERIFIED.', req.requestId);
+    return;
+  }
+
+  const destId = String(req.body?.destination_id || '');
+  const dest = store.payoutDestinations.find(
+    (d) => d.id === destId && d.organisation_id === auth.organisationId,
+  );
+  if (!dest) {
+    sendError(res, 404, 'PAYOUT_DESTINATION_NOT_FOUND', 'Payout destination not found.', req.requestId);
+    return;
+  }
+  if (dest.status !== 'VERIFIED') {
+    sendError(res, 422, 'DESTINATION_UNVERIFIED', 'Unverified payout destinations cannot receive withdrawals.', req.requestId);
+    return;
+  }
+
+  const amountNum = Number(req.body?.amount || 0);
+  if (!Number.isFinite(amountNum) || amountNum <= 0) {
+    sendError(res, 400, 'INVALID_AMOUNT', 'Withdrawal amount must be greater than zero.', req.requestId);
+    return;
+  }
+
+  const balances = getOrganisationBalances(auth.organisationId);
+  if (amountNum > Number(balances.available_balance)) {
+    sendError(
+      res,
+      422,
+      'INSUFFICIENT_AVAILABLE_BALANCE',
+      `Requested ${amountNum.toFixed(2)} exceeds available balance (${balances.available_balance}).`,
+      req.requestId,
+    );
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const wdId = `wd_${crypto.randomUUID().slice(0, 6)}`;
+  const amountStr = amountNum.toFixed(2);
+  const withdrawal = {
+    id: wdId,
+    organisation_id: auth.organisationId,
+    destination_id: dest.id,
+    amount: amountStr,
+    currency: dest.currency,
+    description: String(req.body?.description || 'Operator withdrawal'),
+    idempotency_key: idempKey,
+    status: 'RESERVED' as const,
+    requested_by: auth.userId,
+    approved_by: null,
+    provider_reference: null,
+    failure_reason: null,
+    reconciliation_note: null,
+    events: [
+      { timestamp: now, status: 'REQUESTED', note: 'Withdrawal request validated.' },
+      { timestamp: now, status: 'RESERVED', note: `Funds (${amountStr} ${dest.currency}) reserved atomically.` },
+    ],
+    created_at: now,
+    updated_at: now,
+  };
+
+  store.withdrawals.unshift(withdrawal);
+  store.ledgerEntries.unshift({
+    id: `led_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: auth.organisationId,
+    currency: dest.currency,
+    entry_type: 'WITHDRAWAL_RESERVATION',
+    reference_id: wdId,
+    amount: amountStr,
+    direction: 'HOLD',
+    description: `Atomic reservation (${wdId}) to ${dest.label} (${dest.account_identifier_masked})`,
+    created_at: now,
+  });
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `WD-${wdId}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: wdId,
+    event_type: 'WITHDRAWAL_REQUESTED_AND_RESERVED',
+    previous_state: 'NONE',
+    resulting_state: 'RESERVED',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  const body = {
+    success: true,
+    data: envelopeWithdrawal(withdrawal, auth),
+    meta: { request_id: req.requestId!, timestamp: now },
+  };
+  storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 201, body);
+  res.status(201).json(body);
+});
+
+operatorRouter.post('/financial/withdrawals/:id/cancel', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'CANCEL_WITHDRAWAL')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot cancel withdrawals.', req.requestId);
+    return;
+  }
+  const wd = store.withdrawals.find(
+    (w) => w.id === req.params.id && w.organisation_id === auth.organisationId,
+  );
+  if (!wd) {
+    sendError(res, 404, 'WITHDRAWAL_NOT_FOUND', 'Withdrawal not found.', req.requestId);
+    return;
+  }
+  if (!['REQUESTED', 'VALIDATING', 'RESERVED'].includes(wd.status)) {
+    sendError(res, 409, 'CANCELLATION_UNSAFE', `Cannot cancel withdrawal in ${wd.status} state.`, req.requestId);
+    return;
+  }
+  const prev = wd.status;
+  const now = new Date().toISOString();
+  wd.status = 'CANCELLED';
+  wd.updated_at = now;
+  wd.events.unshift({ timestamp: now, status: 'CANCELLED', note: 'Cancelled prior to provider submission; reservation released.' });
+
+  store.ledgerEntries.unshift({
+    id: `led_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: auth.organisationId,
+    currency: wd.currency,
+    entry_type: 'WITHDRAWAL_RELEASE',
+    reference_id: wd.id,
+    amount: wd.amount,
+    direction: 'CREDIT',
+    description: `Reservation released following cancellation of ${wd.id}`,
+    created_at: now,
+  });
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `WD-${wd.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: wd.id,
+    event_type: 'WITHDRAWAL_CANCELLED_AND_RELEASED',
+    previous_state: prev,
+    resulting_state: 'CANCELLED',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  sendSuccess(res, 200, envelopeWithdrawal(wd, auth), req.requestId);
+});
+
+// ============================================================================
+// 8. BROKER ATTRIBUTION, NOTIFICATIONS, WEBHOOKS, CLOSURE & AUDIT (§16–§19)
+// ============================================================================
+
+operatorRouter.get('/broker-attribution', (req: AuthenticatedRequest, res) => {
+  const org = store.organisations.find((o) => o.id === req.auth!.organisationId)!;
+  sendSuccess(
+    res,
+    200,
+    {
+      attribution_status: org.broker_attribution_status,
+      provisional_referral_code: org.onboarded_by_broker_id,
+      earned_attribution_id: org.earned_broker_attribution_id,
+      commission_status: org.broker_commission_status,
+      note: 'Referral does not establish earned attribution; qualification requires full ORM eligibility.',
+    },
+    req.requestId,
+  );
+});
+
+operatorRouter.get('/notifications', (req: AuthenticatedRequest, res) => {
+  const items = store.notifications.filter((n) => n.organisation_id === req.auth!.organisationId);
+  sendSuccess(res, 200, items, req.requestId);
+});
+
+operatorRouter.post('/notifications/:id/read', (req: AuthenticatedRequest, res) => {
+  const item = store.notifications.find(
+    (n) => n.id === req.params.id && n.organisation_id === req.auth!.organisationId,
+  );
+  if (!item) {
+    sendError(res, 404, 'NOTIFICATION_NOT_FOUND', 'Notification not found.', req.requestId);
+    return;
+  }
+  item.read = true;
+  sendSuccess(res, 200, item, req.requestId);
+});
+
+operatorRouter.get('/webhooks', (req: AuthenticatedRequest, res) => {
+  const items = store.webhooks.filter((w) => w.organisation_id === req.auth!.organisationId);
+  sendSuccess(res, 200, items, req.requestId);
+});
+
+operatorRouter.post('/webhooks', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'MANAGE_WEBHOOKS')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot configure webhooks.', req.requestId);
+    return;
+  }
+  const url = String(req.body?.url || '').trim();
+  if (!url.startsWith('https://')) {
+    sendError(res, 400, 'INVALID_WEBHOOK_URL', 'HTTPS webhook endpoint URL is required.', req.requestId);
+    return;
+  }
+  const hook = {
+    id: `wh_${crypto.randomUUID().slice(0, 6)}`,
+    organisation_id: auth.organisationId,
+    url,
+    events: Array.isArray(req.body?.events) ? req.body.events.map(String) : ['mission.offer.created'],
+    active: true,
+    signing_secret_masked: `whsec_••••${crypto.randomBytes(3).toString('hex')}`,
+    created_at: new Date().toISOString(),
+  };
+  store.webhooks.unshift(hook);
+  sendSuccess(res, 201, hook, req.requestId);
+});
+
+operatorRouter.delete('/webhooks/:id', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'MANAGE_WEBHOOKS')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot delete webhooks.', req.requestId);
+    return;
+  }
+  const idx = store.webhooks.findIndex(
+    (w) => w.id === req.params.id && w.organisation_id === auth.organisationId,
+  );
+  if (idx === -1) {
+    sendError(res, 404, 'WEBHOOK_NOT_FOUND', 'Webhook not found.', req.requestId);
+    return;
+  }
+  store.webhooks.splice(idx, 1);
+  sendSuccess(res, 200, { deleted: true }, req.requestId);
+});
+
+// Account Closure Lifecycle (§19)
+operatorRouter.get('/account/closure-status', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const org = store.organisations.find((o) => o.id === auth.organisationId)!;
+  const blockers = computeClosureBlockers(auth.organisationId);
+  sendSuccess(
+    res,
+    200,
+    {
+      closure_status: org.closure_status,
+      reason: org.closure_reason,
+      requested_effective_date: org.closure_requested_effective_date,
+      blockers,
+      retention_notice: 'Closure retains all legally required financial ledger and audit history.',
+    },
+    req.requestId,
+  );
+});
+
+operatorRouter.post('/account/closure-requests', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'REQUEST_CLOSURE')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Only Organisation Owner can request closure.', req.requestId);
+    return;
+  }
+  const org = store.organisations.find((o) => o.id === auth.organisationId)!;
+  const blockers = computeClosureBlockers(auth.organisationId);
+  const now = new Date().toISOString();
+  const prev = org.closure_status;
+
+  org.closure_reason = String(req.body?.reason || 'BUSINESS_CLOSURE');
+  org.closure_requested_effective_date = String(req.body?.requested_effective_date || now.slice(0, 10));
+  org.closure_blockers = blockers;
+
+  if (blockers.some((b) => b.includes('mission'))) {
+    org.closure_status = 'PENDING_ACTIVE_MISSIONS';
+  } else if (blockers.length > 0) {
+    org.closure_status = 'PENDING_FINANCIAL_CLOSURE';
+  } else {
+    org.closure_status = 'UNDER_REVIEW';
+  }
+  org.updated_at = now;
+
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `CLS-${org.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: org.id,
+    resource_id: org.id,
+    event_type: 'ACCOUNT_CLOSURE_REQUESTED',
+    previous_state: prev,
+    resulting_state: org.closure_status,
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+
+  sendSuccess(
+    res,
+    202,
+    {
+      closure_status: org.closure_status,
+      blockers,
+      reason: org.closure_reason,
+      requested_effective_date: org.closure_requested_effective_date,
+    },
+    req.requestId,
+  );
+});
+
+operatorRouter.get('/audit', (req: AuthenticatedRequest, res) => {
+  const events = store.auditEvents.filter((e) => e.organisation_id === req.auth!.organisationId);
+  sendSuccess(res, 200, events, req.requestId);
+});
+
+// ============================================================================
+// 9. SIMULATED ICC / EXTERNAL PROVIDER WEBHOOK HARNESS
+// ============================================================================
+operatorRouter.post('/webhooks/simulate', (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!isSandboxEnabled() && !auth.isPlatformAdmin) {
+    sendError(
+      res,
+      403,
+      'SIMULATION_DISABLED',
+      'Simulated approvals are disabled for airline operators in production.',
+      req.requestId,
+    );
+    return;
+  }
+  const eventType = String(req.body?.event_type || '');
+  const resourceId = String(req.body?.resource_id || '');
+  const eventId = String(req.body?.event_id || `EVT-${crypto.randomUUID().slice(0, 8)}`);
+  const now = new Date().toISOString();
+
+  if (store.processedWebhookEvents.has(eventId)) {
+    sendSuccess(res, 200, { status: 'DUPLICATE_IGNORED', event_id: eventId }, req.requestId);
+    return;
+  }
+  store.processedWebhookEvents.add(eventId);
+
+  if (eventType === 'AVIATION_DESK_APPROVE_DOCUMENT') {
+    const doc = store.documents.find((d) => d.id === resourceId && d.organisation_id === auth.organisationId);
+    if (!doc) {
+      sendError(res, 404, 'DOCUMENT_NOT_FOUND', 'Document not found.', req.requestId);
+      return;
+    }
+    const prev = doc.status;
+    doc.status = 'VERIFIED';
+    doc.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+    doc.rejection_reason = null;
+    doc.updated_at = now;
+    const latest = doc.versions[doc.versions.length - 1];
+    if (latest) {
+      latest.status = 'VERIFIED';
+      latest.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+      latest.reviewer_decision_reason = 'Verified by 15D Aviation Compliance Team.';
+      latest.reviewed_at = now;
+    }
+    if (doc.aircraft_id) {
+      const ac = store.aircraft.find((a) => a.id === doc.aircraft_id && a.organisation_id === auth.organisationId);
+      if (ac) {
+        ac.authorisation_status = 'VERIFIED';
+        ac.authorisation_reason = null;
+        ac.updated_at = now;
+      }
+    }
+    syncDocumentExpirations(auth.organisationId);
+    createAuditEvent({
+      request_id: req.requestId!,
+      correlation_id: eventId,
+      actor_id: 'ICC_DESK',
+      actor_role: 'ICC_DESK',
+      organisation_id: auth.organisationId,
+      resource_id: doc.id,
+      event_type: 'AVIATION_DOCUMENT_VERIFIED',
+      previous_state: prev,
+      resulting_state: 'VERIFIED',
+      outcome: 'SUCCESS',
+      failure_reason: null,
+    });
+    sendSuccess(res, 200, { resource_id: doc.id, resulting_state: 'VERIFIED' }, req.requestId);
+    return;
+  }
+
+  if (eventType === 'AVIATION_DESK_APPROVE_CREW_DOCUMENT') {
+    const cdoc = store.crewDocuments.find((c) => c.id === resourceId && c.organisation_id === auth.organisationId);
+    if (!cdoc) {
+      sendError(res, 404, 'CREW_DOCUMENT_NOT_FOUND', 'Crew document not found.', req.requestId);
+      return;
+    }
+    const prev = cdoc.status;
+    cdoc.status = 'ACCEPTED';
+    cdoc.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+    cdoc.rejection_reason = null;
+    cdoc.updated_at = now;
+    const latest = cdoc.versions[cdoc.versions.length - 1];
+    if (latest) {
+      latest.status = 'ACCEPTED';
+      latest.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+      latest.reviewer_decision_reason = 'Crew credential approved by 15D Compliance Team.';
+      latest.reviewed_at = now;
+    }
+    const person = store.personnel.find((p) => p.id === cdoc.stakeholder_id && p.organisation_id === auth.organisationId);
+    if (person) {
+      person.status = 'VERIFIED';
+      person.updated_at = now;
+    }
+    syncDocumentExpirations(auth.organisationId);
+    createAuditEvent({
+      request_id: req.requestId!,
+      correlation_id: eventId,
+      actor_id: 'ICC_DESK',
+      actor_role: 'ICC_DESK',
+      organisation_id: auth.organisationId,
+      resource_id: cdoc.id,
+      event_type: 'CREW_DOCUMENT_ACCEPTED',
+      previous_state: prev,
+      resulting_state: 'ACCEPTED',
+      outcome: 'SUCCESS',
+      failure_reason: null,
+    });
+    sendSuccess(res, 200, { resource_id: cdoc.id, resulting_state: 'ACCEPTED' }, req.requestId);
+    return;
+  }
+
+  if (eventType === 'AVIATION_DESK_APPROVE_MISSION_EVIDENCE') {
+    let updatedItemId: string | null = null;
+    for (const msn of store.missions) {
+      if (msn.organisation_id !== auth.organisationId) continue;
+      const ev = msn.evidence.find((e) => e.id === resourceId);
+      if (ev) {
+        ev.status = 'ACCEPTED';
+        ev.reviewer_note = 'Mission evidence approved by Operations Compliance.';
+        msn.updated_at = now;
+        updatedItemId = ev.id;
+        break;
+      }
+    }
+    if (!updatedItemId) {
+      sendError(res, 404, 'MISSION_EVIDENCE_NOT_FOUND', 'Mission evidence item not found.', req.requestId);
+      return;
+    }
+    sendSuccess(res, 200, { resource_id: updatedItemId, resulting_state: 'ACCEPTED' }, req.requestId);
+    return;
+  }
+
+  if (eventType === 'MAINTENANCE_DESK_RELEASE_AIRCRAFT') {
+    const ac = store.aircraft.find((a) => a.id === resourceId && a.organisation_id === auth.organisationId);
+    if (!ac) {
+      sendError(res, 404, 'AIRCRAFT_NOT_FOUND', 'Aircraft not found.', req.requestId);
+      return;
+    }
+    const prev = ac.maintenance_status;
+    ac.maintenance_status = 'MAINTENANCE_READY';
+    ac.reported_defects = null;
+    ac.updated_at = now;
+    createAuditEvent({
+      request_id: req.requestId!,
+      correlation_id: eventId,
+      actor_id: 'ICC_DESK',
+      actor_role: 'ICC_DESK',
+      organisation_id: auth.organisationId,
+      resource_id: ac.id,
+      event_type: 'AIRCRAFT_MAINTENANCE_READY_CONFIRMED',
+      previous_state: prev,
+      resulting_state: 'MAINTENANCE_READY',
+      outcome: 'SUCCESS',
+      failure_reason: null,
+    });
+    sendSuccess(res, 200, { resource_id: ac.id, resulting_state: 'MAINTENANCE_READY' }, req.requestId);
+    return;
+  }
+
+  if (eventType === 'OFIC_PROVIDER_VERIFY_KYC') {
+    const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
+    if (!kyc) {
+      sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
+      return;
+    }
+    const prev = kyc.status;
+    kyc.status = 'VERIFIED';
+    kyc.decided_at = now;
+    kyc.expires_at = new Date(Date.now() + 365 * 86400_000).toISOString();
+    kyc.rejection_reason = null;
+    kyc.updated_at = now;
+    createAuditEvent({
+      request_id: req.requestId!,
+      correlation_id: eventId,
+      actor_id: 'SYSTEM_PROVIDER',
+      actor_role: 'SYSTEM_PROVIDER',
+      organisation_id: auth.organisationId,
+      resource_id: kyc.id,
+      event_type: 'OFIC_KYC_PROVIDER_VERIFIED',
+      previous_state: prev,
+      resulting_state: 'VERIFIED',
+      outcome: 'SUCCESS',
+      failure_reason: null,
+    });
+    sendSuccess(res, 200, { resource_id: kyc.id, resulting_state: 'VERIFIED' }, req.requestId);
+    return;
+  }
+
+  if (eventType === 'DVA_PROVIDER_ISSUE_ACCOUNT') {
+    const dva = store.financialAccounts.find((d) => d.id === resourceId && d.organisation_id === auth.organisationId);
+    if (!dva) {
+      sendError(res, 404, 'DVA_NOT_FOUND', 'DVA application not found.', req.requestId);
+      return;
+    }
+    const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
+    if (!kyc || kyc.status !== 'VERIFIED') {
+      sendError(res, 422, 'KYC_GATE_ACTIVE', 'OFIC KYC must be VERIFIED.', req.requestId);
+      return;
+    }
+    const prev = dva.status;
+    dva.status = 'ISSUED';
+    dva.issued_at = now;
+    dva.issued_account_number_masked = `•••• •••• ${Math.floor(1000 + Math.random() * 8999)} (${dva.currency_code})`;
+    dva.issued_bank_or_network = dva.provider_name;
+    dva.updated_at = now;
+    createAuditEvent({
+      request_id: req.requestId!,
+      correlation_id: eventId,
+      actor_id: 'SYSTEM_PROVIDER',
+      actor_role: 'SYSTEM_PROVIDER',
+      organisation_id: auth.organisationId,
+      resource_id: dva.id,
+      event_type: 'DVA_ACCOUNT_ISSUED',
+      previous_state: prev,
+      resulting_state: 'ISSUED',
+      outcome: 'SUCCESS',
+      failure_reason: null,
+    });
+    sendSuccess(res, 200, { resource_id: dva.id, resulting_state: 'ISSUED' }, req.requestId);
+    return;
+  }
+
+  if (eventType === 'DESTINATION_PROVIDER_VERIFY') {
+    const dest = store.payoutDestinations.find((d) => d.id === resourceId && d.organisation_id === auth.organisationId);
+    if (!dest) {
+      sendError(res, 404, 'DESTINATION_NOT_FOUND', 'Destination not found.', req.requestId);
+      return;
+    }
+    const prev = dest.status;
+    dest.status = 'VERIFIED';
+    dest.verified_at = now;
+    dest.updated_at = now;
+    sendSuccess(res, 200, { resource_id: dest.id, resulting_state: 'VERIFIED' }, req.requestId);
+    return;
+  }
+
+  if (eventType === 'WITHDRAWAL_PROVIDER_SETTLE' || eventType === 'WITHDRAWAL_PROVIDER_TIMEOUT') {
+    const wd = store.withdrawals.find((w) => w.id === resourceId && w.organisation_id === auth.organisationId);
+    if (!wd) {
+      sendError(res, 404, 'WITHDRAWAL_NOT_FOUND', 'Withdrawal not found.', req.requestId);
+      return;
+    }
+    const prev = wd.status;
+    if (eventType === 'WITHDRAWAL_PROVIDER_TIMEOUT') {
+      wd.status = 'RECONCILIATION_REQUIRED';
+      wd.reconciliation_note = 'Unknown provider outcome after timeout. Reservation remains locked until reconciliation.';
+      wd.events.unshift({ timestamp: now, status: 'RECONCILIATION_REQUIRED', note: wd.reconciliation_note });
+    } else {
+      wd.status = 'SETTLED';
+      wd.provider_reference = `SET-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+      wd.reconciliation_note = null;
+      wd.events.unshift({ timestamp: now, status: 'SETTLED', note: `Settled (${wd.provider_reference}).` });
+      store.ledgerEntries.unshift({
+        id: `led_${crypto.randomUUID().slice(0, 6)}`,
+        organisation_id: auth.organisationId,
+        currency: wd.currency,
+        entry_type: 'WITHDRAWAL_SETTLEMENT_DEBIT',
+        reference_id: wd.id,
+        amount: wd.amount,
+        direction: 'DEBIT',
+        description: `Provider settlement confirmed (${wd.provider_reference}) for withdrawal ${wd.id}.`,
+        created_at: now,
+      });
+    }
+    wd.updated_at = now;
+    createAuditEvent({
+      request_id: req.requestId!,
+      correlation_id: eventId,
+      actor_id: 'SYSTEM_PROVIDER',
+      actor_role: 'SYSTEM_PROVIDER',
+      organisation_id: auth.organisationId,
+      resource_id: wd.id,
+      event_type: eventType,
+      previous_state: prev,
+      resulting_state: wd.status,
+      outcome: 'SUCCESS',
+      failure_reason: null,
+    });
+    sendSuccess(res, 200, { resource_id: wd.id, resulting_state: wd.status }, req.requestId);
+    return;
+  }
+
+  if (eventType === 'PIVOT_CONTINUITY_NOTICE') {
+    const msn = store.missions.find((m) => m.id === resourceId && m.organisation_id === auth.organisationId);
+    if (!msn) {
+      sendError(res, 404, 'MISSION_NOT_FOUND', 'Mission not found.', req.requestId);
+      return;
+    }
+    const nextState: PivotRecoveryState =
+      req.body?.recovery_state === 'HOLD_AND_VERIFY' ? 'HOLD_AND_VERIFY' : 'RECOVERY_REQUESTED';
+    const prev = msn.pivot_recovery_state;
+    msn.pivot_recovery_state = nextState;
+    msn.pivot_operator_notice =
+      nextState === 'HOLD_AND_VERIFY'
+        ? 'HOLD_AND_VERIFY: Mission held pending verification of crew & readiness evidence.'
+        : 'Pivot Recovery Request: Confirm crew & airframe readiness within 4 hours.';
+    msn.pivot_response_deadline = new Date(Date.now() + 4 * 3600_000).toISOString();
+    if (nextState === 'RECOVERY_REQUESTED') {
+      msn.recovery_requests.unshift({
+        recovery_request_id: `rec_${crypto.randomUUID().slice(0, 6)}`,
+        prompt: 'Confirm recovery availability for assigned sector.',
+        deadline: msn.pivot_response_deadline,
+        response: null,
+        reason: null,
+        responded_at: null,
+      });
+    }
+    msn.updated_at = now;
+    msn.activity_log.unshift({
+      id: `act_${crypto.randomUUID().slice(0, 6)}`,
+      timestamp: now,
+      event: `Pivot recovery state changed: ${prev} → ${nextState}.`,
+      actor: 'Pivot Engine',
+    });
+    sendSuccess(res, 200, { resource_id: msn.id, resulting_state: nextState }, req.requestId);
+    return;
+  }
+
+  sendError(res, 400, 'UNSUPPORTED_WEBHOOK_EVENT', 'Unsupported webhook event type.', req.requestId);
+});
