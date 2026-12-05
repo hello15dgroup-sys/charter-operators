@@ -1,16 +1,19 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-export const SUPABASE_URL = (
-  process.env.SUPABASE_URL ||
-  process.env.VITE_SUPABASE_URL ||
-  'https://mhplukffgcxiorpfunyy.supabase.co'
-).trim();
+export function getSupabaseUrl(): string {
+  return (
+    process.env.SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    'https://mhplukffgcxiorpfunyy.supabase.co'
+  ).trim();
+}
 
-export const SUPABASE_BUCKET = (
-  process.env.SUPABASE_STORAGE_BUCKET || 'occ-documents'
-).trim();
+export function getSupabaseBucket(): string {
+  return (process.env.SUPABASE_STORAGE_BUCKET || 'occ-documents').trim();
+}
 
 let cachedAdminClient: SupabaseClient | null = null;
+let cachedAdminSignature = '';
 let bucketChecked = false;
 
 export function getSupabaseServiceKey(): string {
@@ -23,22 +26,27 @@ export function getSupabaseServiceKey(): string {
 }
 
 export function isSupabaseConfigured(): boolean {
+  const url = getSupabaseUrl();
   const key = getSupabaseServiceKey();
-  return Boolean(SUPABASE_URL && key.length > 10);
+  return Boolean(url && key.length > 10);
 }
 
 export function getSupabaseAdmin(): SupabaseClient | null {
+  const url = getSupabaseUrl();
   const serviceKey = getSupabaseServiceKey();
-  if (!SUPABASE_URL || !serviceKey) {
+  if (!url || !serviceKey) {
     return null;
   }
-  if (!cachedAdminClient) {
-    cachedAdminClient = createClient(SUPABASE_URL, serviceKey, {
+  const sig = `${url}::${serviceKey}`;
+  if (!cachedAdminClient || cachedAdminSignature !== sig) {
+    cachedAdminClient = createClient(url, serviceKey, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
       },
     });
+    cachedAdminSignature = sig;
+    bucketChecked = false;
   }
   return cachedAdminClient;
 }
@@ -48,14 +56,15 @@ export async function ensurePrivateStorageBucket(): Promise<boolean> {
   if (!client) return false;
   if (bucketChecked) return true;
 
+  const bucketName = getSupabaseBucket();
   try {
     const { data: buckets, error: listErr } = await client.storage.listBuckets();
     if (listErr) {
       return false;
     }
-    const exists = (buckets || []).some((b) => b.id === SUPABASE_BUCKET || b.name === SUPABASE_BUCKET);
+    const exists = (buckets || []).some((b) => b.id === bucketName || b.name === bucketName);
     if (!exists) {
-      const { error: createErr } = await client.storage.createBucket(SUPABASE_BUCKET, {
+      const { error: createErr } = await client.storage.createBucket(bucketName, {
         public: false,
         fileSizeLimit: 20 * 1024 * 1024,
         allowedMimeTypes: [
@@ -89,7 +98,7 @@ export async function uploadPrivateObject(
 
   try {
     const { error } = await client.storage
-      .from(SUPABASE_BUCKET)
+      .from(getSupabaseBucket())
       .upload(storageKey, buffer, {
         contentType: mimeType || 'application/octet-stream',
         upsert: true,
@@ -106,7 +115,7 @@ export async function downloadPrivateObject(storageKey: string): Promise<Buffer 
 
   try {
     const { data, error } = await client.storage
-      .from(SUPABASE_BUCKET)
+      .from(getSupabaseBucket())
       .download(storageKey);
     if (error || !data) return null;
     const arrayBuf = await data.arrayBuffer();

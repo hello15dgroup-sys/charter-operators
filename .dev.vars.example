@@ -1,0 +1,15 @@
+# Copy this file to `.dev.vars` (gitignored) for local `npx wrangler dev` testing.
+# Never commit real secret values. For production, upload with:
+#   npx wrangler secret put <SECRET_NAME>
+
+# Required Secrets (declared in wrangler.toml [secrets].required)
+SUPABASE_SERVICE_ROLE_KEY=""
+GEMINI_API_KEY=""
+GAS_MAIL_WEBHOOK_URL=""
+OCC_SESSION_SECRET=""
+OCC_FILE_SIGNING_SECRET=""
+
+# Optional Secrets
+GAS_MAIL_SECRET=""
+OCC_ADMIN_API_KEY=""
+DOC_INTELLIGENCE_WORKER_TOKEN=""

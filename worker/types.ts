@@ -1,0 +1,34 @@
+export interface CloudflareAssetsBinding {
+  fetch(request: Request | string, init?: RequestInit): Promise<Response>;
+}
+
+export interface CloudflareExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException(): void;
+}
+
+export interface OccWorkerEnv {
+  // Edge static asset distributor declared via [assets] binding = "ASSETS"
+  ASSETS: CloudflareAssetsBinding;
+
+  // Non-secret runtime variables declared under [vars] in wrangler.toml
+  NODE_ENV?: string;
+  APP_URL?: string;
+  SUPABASE_URL?: string;
+  SUPABASE_STORAGE_BUCKET?: string;
+  VITE_SUPABASE_URL?: string;
+  VITE_SUPABASE_PUBLISHABLE_KEY?: string;
+  DOC_INTELLIGENCE_WORKER_URL?: string;
+  ALLOW_SANDBOX_MODE?: string;
+  OCC_SEED_DEMO?: string;
+
+  // Encrypted Cloudflare Secrets declared under [secrets] / wrangler secret put
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  GEMINI_API_KEY?: string;
+  GAS_MAIL_WEBHOOK_URL?: string;
+  GAS_MAIL_SECRET?: string;
+  OCC_SESSION_SECRET?: string;
+  OCC_FILE_SIGNING_SECRET?: string;
+  OCC_ADMIN_API_KEY?: string;
+  DOC_INTELLIGENCE_WORKER_TOKEN?: string;
+}

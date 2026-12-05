@@ -3,10 +3,18 @@ import type { Request, Response, NextFunction } from 'express';
 import type { OperatorRole, Permission } from './types.ts';
 import { store } from './store.ts';
 
-const SESSION_SECRET =
-  process.env.OCC_SESSION_SECRET && process.env.OCC_SESSION_SECRET.trim().length >= 16
-    ? process.env.OCC_SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
+let fallbackSessionSecret: string | null = null;
+
+function getSessionSecret(): string {
+  const configured = process.env.OCC_SESSION_SECRET?.trim();
+  if (configured && configured.length >= 16) {
+    return configured;
+  }
+  if (!fallbackSessionSecret) {
+    fallbackSessionSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return fallbackSessionSecret;
+}
 
 export const ROLE_PERMISSIONS: Record<OperatorRole, Permission[]> = {
   ORG_OWNER: [
@@ -146,7 +154,7 @@ export function issueSessionToken(
   const payload: SessionPayload = { sid, uid: userId, orgId: organisationId, exp };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getSessionSecret())
     .update(encoded)
     .digest('base64url');
 
@@ -168,7 +176,7 @@ export function verifySessionToken(token: string): SessionPayload | null {
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getSessionSecret())
     .update(encoded)
     .digest('base64url');
   const sigBuf = Buffer.from(sig, 'utf8');

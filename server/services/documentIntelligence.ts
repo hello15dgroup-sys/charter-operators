@@ -33,10 +33,21 @@ export const ALLOWED_DOCUMENT_MIMES = new Set<string>([
 
 const PRIVATE_STORAGE_ROOT = path.resolve(process.cwd(), '.private_r2_storage');
 
-const FILE_SIGNING_SECRET =
-  process.env.OCC_FILE_SIGNING_SECRET ||
-  process.env.SESSION_SECRET ||
-  crypto.randomBytes(32).toString('hex');
+let fallbackFileSigningSecret: string | null = null;
+
+function getFileSigningSecret(): string {
+  const configured =
+    process.env.OCC_FILE_SIGNING_SECRET?.trim() ||
+    process.env.OCC_SESSION_SECRET?.trim() ||
+    process.env.SESSION_SECRET?.trim();
+  if (configured && configured.length >= 16) {
+    return configured;
+  }
+  if (!fallbackFileSigningSecret) {
+    fallbackFileSigningSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return fallbackFileSigningSecret;
+}
 
 const EXTRACTION_MODEL = 'gemini-4-hydrogen';
 
@@ -139,7 +150,7 @@ export async function readPrivateFile(storageKey: string): Promise<Buffer | null
 export function generateSignedViewPath(storageKey: string, operatorId: string, ttlSeconds = 900): string {
   const expires = Math.floor(Date.now() / 1000) + ttlSeconds;
   const payload = `${operatorId}:${storageKey}:${expires}`;
-  const sig = crypto.createHmac('sha256', FILE_SIGNING_SECRET).update(payload).digest('hex');
+  const sig = crypto.createHmac('sha256', getFileSigningSecret()).update(payload).digest('hex');
   const params = new URLSearchParams({
     key: storageKey,
     expires: String(expires),
@@ -159,7 +170,7 @@ export function verifySignedViewQuery(
     return false;
   }
   const payload = `${operatorId}:${storageKey}:${expires}`;
-  const expected = crypto.createHmac('sha256', FILE_SIGNING_SECRET).update(payload).digest('hex');
+  const expected = crypto.createHmac('sha256', getFileSigningSecret()).update(payload).digest('hex');
   const sigBuf = Buffer.from(sig || '', 'utf8');
   const expBuf = Buffer.from(expected, 'utf8');
   if (sigBuf.length !== expBuf.length) return false;

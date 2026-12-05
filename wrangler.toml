@@ -1,0 +1,73 @@
+# ==============================================================================
+# 15D WINGS — AIRLINE OPERATOR COMMAND CENTER (OCC)
+# Cloudflare Workers + Static Assets Edge Deployment Configuration
+# ==============================================================================
+
+name = "15d-wings-occ"
+main = "worker/index.ts"
+compatibility_date = "2026-12-05"
+compatibility_flags = [
+  "nodejs_compat",
+  "enable_nodejs_http_server_modules",
+]
+workers_dev = true
+
+[observability]
+enabled = true
+
+[build]
+command = "npm run build"
+
+# ------------------------------------------------------------------------------
+# Static Assets Distribution (served on GET / HEAD requests via Cloudflare Edge)
+# ------------------------------------------------------------------------------
+# - Serves Vite SPA output from ./dist directly on edge GET requests.
+# - Binds env.ASSETS to the Worker script for programmatic fallback handling.
+# - Routes API traffic (/v1/*, /api/*) to the Express Worker first.
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+not_found_handling = "single-page-application"
+run_worker_first = ["/v1/*", "/api/*"]
+
+# ------------------------------------------------------------------------------
+# Durable Objects Declaration
+# ------------------------------------------------------------------------------
+# No Durable Objects are required for this deployment: operational state,
+# operator_access_codes matching, sessions snapshots, and private document
+# storage are persisted centrally in Supabase Postgres & Storage.
+[durable_objects]
+bindings = []
+
+# ------------------------------------------------------------------------------
+# Public Runtime Environment Variables (Non-Secret)
+# ------------------------------------------------------------------------------
+[vars]
+NODE_ENV = "production"
+APP_URL = "https://15d-wings-occ.workers.dev"
+SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
+SUPABASE_STORAGE_BUCKET = "occ-documents"
+VITE_SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
+VITE_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_fmCwwyGOguTjtD7z0CO62Q_6yVE_XDh"
+DOC_INTELLIGENCE_WORKER_URL = "https://document-api.15dwingsltd.workers.dev"
+ALLOW_SANDBOX_MODE = "false"
+OCC_SEED_DEMO = "false"
+
+# ------------------------------------------------------------------------------
+# Declared Secrets (Provisioned encrypted via `wrangler secret put` or Dashboard)
+# ------------------------------------------------------------------------------
+# Required before production deployment (`npx wrangler deploy` verifies these):
+[secrets]
+required = [
+  "SUPABASE_SERVICE_ROLE_KEY",
+  "GEMINI_API_KEY",
+  "GAS_MAIL_WEBHOOK_URL",
+  "OCC_SESSION_SECRET",
+  "OCC_FILE_SIGNING_SECRET",
+]
+
+# Optional secrets (configure via `npx wrangler secret put <NAME>` when enabled):
+# - GAS_MAIL_SECRET              (shared HMAC/bearer secret for the GAS mailer)
+# - OCC_ADMIN_API_KEY            (15D Control Desk machine-to-machine admin key)
+# - DOC_INTELLIGENCE_WORKER_TOKEN (auth token if remote Document Worker enforces bearer auth)
