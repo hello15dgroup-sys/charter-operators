@@ -71,7 +71,7 @@ OCC_SEED_DEMO = "false"
 #   - OCC_ADMIN_API_KEY
 #   - DOC_INTELLIGENCE_WORKER_TOKEN
 #
-# Note: Once these secrets are saved on the deployed Worker in Cloudflare Dashboard
+# Note: Once these secrets are saved on the deployed Worker in Cloudflar Dashboard
 # (or via `npx wrangler secret put`), you may optionally uncomment [secrets] below
 # to enforce their presence on future CI deployments:
 # [secrets]
