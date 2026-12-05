@@ -3,7 +3,7 @@
 # Cloudflare Workers + Static Assets Edge Deployment Configuration
 # ==============================================================================
 
-name = "charter-operators"
+name = "charter-operator"
 main = "worker/index.ts"
 compatibility_date = "2026-12-05"
 compatibility_flags = [
