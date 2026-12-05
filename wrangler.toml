@@ -58,8 +58,7 @@ OCC_SEED_DEMO = "false"
 # Secrets Declaration (Add in Cloudflare Dashboard -> Settings -> Variables and Secrets,
 # or via `npx wrangler secret put <NAME>`)
 # ------------------------------------------------------------------------------
-# Production secrets read by worker/index.ts at runtime (keep unset from [vars]
-# so values remain encrypted):
+# Production secrets read by worker/index.ts at runtime:
 #   - SUPABASE_SERVICE_ROLE_KEY
 #   - GEMINI_API_KEY
 #   - GAS_MAIL_WEBHOOK_URL
@@ -70,16 +69,5 @@ OCC_SEED_DEMO = "false"
 #   - GAS_MAIL_SECRET
 #   - OCC_ADMIN_API_KEY
 #   - DOC_INTELLIGENCE_WORKER_TOKEN
-#
-# Note: Once these secrets are saved on the deployed Worker in Cloudflar Dashboard
-# (or via `npx wrangler secret put`), you may optionally uncomment [secrets] below
-# to enforce their presence on future CI deployments:
-# [secrets]
-# required = [
-#   "SUPABASE_SERVICE_ROLE_KEY",
-#   "GEMINI_API_KEY",
-#   "GAS_MAIL_WEBHOOK_URL",
-#   "OCC_SESSION_SECRET",
-#   "OCC_FILE_SIGNING_SECRET",
-# ]
+
 
