@@ -5,7 +5,7 @@
 
 name = "charter-operator"
 main = "worker/index.ts"
-compatibility_date = "2026-12-05"
+compatibility_date = "2026-03-01"
 compatibility_flags = [
   "nodejs_compat",
   "enable_nodejs_http_server_modules",
