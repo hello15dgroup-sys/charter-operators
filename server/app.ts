@@ -10,12 +10,25 @@ import { schedulePersist } from './services/persistence.ts';
 
 export interface CreateOccAppOptions {
   onMutateSuccess?: () => void;
+  ensureReady?: () => Promise<void>;
 }
 
 export function createOccApp(options: CreateOccAppOptions = {}): Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
+
+  if (options.ensureReady) {
+    const ensureReady = options.ensureReady;
+    app.use(['/v1', '/api'], async (_req, _res, next) => {
+      try {
+        await ensureReady();
+        next();
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
 
   const onMutateSuccess = options.onMutateSuccess ?? (() => schedulePersist());
 

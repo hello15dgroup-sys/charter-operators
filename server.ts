@@ -15,9 +15,13 @@ const __dirname = path.dirname(__filename);
 const PORT = 3000;
 
 async function startServer() {
-  await initPersistence();
+  const persistencePromise = initPersistence().catch((err) => {
+    console.error('[15D OCC] Initial persistence error:', err);
+  });
 
-  const app = createOccApp();
+  const app = createOccApp({
+    ensureReady: () => persistencePromise,
+  });
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
