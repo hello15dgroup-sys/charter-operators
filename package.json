@@ -11,7 +11,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "cf:dev": "npm run build && npx wrangler dev",
-    "deploy:cf": "npm run build && npx wrangler deploy"
+    "deploy:cf": "npm run build && npx wrangler deploy",
+    "postinstall": "patch-package"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
@@ -35,9 +36,13 @@
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
+    "patch-package": "^8.0.1",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "wrangler": "^4.171.0"
+  },
+  "overrides": {
+    "iconv-lite": "0.7.0"
   }
 }
