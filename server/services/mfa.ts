@@ -23,7 +23,7 @@ async function encryptSecret(secret:string):Promise<string>{
 }
 async function decryptSecret(value:string):Promise<string>{
   const raw=decodeKey(process.env.OCC_MFA_ENCRYPTION_KEY||'');
-  const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
+  const key=await crypto.subtle.importKey('raw',asBufferSource(raw),'AES-GCM',false,['decrypt']);
   const binary=atob(value); const all=Uint8Array.from(binary,c=>c.charCodeAt(0));
   const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:asBufferSource(all.slice(0,12))},key,asBufferSource(all.slice(12)));
   return new TextDecoder().decode(plain);
