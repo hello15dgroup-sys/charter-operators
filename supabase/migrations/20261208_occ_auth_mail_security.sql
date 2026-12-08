@@ -112,3 +112,30 @@ end;
 $$;
 revoke all on function public.occ_consume_auth_token(text,text) from public, anon, authenticated;
 grant execute on function public.occ_consume_auth_token(text,text) to service_role;
+
+alter table public.occ_auth_credentials
+  add column if not exists last_totp_counter bigint not null default -1;
+
+create or replace function public.occ_consume_recovery_code(
+  p_user_id text,
+  p_code_hash text
+) returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  changed integer;
+begin
+  update public.occ_auth_credentials
+     set recovery_code_hashes = array_remove(recovery_code_hashes, p_code_hash),
+         updated_at = now()
+   where user_id = p_user_id
+     and mfa_enabled = true
+     and p_code_hash = any(recovery_code_hashes);
+  get diagnostics changed = row_count;
+  return changed = 1;
+end;
+$$;
+revoke all on function public.occ_consume_recovery_code(text,text) from public, anon, authenticated;
+grant execute on function public.occ_consume_recovery_code(text,text) to service_role;
