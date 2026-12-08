@@ -1,11 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
-  CheckCircle2,
   KeyRound,
   Link2,
   Lock,
-  Mail,
   Plane,
 } from 'lucide-react';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
