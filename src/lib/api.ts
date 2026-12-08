@@ -333,15 +333,24 @@ export const occApi = {
       '/access-codes/validate',
       { method: 'POST', body: JSON.stringify({ access_code, ...(email ? { email } : {}) }) },
     ),
-  registerWithAccessCode: (body: {
+  registerWithAccessCode: async (body: {
     access_code: string;
     email: string;
     full_name: string;
     password: string;
     legal_name: string;
     registration_number: string;
-  }) =>
-    request<{
+  }) => {
+    // Keep retries deterministic without exposing the raw one-time invitation
+    // in request headers, edge logs, or idempotency metadata.
+    const fingerprint = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`${body.access_code.trim().toUpperCase()}:${body.email.trim().toLowerCase()}`),
+    );
+    const fingerprintHex = Array.from(new Uint8Array(fingerprint))
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('');
+    return request<{
       user_id: string;
       organisation_id: string;
       email: string;
@@ -349,9 +358,10 @@ export const occApi = {
       account_status: string;
     }>('/auth/register', {
       method: 'POST',
-      headers: { 'Idempotency-Key': `reg-${body.access_code}-${body.email}` },
+      headers: { 'Idempotency-Key': `reg-${fingerprintHex}` },
       body: JSON.stringify(body),
-    }),
+    });
+  },
   verifyEmail: async (email: string, verification_token: string) => {
     const res = await request<{ token: string; organisation_id: string; role: string }>(
       '/auth/verify-email',
