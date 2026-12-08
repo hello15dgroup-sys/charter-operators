@@ -1,5 +1,5 @@
 import { getSupabaseAdmin } from './supabase.ts';
-import { generateTotpSecret, sha256Hex, totpOtpAuthUri, verifyTotp } from './workerCrypto.ts';
+import { generateTotpSecret, sha256Hex, totpOtpAuthUri, verifyTotpCounter } from './workerCrypto.ts';
 
 const encoder = new TextEncoder();
 function decodeKey(raw: string): Uint8Array {
@@ -55,7 +55,8 @@ export async function confirmMfaEnrollment(userId:string,code:string){
   const {data,error}=await client.from('occ_auth_credentials').select('mfa_pending_secret_ciphertext').eq('user_id',userId).maybeSingle();
   if(error||!data?.mfa_pending_secret_ciphertext) throw new Error('No pending MFA enrollment was found.');
   const secret=await decryptSecret(data.mfa_pending_secret_ciphertext);
-  if(!await verifyTotp(secret,code)) throw new Error('Authenticator code is invalid or expired.');
+  const counter=await verifyTotpCounter(secret,code);
+  if(counter===null) throw new Error('Authenticator code is invalid or expired.');
   const recoveryCodes=Array.from({length:10},()=> {
     const bytes=crypto.getRandomValues(new Uint8Array(10));
     return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('').toUpperCase();
@@ -64,7 +65,7 @@ export async function confirmMfaEnrollment(userId:string,code:string){
   const {error:updateError}=await client.from('occ_auth_credentials').update({
     mfa_enabled:true,mfa_secret_ciphertext:data.mfa_pending_secret_ciphertext,
     mfa_pending_secret_ciphertext:null,mfa_enrolled_at:new Date().toISOString(),
-    recovery_code_hashes:hashes,last_totp_counter:Math.floor(Date.now()/30000),
+    recovery_code_hashes:hashes,last_totp_counter:counter,
     updated_at:new Date().toISOString()
   }).eq('user_id',userId).eq('mfa_enabled',false);
   if(updateError) throw new Error('Could not activate MFA: '+updateError.message);
@@ -85,5 +86,9 @@ export async function verifyMfaCode(userId:string,code:string):Promise<boolean>{
     return consumed===true;
   }
   const secret=await decryptSecret(data.mfa_secret_ciphertext);
-  return verifyTotp(secret,code);
+  const counter=await verifyTotpCounter(secret,code);
+  if(counter===null) return false;
+  const {data:accepted,error:counterError}=await client.rpc('occ_consume_totp_counter',{p_user_id:userId,p_counter:counter});
+  if(counterError) throw new Error('TOTP replay protection check failed.');
+  return accepted===true;
 }
