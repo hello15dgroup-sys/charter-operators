@@ -29,6 +29,7 @@ export interface OccWorkerEnv {
   GAS_MAIL_WEBHOOK_URL?: string;
   GAS_MAIL_SECRET?: string;
   OCC_SESSION_SECRET?: string;
+  OCC_MFA_ENCRYPTION_KEY?: string;
   OCC_FILE_SIGNING_SECRET?: string;
   OCC_ADMIN_API_KEY?: string;
   DOC_INTELLIGENCE_WORKER_TOKEN?: string;
