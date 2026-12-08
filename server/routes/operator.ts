@@ -526,7 +526,21 @@ operatorRouter.post('/auth/login', async (req, res) => {
   }
   const mfaEnabled = await getMfaEnabled(user.id);
   if (!mfaEnabled) {
-    sendError(res, 403, 'MFA_ENROLLMENT_REQUIRED', 'Authenticator MFA must be enrolled and confirmed before sign-in is enabled.', undefined, { mfa_enrollment_required: true });
+    // Password-authenticated bootstrap session is restricted by the router-level
+    // MFA gate to enrollment, password setup, /me, and logout only.
+    const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
+    if (!membership && !user.is_platform_admin) {
+      sendError(res, 403, 'MEMBERSHIP_REVOKED', 'Membership is not active.');
+      return;
+    }
+    const orgId = membership?.organisation_id || '__PLATFORM__';
+    const token = await issueSessionToken(user.id, orgId, req.headers['user-agent']);
+    sendSuccess(res, 200, {
+      status: 'MFA_SETUP_REQUIRED',
+      token,
+      mfa_enrollment_required: true,
+      user: { id: user.id, email: user.email, full_name: user.full_name, organisation_id: orgId },
+    });
     return;
   }
   const code = String(req.body?.mfa_code || '').trim();
