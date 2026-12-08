@@ -91,7 +91,7 @@ function decodeBase32(input:string):Uint8Array {
   }
   return Uint8Array.from(out);
 }
-async function totpAt(secret:string, counter:number):Promise<string>{
+export async function totpAt(secret:string, counter:number):Promise<string>{
   const key=await crypto.subtle.importKey('raw',asBufferSource(decodeBase32(secret)),{name:'HMAC',hash:'SHA-1'},false,['sign']);
   const msg=new Uint8Array(8); let n=BigInt(counter);
   for(let i=7;i>=0;i--){msg[i]=Number(n&255n);n>>=8n;}
