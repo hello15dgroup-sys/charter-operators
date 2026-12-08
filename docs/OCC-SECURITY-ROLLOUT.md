@@ -59,6 +59,7 @@ The additive migrations create the OCC core schema and protected auth/MFA/mail t
 - Add QR enrollment and explicit recovery-code acknowledgement/download UI. The current setup works with authenticator apps using the manual TOTP secret and one-time recovery codes.
 - Configure the Cloudflare secrets and GAS Script Property, deploy the updated GAS script, and run a test-recipient email delivery check. No live email has been sent by this work.
 - Review the remaining non-authentication OCC business-state snapshot writes for cross-isolate transactional consistency before calling the entire dashboard multi-instance safe.
+- Review three pre-existing Supabase SECURITY DEFINER views flagged critical by the Database Advisor: `vw_architect_portal`, `vw_strategic_lead_portal`, and `vw_treasury_portal`. They currently grant SELECT to `authenticated`; the architect and treasury views include passenger/financial fields. They were not changed here because their intended staff-role access rules and underlying RLS policies need a separate review.
 
 ## Security boundary
 
