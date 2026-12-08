@@ -891,6 +891,8 @@ operatorRouter.post('/auth/mfa/enroll', async (req: AuthenticatedRequest, res) =
   try {
     const user = store.users.find((u) => u.id === req.auth?.userId);
     if (!user) return sendError(res, 404, 'USER_NOT_FOUND', 'User account not found.', req.requestId);
+    const limit = await enforceAuthRateLimit('mfa_enroll',user.id,requestIp(req),3,3600,3600);
+    if (!limit.allowed) return sendError(res,429,'AUTH_RATE_LIMITED','Too many authenticator enrollment attempts. Try again later.',req.requestId,{retry_after_seconds:limit.retryAfterSeconds});
     const result = await beginMfaEnrollment(user.id, user.email);
     return sendSuccess(res, 200, result, req.requestId);
   } catch (err) {
@@ -1502,6 +1504,8 @@ operatorRouter.post('/security/enable-mfa', (_req: AuthenticatedRequest, res) =>
 
 operatorRouter.post('/security/disable-mfa', async (req: AuthenticatedRequest, res) => {
   try {
+    const limit = await enforceAuthRateLimit('mfa_disable',req.auth!.userId,requestIp(req),5,900,900);
+    if (!limit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many MFA disable attempts. Try again later.',req.requestId,{retry_after_seconds:limit.retryAfterSeconds}); return; }
     await disableMfa(req.auth!.userId, String(req.body?.code || ''));
     sendSuccess(res, 200, { mfa_enabled: false }, req.requestId);
   } catch (err) {
