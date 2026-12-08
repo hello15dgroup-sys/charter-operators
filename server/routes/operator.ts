@@ -48,6 +48,7 @@ import {
   searchAirports,
 } from '../services/airfields.ts';
 import { isSupabaseConfigured } from '../services/supabase.ts';
+import { beginMfaEnrollment, confirmMfaEnrollment, getMfaEnabled, verifyMfaCode } from '../services/mfa.ts';
 import {
   aircraftDocumentUploadHandler,
   analyzeCentralEndpointHandler,
@@ -302,6 +303,10 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
 
   // Returning operator signing in via their active email + access code
   if (match.existingOrganisationId && match.existingUserId) {
+    if (await getMfaEnabled(match.existingUserId)) {
+      sendError(res, 403, 'MFA_PASSWORD_LOGIN_REQUIRED', 'This account requires its password and authenticator code. Use password sign-in.');
+      return;
+    }
     const user = store.users.find((u) => u.id === match.existingUserId);
     const membership = store.memberships.find(
       (m) =>
@@ -728,7 +733,7 @@ operatorRouter.post('/auth/resend-verification', async (req, res) => {
   });
 });
 
-operatorRouter.post('/auth/login', (req, res) => {
+operatorRouter.post('/auth/login', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   const user = store.users.find((u) => u.email === email);
@@ -739,6 +744,18 @@ operatorRouter.post('/auth/login', (req, res) => {
   if (!user.email_verified) {
     sendError(res, 403, 'EMAIL_NOT_VERIFIED', 'Complete email verification before signing in.');
     return;
+  }
+  const mfaEnabled = await getMfaEnabled(user.id);
+  if (mfaEnabled) {
+    const code = String(req.body?.mfa_code || '').trim();
+    if (!code) {
+      sendError(res, 401, 'MFA_REQUIRED', 'Enter the six-digit authenticator code or a recovery code.', undefined, { mfa_required: true });
+      return;
+    }
+    if (!await verifyMfaCode(user.id, code)) {
+      sendError(res, 401, 'MFA_INVALID', 'Authenticator or recovery code is invalid or already used.');
+      return;
+    }
   }
   const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
   if (!membership && !user.is_platform_admin) {
@@ -757,6 +774,7 @@ operatorRouter.post('/auth/login', (req, res) => {
       role,
       organisation_id: orgId,
       is_platform_admin: Boolean(user.is_platform_admin),
+      mfa_enabled: mfaEnabled,
     },
   });
 });
@@ -859,6 +877,29 @@ operatorRouter.post('/auth/switch-sandbox', (req, res) => {
 // PROTECTED OPERATOR API ROUTES
 // ============================================================================
 operatorRouter.use(requireOperatorAuth);
+
+// Authenticator MFA (RFC 6238 TOTP: Google Authenticator, Microsoft Authenticator, 1Password, etc.)
+operatorRouter.post('/auth/mfa/enroll', async (req: AuthenticatedRequest, res) => {
+  try {
+    const user = store.users.find((u) => u.id === req.auth?.userId);
+    if (!user) return sendError(res, 404, 'USER_NOT_FOUND', 'User account not found.', req.requestId);
+    const result = await beginMfaEnrollment(user.id, user.email);
+    return sendSuccess(res, 200, result, req.requestId);
+  } catch (err) {
+    return sendError(res, 400, 'MFA_ENROLLMENT_FAILED', err instanceof Error ? err.message : 'MFA enrollment failed.', req.requestId);
+  }
+});
+
+operatorRouter.post('/auth/mfa/confirm', async (req: AuthenticatedRequest, res) => {
+  try {
+    const code = String(req.body?.code || '').trim();
+    if (!/^\\d{6}$/.test(code)) return sendError(res, 400, 'INVALID_MFA_CODE', 'Enter the six-digit code from your authenticator.', req.requestId);
+    const result = await confirmMfaEnrollment(req.auth!.userId, code);
+    return sendSuccess(res, 200, result, req.requestId);
+  } catch (err) {
+    return sendError(res, 400, 'MFA_CONFIRMATION_FAILED', err instanceof Error ? err.message : 'MFA confirmation failed.', req.requestId);
+  }
+});
 
 operatorRouter.post('/auth/logout', (req: AuthenticatedRequest, res) => {
   if (req.auth) {
