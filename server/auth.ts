@@ -169,6 +169,18 @@ export async function verifySessionToken(token: string): Promise<SessionPayload 
   return parsed;
 }
 
+export async function revokeAllUserSessions(userId: string): Promise<void> {
+  const client = getSupabaseAdmin();
+  if (client) {
+    const { error } = await client.from('occ_auth_sessions').update({ revoked_at: new Date().toISOString() })
+      .eq('user_id', userId).is('revoked_at', null);
+    if (error) throw new Error('Could not revoke existing OCC sessions: ' + error.message);
+  } else if (process.env.NODE_ENV === 'production') throw new Error('OCC session storage is unavailable.');
+  for (const session of store.sessions) {
+    if (session.user_id === userId) { session.revoked = true; store.revokedSessionIds.add(session.sid); }
+  }
+}
+
 export async function revokeSession(sessionId: string): Promise<void> {
   const client = getSupabaseAdmin();
   if (client) {
