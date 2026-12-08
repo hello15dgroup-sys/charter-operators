@@ -1,4 +1,3 @@
-import net from 'node:net';
 import { store } from '../store.ts';
 
 const DEFAULT_GAS_MAIL_WEBHOOK_URL =
@@ -36,7 +35,7 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
   if (lower === 'localhost' || lower.endsWith('.local') || lower === 'metadata.google.internal') {
     return true;
   }
-  if (net.isIP(lower)) {
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) {
     if (lower === '127.0.0.1' || lower === '::1') return true;
     if (lower.startsWith('10.') || lower.startsWith('192.168.') || lower.startsWith('169.254.')) {
       return true;
@@ -137,6 +136,27 @@ export async function dispatchGasEmail(params: {
   try {
     const requestId = params.metadata?.request_id || crypto.randomUUID();
     const idempotencyKey = params.metadata?.idempotency_key || requestId;
+    const payload = {
+      to: primaryTo,
+      ...(ccHeader ? { cc: ccHeader } : {}),
+      ...(bccHeader ? { bcc: bccHeader } : {}),
+      subject: params.subject,
+      text: params.text,
+      body: params.text,
+      html: params.html,
+      htmlBody: params.html,
+      template: params.template,
+      request_id: requestId,
+      idempotency_key: idempotencyKey,
+      metadata: { ...(params.metadata || {}), auto_copy: AUTO_COPY_RECIPIENT },
+    };
+    const timestamp = Date.now();
+    const nonceBytes = crypto.getRandomValues(new Uint8Array(24));
+    const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const canonical = String(timestamp) + '.' + nonce + '.' + JSON.stringify(payload);
+    const signingKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const signatureBytes = new Uint8Array(await crypto.subtle.sign('HMAC', signingKey, new TextEncoder().encode(canonical)));
+    const signature = Array.from(signatureBytes, (b) => b.toString(16).padStart(2, '0')).join('');
     const res = await fetch(safeUrl.toString(), {
       method: 'POST',
       headers: {
@@ -144,24 +164,7 @@ export async function dispatchGasEmail(params: {
       },
       redirect: 'follow',
       signal: controller.signal,
-      body: JSON.stringify({
-        to: primaryTo,
-        ...(ccHeader ? { cc: ccHeader } : {}),
-        ...(bccHeader ? { bcc: bccHeader } : {}),
-        subject: params.subject,
-        text: params.text,
-        body: params.text,
-        html: params.html,
-        htmlBody: params.html,
-        template: params.template,
-        request_id: requestId,
-        idempotency_key: idempotencyKey,
-        metadata: {
-          ...(params.metadata || {}),
-          auto_copy: AUTO_COPY_RECIPIENT,
-        },
-        secret,
-      }),
+      body: JSON.stringify({ ...payload, auth: { timestamp, nonce, signature } }),
     });
 
     if (!res.ok) {
