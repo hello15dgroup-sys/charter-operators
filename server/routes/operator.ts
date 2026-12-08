@@ -816,6 +816,7 @@ operatorRouter.post('/auth/reset-password', async (req, res) => {
   const newPassword = String(req.body?.new_password || '');
   const limit = await enforceAuthRateLimit('password_reset', 'ip', requestIp(req), 5, 1800, 1800);
   if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many password-reset attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
+  if (newPassword.length < 12) { sendError(res,400,'INVALID_RESET_REQUEST','Password must be at least 12 characters.'); return; }
   const consumed = await consumeAuthToken(token, 'PASSWORD_RESET');
   const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
   if (!user || !token || newPassword.length < 12) {
