@@ -50,9 +50,10 @@ function doPost(e) {
     lock.waitLock(10000);
     locked = true;
     var props = PropertiesService.getScriptProperties();
+    var cache = CacheService.getScriptCache();
     var nonceKey = 'OCC_NONCE_' + nonce;
-    if (props.getProperty(nonceKey)) return jsonResponse({ ok: false, error: 'REPLAY_DETECTED' });
-    props.setProperty(nonceKey, String(Date.now()));
+    if (cache.get(nonceKey)) return jsonResponse({ ok: false, error: 'REPLAY_DETECTED' });
+    cache.put(nonceKey, '1', 600);
 
     var to = String(body.to || '').trim();
     var cc = String(body.cc || '').trim();
