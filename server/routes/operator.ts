@@ -37,7 +37,7 @@ import {
   sendTeamInvitationEmail,
   sendVerificationEmail,
 } from '../services/mailer.ts';
-import { getPersistenceDiagnostics } from '../services/persistence.ts';
+import { getPersistenceDiagnostics, persistStoreNow } from '../services/persistence.ts';
 import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, requestIp } from '../services/authSecurity.ts';
 import {
   lookupOperatorAccessCode,
@@ -435,6 +435,8 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     failure_reason: null,
   });
 
+  await persistStoreNow();
+
   await notifyOperatorByOrganisation({
     organisationId: orgId,
     preferredEmails: [email],
@@ -635,6 +637,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     failure_reason: null,
   });
 
+  await persistStoreNow();
   const mailRes = await sendVerificationEmail({
     to: email,
     fullName,
@@ -675,12 +678,14 @@ operatorRouter.post('/auth/verify-email', async (req, res) => {
 
   user.email_verified = true;
   user.email_verify_token = null;
+  await persistStoreNow();
   const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
   if (!membership) {
     sendError(res, 403, 'NO_ACTIVE_MEMBERSHIP', 'No active organisation membership found.');
     return;
   }
 
+  await persistStoreNow();
   const sessionToken = await issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
   sendSuccess(res, 200, {
     status: 'EMAIL_VERIFIED',
@@ -813,6 +818,7 @@ operatorRouter.post('/auth/reset-password', async (req, res) => {
   user.password_hash = await hashPassword(newPassword);
   user.password_reset_token = null;
   user.email_verified = true;
+  await persistStoreNow();
   sendSuccess(res, 200, { password_reset: true });
 });
 
