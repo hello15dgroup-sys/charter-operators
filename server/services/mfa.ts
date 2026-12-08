@@ -74,10 +74,11 @@ export async function confirmMfaEnrollment(userId:string,code:string){
 export async function verifyMfaCode(userId:string,code:string):Promise<boolean>{
   const client=getClient();
   const {data,error}=await client.from('occ_auth_credentials')
-    .select('mfa_enabled,mfa_secret_ciphertext,recovery_code_hashes,last_totp_counter')
+    .select('mfa_enabled,mfa_secret_ciphertext,recovery_code_hashes,last_totp_counter,mfa_locked_until')
     .eq('user_id',userId).maybeSingle();
   if(error) throw new Error('MFA verification lookup failed: '+error.message);
   if(!data?.mfa_enabled) return false;
+  if(data.mfa_locked_until && new Date(data.mfa_locked_until).getTime()>Date.now()) return false;
   const recoveryHashes=(data.recovery_code_hashes||[]) as string[];
   const recoveryHash=await sha256Hex(code.trim().toUpperCase());
   if(recoveryHashes.includes(recoveryHash)){
@@ -87,7 +88,10 @@ export async function verifyMfaCode(userId:string,code:string):Promise<boolean>{
   }
   const secret=await decryptSecret(data.mfa_secret_ciphertext);
   const counter=await verifyTotpCounter(secret,code);
-  if(counter===null) return false;
+  if(counter===null) {
+    await client.rpc('occ_record_mfa_failure',{p_user_id:userId});
+    return false;
+  }
   const {data:accepted,error:counterError}=await client.rpc('occ_consume_totp_counter',{p_user_id:userId,p_counter:counter});
   if(counterError) throw new Error('TOTP replay protection check failed.');
   return accepted===true;
