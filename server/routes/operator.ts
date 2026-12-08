@@ -50,7 +50,7 @@ import {
   resolveAirportByCode,
   searchAirports,
 } from '../services/airfields.ts';
-import { isSupabaseConfigured } from '../services/supabase.ts';
+import { getSupabaseAdmin, isSupabaseConfigured } from '../services/supabase.ts';
 import { beginMfaEnrollment, confirmMfaEnrollment, disableMfa, getMfaEnabled, verifyMfaCode } from '../services/mfa.ts';
 import {
   aircraftDocumentUploadHandler,
@@ -1339,7 +1339,7 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
       phone: '',
       password_hash: await hashPassword(crypto.randomBytes(16).toString('hex')),
       password_configured: false,
-      auth_source: 'INVITED',
+      auth_source: 'INVITE',
       email_verified: true,
       email_verify_token: null,
       password_reset_token: null,
@@ -1349,6 +1349,7 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
     store.users.push(user);
     setupToken = await createAuthToken(user.id,'PASSWORD_RESET',{invitation:true,organisation_id:auth.organisationId},24*60*60);
   }
+  if (!user) { sendError(res,500,'MEMBER_PROVISIONING_FAILED','Could not provision the invited member.',req.requestId); return; }
   const existing = store.memberships.find(
     (m) => m.organisation_id === auth.organisationId && m.user_id === user.id && m.status !== 'REVOKED',
   );
