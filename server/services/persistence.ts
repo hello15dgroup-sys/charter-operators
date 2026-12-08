@@ -58,8 +58,7 @@ let persistenceStatus = {
 };
 
 let persistTimer: NodeJS.Timeout | null = null;
-let persistInFlight = false;
-let persistQueued = false;
+let persistInFlight: Promise<void> | null = null;
 
 export function getPersistenceDiagnostics() {
   return { ...persistenceStatus };
@@ -244,23 +243,9 @@ async function syncNormalizedTables(): Promise<void> {
       );
     }
 
-    if (store.accessCodes.length > 0) {
-      await client.from('access_codes').upsert(
-        store.accessCodes.map((c) => ({
-          id: c.id,
-          code: c.code,
-          operator_category: c.operator_category,
-          status: c.status,
-          intended_email: c.intended_email,
-          intended_operator_name: c.intended_operator_name,
-          expires_at: c.expires_at,
-          redeemed_at: c.redeemed_at,
-          redeemed_by_email: c.redeemed_by_email,
-          organisation_id: c.organisation_id,
-          payload: c,
-        })),
-      );
-    }
+    // OCC operator invitations are owned by public.operator_access_codes.
+    // Never mirror them into the legacy public.access_codes table.
+
 
     if (store.documents.length > 0) {
       await client.from('operator_documents').upsert(
@@ -369,12 +354,15 @@ async function syncNormalizedTables(): Promise<void> {
 }
 
 export async function persistStoreNow(): Promise<void> {
+  // A concurrent caller must wait for the active snapshot write, then write
+  // again using the latest in-memory state. Returning early here allowed
+  // registration to retire an invitation before its account snapshot existed.
   if (persistInFlight) {
-    persistQueued = true;
-    return;
+    await persistInFlight;
+    return persistStoreNow();
   }
-  persistInFlight = true;
-  try {
+
+  const operation = (async () => {
     const snapshot = serializeStore();
     const client = getSupabaseAdmin();
     if (client) {
@@ -404,15 +392,16 @@ export async function persistStoreNow(): Promise<void> {
     }
     await fs.writeFile(LOCAL_FALLBACK_SNAPSHOT, JSON.stringify(snapshot), 'utf8');
     persistenceStatus.lastPersistedAt = snapshot.updated_at;
+  })();
+
+  persistInFlight = operation;
+  try {
+    await operation;
   } catch (err) {
     persistenceStatus.lastError = err instanceof Error ? err.message : 'Persistence failed';
     if (process.env.NODE_ENV === 'production') throw err;
   } finally {
-    persistInFlight = false;
-    if (persistQueued) {
-      persistQueued = false;
-      void persistStoreNow();
-    }
+    if (persistInFlight === operation) persistInFlight = null;
   }
 }
 
