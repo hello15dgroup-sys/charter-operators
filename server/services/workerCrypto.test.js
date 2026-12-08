@@ -7,6 +7,7 @@ import {
   verifySessionPayload,
   generateTotpSecret,
   totpOtpAuthUri,
+  totpAt,
 } from "./workerCrypto.ts";
 
 describe("Cloudflare-safe OCC cryptography", () => {
@@ -32,6 +33,11 @@ describe("Cloudflare-safe OCC cryptography", () => {
     const token = await signSessionPayload(payload, secret);
     expect(await verifySessionPayload(token, secret)).toEqual(payload);
     expect(await verifySessionPayload(token + "tampered", secret)).toBeNull();
+  });
+
+  test("TOTP implementation matches the RFC 6238 SHA-1 test vector", async () => {
+    const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    expect(await totpAt(secret, 1)).toBe("287082");
   });
 
   test("TOTP enrollment secret and URI are compatible with authenticator apps", () => {
