@@ -38,6 +38,7 @@ import {
   sendVerificationEmail,
 } from '../services/mailer.ts';
 import { getPersistenceDiagnostics } from '../services/persistence.ts';
+import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, requestIp } from '../services/authSecurity.ts';
 import {
   lookupOperatorAccessCode,
   syncExternalAccessCodeEmailChange,
@@ -302,42 +303,9 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     return;
   }
 
-  // Returning operator signing in via their active email + access code
+  // Invitation codes are single-use onboarding credentials, never returning-user login credentials.
   if (match.existingOrganisationId && match.existingUserId) {
-    if (await getMfaEnabled(match.existingUserId)) {
-      sendError(res, 403, 'MFA_PASSWORD_LOGIN_REQUIRED', 'This account requires its password and authenticator code. Use password sign-in.');
-      return;
-    }
-    const user = store.users.find((u) => u.id === match.existingUserId);
-    const membership = store.memberships.find(
-      (m) =>
-        m.user_id === match.existingUserId &&
-        m.organisation_id === match.existingOrganisationId &&
-        m.status === 'ACTIVE',
-    );
-    if (!user || !membership) {
-      sendError(res, 403, 'MEMBERSHIP_REVOKED', 'Membership is not active.');
-      return;
-    }
-
-    const token = await issueSessionToken(
-      user.id,
-      membership.organisation_id,
-      req.headers['user-agent'],
-    );
-    sendSuccess(res, 200, {
-      token,
-      is_new_workspace: false,
-      user: {
-        id: user.id,
-        email: user.email,
-        full_name: user.full_name,
-        role: membership.role,
-        organisation_id: membership.organisation_id,
-        is_platform_admin: false,
-        password_configured: Boolean(user.password_configured),
-      },
-    });
+    sendError(res, 403, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation has already been used. Sign in with your email and password.');
     return;
   }
 
@@ -363,6 +331,11 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     match.metadata?.registrationNumber ||
     `PENDING-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
 
+  const claimed = await claimAccessCode(code, userId, orgId, email);
+  if (!claimed) {
+    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation code has already been claimed.');
+    return;
+  }
   match.record.status = 'REDEEMED';
   match.record.redeemed_at = now;
   match.record.redeemed_by_email = email;
@@ -509,6 +482,8 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const code = String(req.body?.access_code || req.body?.code || '').trim();
   const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
+  const registrationLimit = await enforceAuthRateLimit('registration', email, requestIp(req), 5, 3600, 3600);
+  if (!registrationLimit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many registration attempts. Try again later.', undefined, { retry_after_seconds: registrationLimit.retryAfterSeconds }); return; }
   const firstName = String(req.body?.first_name || '').trim();
   const lastName = String(req.body?.last_name || '').trim();
   const fullName = String(req.body?.full_name || `${firstName} ${lastName}`.trim()).trim();
@@ -553,9 +528,14 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
 
   const orgId = `org_${crypto.randomUUID().slice(0, 8)}`;
   const userId = `usr_${crypto.randomUUID().slice(0, 8)}`;
-  const verifyToken = `VRF-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   const now = new Date().toISOString();
+  const verifyToken = await createAuthToken(userId, 'EMAIL_VERIFY', { email }, 24 * 60 * 60);
 
+  const claimed = await claimAccessCode(code, userId, orgId, email);
+  if (!claimed) {
+    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation code has already been claimed.');
+    return;
+  }
   accessRecord.status = 'REDEEMED';
   accessRecord.redeemed_at = now;
   accessRecord.redeemed_by_email = email;
@@ -603,7 +583,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     onboarding_email: email,
     auth_source: 'ACCESS_CODE',
     email_verified: false,
-    email_verify_token: verifyToken,
+    email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: false,
     created_at: now,
@@ -684,10 +664,11 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
 operatorRouter.post('/auth/verify-email', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const token = String(req.body?.verification_token || req.body?.token || '').trim();
-  const user = store.users.find(
-    (u) => (!email || u.email === email) && u.email_verify_token === token,
-  );
-  if (!user || !token) {
+  const limit = await enforceAuthRateLimit('email_verify', email, requestIp(req), 8, 1800, 1800);
+  if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many verification attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
+  const consumed = await consumeAuthToken(token, 'EMAIL_VERIFY');
+  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
+  if (!user || !token || (email && user.email.toLowerCase() !== email)) {
     sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Verification token is invalid or expired.');
     return;
   }
@@ -716,20 +697,21 @@ operatorRouter.post('/auth/resend-verification', async (req, res) => {
     sendSuccess(res, 200, { sent: true, mail_dispatched: false });
     return;
   }
-  user.email_verify_token = `VRF-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  const verificationToken = await createAuthToken(user.id, 'EMAIL_VERIFY', { email: user.email }, 24 * 60 * 60);
+  user.email_verify_token = null;
   const membership = store.memberships.find((m) => m.user_id === user.id);
   const org = membership ? store.organisations.find((o) => o.id === membership.organisation_id) : null;
   const mailRes = await sendVerificationEmail({
     to: user.email,
     fullName: user.full_name,
     organisationName: org?.legal_name || '15D Wings Operator',
-    verificationToken: user.email_verify_token,
+    verificationToken,
   });
   sendSuccess(res, 200, {
     sent: true,
     mail_dispatched: mailRes.dispatched,
     ...(isSandboxEnabled() && !mailRes.dispatched
-      ? { verification_token_preview: user.email_verify_token }
+      ? { verification_token_preview: verificationToken }
       : {}),
   });
 });
@@ -737,6 +719,8 @@ operatorRouter.post('/auth/resend-verification', async (req, res) => {
 operatorRouter.post('/auth/login', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
+  const limit = await enforceAuthRateLimit('password_login', email, requestIp(req), 8, 900, 900);
+  if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many sign-in attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
   const user = store.users.find((u) => u.email === email);
   if (!user || !await verifyPassword(password, user.password_hash)) {
     sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
@@ -795,14 +779,17 @@ operatorRouter.post('/auth/refresh', async (req, res) => {
 
 operatorRouter.post('/auth/forgot-password', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
+  const limit = await enforceAuthRateLimit('password_recovery', email, requestIp(req), 5, 3600, 3600);
+  if (!limit.allowed) { sendSuccess(res, 200, { message: 'If the account exists, recovery instructions have been sent to your email.' }); return; }
   const user = store.users.find((u) => u.email === email);
   let mailDispatched = false;
   if (user) {
-    user.password_reset_token = `RST-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const resetToken = await createAuthToken(user.id, 'PASSWORD_RESET', {}, 30 * 60);
+    user.password_reset_token = null;
     const mailRes = await sendPasswordResetEmail({
       to: user.email,
       fullName: user.full_name,
-      resetToken: user.password_reset_token,
+      resetToken,
     });
     mailDispatched = mailRes.dispatched;
   }
@@ -815,7 +802,10 @@ operatorRouter.post('/auth/forgot-password', async (req, res) => {
 operatorRouter.post('/auth/reset-password', async (req, res) => {
   const token = String(req.body?.reset_token || '').trim();
   const newPassword = String(req.body?.new_password || '');
-  const user = store.users.find((u) => u.password_reset_token === token);
+  const limit = await enforceAuthRateLimit('password_reset', token.slice(0, 12), requestIp(req), 5, 1800, 1800);
+  if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many password-reset attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
+  const consumed = await consumeAuthToken(token, 'PASSWORD_RESET');
+  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
   if (!user || !token || newPassword.length < 12) {
     sendError(res, 400, 'INVALID_RESET_REQUEST', 'Invalid reset token or password too short.');
     return;
