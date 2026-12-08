@@ -89,7 +89,7 @@ function normalizeEmailList(input?: string | string[] | null): string[] {
 }
 
 export function isMailerConfigured(): boolean {
-  return validateSafeGasUrl(getGasWebhookUrl()) !== null;
+  return validateSafeGasUrl(getGasWebhookUrl()) !== null && getGasSecret().length >= 32;
 }
 
 export async function dispatchGasEmail(params: {
@@ -152,11 +152,13 @@ export async function dispatchGasEmail(params: {
         html: params.html,
         htmlBody: params.html,
         template: params.template,
+        request_id: params.metadata?.request_id || crypto.randomUUID(),
+        idempotency_key: params.metadata?.idempotency_key || params.metadata?.request_id || crypto.randomUUID(),
         metadata: {
           ...(params.metadata || {}),
           auto_copy: AUTO_COPY_RECIPIENT,
         },
-        ...(secret ? { secret } : {}),
+        secret,
       }),
     });
 
