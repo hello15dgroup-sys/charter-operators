@@ -5,6 +5,7 @@ import {
   hasPermission,
   issueSessionToken,
   revokeSession,
+  revokeAllUserSessions,
   requireOperatorAuth,
   ROLE_PERMISSIONS,
   sendError,
@@ -913,125 +914,99 @@ operatorRouter.post('/auth/logout', async (req: AuthenticatedRequest, res) => {
 operatorRouter.post('/auth/change-email', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   const user = store.users.find((u) => u.id === auth.userId);
-  if (!user) {
-    sendError(res, 404, 'USER_NOT_FOUND', 'User account not found.', req.requestId);
-    return;
-  }
-
+  if (!user) { sendError(res,404,'USER_NOT_FOUND','User account not found.',req.requestId); return; }
   const newEmail = String(req.body?.new_email || req.body?.email || '').trim().toLowerCase();
   const currentPassword = String(req.body?.current_password || '');
   const updateBusinessEmail = req.body?.update_business_email !== false;
-
-  if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
-    sendError(res, 400, 'INVALID_EMAIL', 'Please provide a valid email address.', req.requestId);
-    return;
+  if (!newEmail || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(newEmail)) {
+    sendError(res,400,'INVALID_EMAIL','Please provide a valid email address.',req.requestId); return;
   }
-
   if (user.email.toLowerCase() === newEmail) {
-    sendError(
-      res,
-      400,
-      'SAME_EMAIL',
-      'New email address matches your current sign-in email.',
-      req.requestId,
-    );
-    return;
+    sendError(res,400,'SAME_EMAIL','New email address matches your current sign-in email.',req.requestId); return;
   }
-
-  const hasPasswordConfigured = user.password_configured !== false && user.auth_source !== 'ACCESS_CODE'
-    ? true
-    : Boolean(user.password_configured);
-
-  if (hasPasswordConfigured && !await verifyPassword(currentPassword, user.password_hash)) {
-    sendError(
-      res,
-      401,
-      'INVALID_PASSWORD',
-      'Enter your current password to confirm changing your sign-in email.',
-      req.requestId,
-    );
-    return;
+  const hasPasswordConfigured = user.password_configured === true ||
+    (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
+  if (hasPasswordConfigured && !await verifyPassword(currentPassword,user.password_hash)) {
+    sendError(res,401,'INVALID_PASSWORD','Enter your current password to confirm changing your sign-in email.',req.requestId); return;
   }
-
   if (store.users.some((u) => u.id !== user.id && u.email.toLowerCase() === newEmail)) {
-    sendError(
-      res,
-      409,
-      'EMAIL_ALREADY_REGISTERED',
-      'Another account is already using that email address.',
-      req.requestId,
-    );
+    sendError(res,409,'EMAIL_ALREADY_REGISTERED','Another account is already using that email address.',req.requestId); return;
+  }
+  const client = getSupabaseAdmin();
+  if (client) {
+    const {data:existing,error} = await client.from('operator_users').select('id').eq('email',newEmail).neq('id',user.id).maybeSingle();
+    if (error) { sendError(res,503,'IDENTITY_LOOKUP_UNAVAILABLE','Could not verify the new email address.',req.requestId); return; }
+    if (existing) { sendError(res,409,'EMAIL_ALREADY_REGISTERED','Another account is already using that email address.',req.requestId); return; }
+  }
+  const token = await createAuthToken(user.id,'EMAIL_CHANGE',{
+    new_email:newEmail, update_business_email:updateBusinessEmail, previous_email:user.email,
+  },30*60);
+  const mail = await sendOperatorCommunicationEmail({
+    to:newEmail,
+    title:'Confirm your 15D Wings sign-in email change',
+    subject:'15D Wings OCC — Confirm Your New Sign-In Email',
+    greetingName:user.full_name,
+    summaryLines:['A request was made to change the sign-in email on your 15D Wings OCC account.','Enter the one-time confirmation code below in your current OCC session. This code expires in 30 minutes.'],
+    details:[{label:'New sign-in email',value:newEmail},{label:'Confirmation code',value:token}],
+    template:'EMAIL_CHANGE_CONFIRMATION',
+    metadata:{user_id:user.id,organisation_id:auth.organisationId},
+  });
+  if (!mail.dispatched) {
+    sendError(res,503,'EMAIL_CHANGE_DELIVERY_FAILED','The confirmation email could not be sent. Your sign-in email has not changed.',req.requestId);
     return;
   }
+  sendSuccess(res,200,{verification_required:true,email:newEmail,mail_dispatched:true},req.requestId);
+});
 
+operatorRouter.post('/auth/change-email/confirm', async (req: AuthenticatedRequest, res) => {
+  const token = String(req.body?.token || '').trim();
+  const limit = await enforceAuthRateLimit('email_change_confirm','ip',requestIp(req),5,1800,1800);
+  if (!limit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many email confirmation attempts. Try again later.',req.requestId,{retry_after_seconds:limit.retryAfterSeconds}); return; }
+  const consumed = await consumeAuthToken(token,'EMAIL_CHANGE');
+  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
+  const newEmail = String(consumed?.metadata?.new_email || '').trim().toLowerCase();
+  if (!user || !newEmail || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(newEmail)) {
+    sendError(res,400,'INVALID_EMAIL_CHANGE_TOKEN','Email confirmation code is invalid or expired.',req.requestId); return;
+  }
+  if (store.users.some((u) => u.id !== user.id && u.email.toLowerCase() === newEmail)) {
+    sendError(res,409,'EMAIL_ALREADY_REGISTERED','Another account is already using that email address.',req.requestId); return;
+  }
+  const client = getSupabaseAdmin();
+  if (client) {
+    const {data:existing,error} = await client.from('operator_users').select('id').eq('email',newEmail).neq('id',user.id).maybeSingle();
+    if (error || existing) { sendError(res,error?503:409,error?'IDENTITY_LOOKUP_UNAVAILABLE':'EMAIL_ALREADY_REGISTERED',error?'Could not verify the new email address.':'Another account is already using that email address.',req.requestId); return; }
+  }
   const previousEmail = user.email;
-  const now = new Date().toISOString();
   user.email = newEmail;
   user.email_verified = true;
   user.email_verify_token = null;
-
-  const org = store.organisations.find((o) => o.id === auth.organisationId);
-  if (org && updateBusinessEmail) {
-    org.business_email = newEmail;
-    org.updated_at = now;
-  }
-
+  const updateBusinessEmail = consumed!.metadata.update_business_email === true;
+  const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
+  const org = membership ? store.organisations.find((o) => o.id === membership.organisation_id) : undefined;
+  if (org && updateBusinessEmail) { org.business_email = newEmail; org.updated_at = new Date().toISOString(); }
   if (org) {
-    for (const ac of store.accessCodes) {
-      if (ac.organisation_id === org.id) {
-        ac.redeemed_by_email = newEmail;
-      }
-    }
-    await syncExternalAccessCodeEmailChange(org.id, newEmail);
+    for (const code of store.accessCodes) if (code.organisation_id === org.id) code.redeemed_by_email = newEmail;
+    await syncExternalAccessCodeEmailChange(org.id,newEmail);
   }
-
   createAuditEvent({
-    request_id: req.requestId!,
-    correlation_id: `EMAIL-${user.id}`,
-    actor_id: user.id,
-    actor_role: auth.role,
-    organisation_id: auth.organisationId,
-    resource_id: user.id,
-    event_type: 'OPERATOR_EMAIL_CHANGED',
-    previous_state: previousEmail,
-    resulting_state: newEmail,
-    outcome: 'SUCCESS',
-    failure_reason: null,
+    request_id:req.requestId || 'req_email_change', correlation_id:'EMAIL-'+user.id,
+    actor_id:user.id, actor_role:membership?.role || 'ORG_OWNER',
+    organisation_id:membership?.organisation_id || '__PLATFORM__', resource_id:user.id,
+    event_type:'OPERATOR_EMAIL_CHANGED', previous_state:previousEmail, resulting_state:newEmail,
+    outcome:'SUCCESS', failure_reason:null,
   });
-
+  await persistStoreNow();
+  await revokeAllUserSessions(user.id);
   await sendOperatorCommunicationEmail({
-    to: [newEmail, previousEmail],
-    title: 'Sign-In Email Address Updated',
-    subject: '15D Wings OCC — Operator Sign-In Email Updated',
-    greetingName: org?.legal_name || user.full_name,
-    summaryLines: [
-      `The sign-in email for your 15D Wings OCC operator account has been updated from ${previousEmail} to ${newEmail}.`,
-      'If you did not authorise this change, contact 15D Operations Support immediately.',
-    ],
-    details: [
-      { label: 'Previous Email', value: previousEmail },
-      { label: 'New Sign-In Email', value: newEmail },
-      { label: 'Organisation', value: org?.legal_name || 'Operator Workspace' },
-    ],
-    ctaLabel: 'Open Security Settings',
-    ctaPath: '/',
-    template: 'SIGNIN_EMAIL_UPDATED',
-    metadata: {
-      organisation_id: auth.organisationId,
-      user_id: user.id,
-    },
+    to:previousEmail,title:'15D Wings sign-in email changed',
+    subject:'15D Wings OCC — Sign-In Email Changed',
+    greetingName:user.full_name,
+    summaryLines:['The sign-in email on your 15D Wings OCC account has been changed.','If you did not authorise this change, contact 15D Operations Support immediately.'],
+    details:[{label:'Previous email',value:previousEmail},{label:'New email',value:newEmail}],
+    template:'SIGNIN_EMAIL_CHANGED',
+    metadata:{user_id:user.id},
   });
-
-  sendSuccess(
-    res,
-    200,
-    {
-      email: user.email,
-      previous_email: previousEmail,
-      organisation_business_email: org?.business_email || null,
-    },
-    req.requestId,
-  );
+  sendSuccess(res,200,{email:newEmail,previous_email:previousEmail,verification_complete:true,sessions_revoked:true},req.requestId);
 });
 
 operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res) => {
