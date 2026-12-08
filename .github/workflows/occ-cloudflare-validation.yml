@@ -21,6 +21,8 @@ jobs:
         run: bun install --frozen-lockfile
       - name: TypeScript validation
         run: bun run lint
+      - name: Cloudflare crypto unit tests
+        run: bun test server/services/workerCrypto.test.js
       - name: Google Apps Script syntax validation
         run: node --check < supabase/gas_mailer.gs
       - name: Production frontend build
