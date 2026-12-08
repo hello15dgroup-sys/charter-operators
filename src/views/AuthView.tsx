@@ -80,7 +80,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setBusy(true);
     try {
       await occApi.validateAccessCode(pairedCode.trim(), pairedEmail.trim());
-      setNotice('Email and access code pair verified. Complete your operator profile below.');
+      setNotice('Access code validated. Complete your operator profile and set your password below.');
       setShowFullRegForm(true);
     } catch (err) {
       const code = err instanceof ApiError ? err.code : '';
@@ -350,15 +350,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </NeoInset>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  disabled={busy || !pairedCode.trim() || !pairedEmail.trim()}
-                  onClick={handleValidateAndExpandReg}
-                  className="text-xs text-[#9E9CB5] hover:text-sky-300 disabled:opacity-40"
-                >
-                  Enter company registration details first
-                </button>
-                <LiquidGlassButton mode="blue" type="submit" disabled={busy}>
+<LiquidGlassButton mode="blue" type="submit" disabled={busy}>
                   <span>{busy ? 'Verifying Code...' : 'Verify Code & Continue'}</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </LiquidGlassButton>
