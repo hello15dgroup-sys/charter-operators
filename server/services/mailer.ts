@@ -89,6 +89,20 @@ export function isMailerConfigured(): boolean {
   return validateSafeGasUrl(getGasWebhookUrl()) !== null && getGasSecret().length >= 32;
 }
 
+export async function signGasMailPayload(
+  payload: Record<string, unknown>,
+  secret: string,
+  timestamp: number,
+  nonce: string,
+): Promise<string> {
+  if (secret.length < 32) throw new Error('GAS_MAIL_SECRET must contain at least 32 characters.');
+  if (!Number.isFinite(timestamp) || !/^[a-f0-9]{48}$/i.test(nonce)) throw new Error('Invalid GAS relay signing metadata.');
+  const canonical = String(timestamp) + '.' + nonce + '.' + JSON.stringify(payload);
+  const signingKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signatureBytes = new Uint8Array(await crypto.subtle.sign('HMAC', signingKey, new TextEncoder().encode(canonical)));
+  return Array.from(signatureBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function dispatchGasEmail(params: {
   to: string | string[];
   cc?: string | string[];
@@ -151,10 +165,7 @@ export async function dispatchGasEmail(params: {
     const timestamp = Date.now();
     const nonceBytes = crypto.getRandomValues(new Uint8Array(24));
     const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    const canonical = String(timestamp) + '.' + nonce + '.' + JSON.stringify(payload);
-    const signingKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    const signatureBytes = new Uint8Array(await crypto.subtle.sign('HMAC', signingKey, new TextEncoder().encode(canonical)));
-    const signature = Array.from(signatureBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const signature = await signGasMailPayload(payload, secret, timestamp, nonce);
     const res = await fetch(safeUrl.toString(), {
       method: 'POST',
       headers: {
