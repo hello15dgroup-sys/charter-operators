@@ -1,9 +1,7 @@
 import { store } from '../store.ts';
 
-const DEFAULT_GAS_MAIL_WEBHOOK_URL =
-  'https://script.google.com/macros/s/AKfycbym8_JlTDKmNh0zQq40d0S8LIxNfk-SzrXU_z08ArziWycBw3R7uv5GQioeAvA_dq7Fcw/exec';
 const AUTO_COPY_RECIPIENT = '15dgroup.ng@gmail.com';
-const GAS_FETCH_TIMEOUT_MS = 5000;
+const GAS_FETCH_TIMEOUT_MS = 20000;
 
 export interface MailDispatchResult {
   dispatched: boolean;
@@ -18,7 +16,7 @@ function getGasWebhookUrl(): string {
       process.env.GAS_MAIL_URL ||
       process.env.GAS_LINK ||
       process.env.GAS_URL ||
-      DEFAULT_GAS_MAIL_WEBHOOK_URL,
+      '',
   ).trim();
 }
 
