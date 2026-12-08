@@ -39,7 +39,7 @@ import {
   sendVerificationEmail,
 } from '../services/mailer.ts';
 import { getPersistenceDiagnostics, persistStoreNow } from '../services/persistence.ts';
-import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, requestIp } from '../services/authSecurity.ts';
+import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, finalizeOperatorAccessCode, requestIp } from '../services/authSecurity.ts';
 import {
   lookupOperatorAccessCode,
   syncExternalAccessCodeEmailChange,
@@ -247,239 +247,14 @@ operatorRouter.post('/auth/access-code/redeem', async (req: AuthenticatedRequest
   }
   sendSuccess(res, 200, {
     valid: true,
-    code: match.record.code,
     operator_category: match.record.operator_category,
     expires_at: match.record.expires_at,
     registration_allowed: true,
   });
 });
 
-operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) => {
-  const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
-  const code = String(req.body?.access_code || req.body?.code || '').trim();
-  const loginLimit = await enforceAuthRateLimit('access_code_login',email || 'anonymous',requestIp(req),6,900,900);
-  if (!loginLimit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many invitation sign-in attempts. Try again later.',undefined,{retry_after_seconds:loginLimit.retryAfterSeconds}); return; }
-
-  if (!email || !code) {
-    sendError(
-      res,
-      400,
-      'INVALID_ACCESS_LOGIN_INPUT',
-      'Your onboarding email and access code are both required.',
-    );
-    return;
-  }
-
-  const match = await lookupOperatorAccessCode(code, email);
-  if (!match.matched || !match.record) {
-    const map: Record<string, { status: number; code: string; msg: string }> = {
-      EMAIL_MISMATCH: {
-        status: 403,
-        code: 'ACCESS_CODE_EMAIL_MISMATCH',
-        msg: 'The email address does not match this access code.',
-      },
-      EMAIL_UPDATED_USE_NEW_LOGIN: {
-        status: 403,
-        code: 'EMAIL_UPDATED_USE_NEW_LOGIN',
-        msg: 'Your login email has already been changed since onboarding. Sign in with your updated email and password.',
-      },
-      ALREADY_REDEEMED: {
-        status: 409,
-        code: 'ACCESS_CODE_ALREADY_REDEEMED',
-        msg: 'This access code has already been redeemed.',
-      },
-      EXPIRED: {
-        status: 410,
-        code: 'ACCESS_CODE_EXPIRED',
-        msg: 'This access code has expired.',
-      },
-      REVOKED: {
-        status: 403,
-        code: 'ACCESS_CODE_REVOKED',
-        msg: 'This access code has been revoked.',
-      },
-    };
-    const err = map[match.reason || ''] || {
-      status: 401,
-      code: 'ACCESS_CODE_INVALID',
-      msg: 'Invalid email or access code.',
-    };
-    sendError(res, err.status, err.code, err.msg);
-    return;
-  }
-
-  // Invitation codes are single-use onboarding credentials, never returning-user login credentials.
-  if (match.existingOrganisationId && match.existingUserId) {
-    sendError(res, 403, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation has already been used. Sign in with your email and password.');
-    return;
-  }
-
-  if (store.users.some((u) => u.email.toLowerCase() === email)) {
-    sendError(
-      res,
-      409,
-      'EMAIL_ALREADY_REGISTERED',
-      'This email is already registered to an operator account. Sign in with your email and password.',
-    );
-    return;
-  }
-
-  const orgId = `org_${crypto.randomUUID().slice(0, 8)}`;
-  const userId = `usr_${crypto.randomUUID().slice(0, 8)}`;
-  const now = new Date().toISOString();
-  const fullName = match.metadata?.fullName || email.split('@')[0] || 'Operator Owner';
-  const legalName =
-    match.metadata?.companyName ||
-    match.metadata?.operatorName ||
-    'Airline Operator (Setup Pending)';
-  const registrationNumber =
-    match.metadata?.registrationNumber ||
-    `PENDING-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
-
-  const claimed = await claimAccessCode(code, userId, orgId, email, match.record.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
-  if (!claimed) {
-    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation code has already been claimed.');
-    return;
-  }
-  match.record.status = 'REDEEMED';
-  match.record.redeemed_at = now;
-  match.record.redeemed_by_email = email;
-  match.record.organisation_id = orgId;
-  await syncExternalAccessCodeRedemption(match.record, orgId, email);
-
-  store.organisations.push({
-    id: orgId,
-    uuid: crypto.randomUUID(),
-    legal_name: legalName,
-    trading_name: legalName,
-    registration_number: registrationNumber,
-    incorporation_country: 'PENDING',
-    registered_address: 'Pending Profile Completion',
-    operational_address: 'Pending Profile Completion',
-    business_email: email,
-    business_phone: match.metadata?.phone || '',
-    website: '',
-    aoc_number: 'PENDING',
-    operating_jurisdictions: [],
-    operating_regions: [],
-    authorised_representatives: [fullName],
-    beneficial_owners_summary: 'Pending OFIC KYC disclosure',
-    standing: 'ONBOARDING',
-    onboarded_by_broker_id: match.record.broker_id,
-    earned_broker_attribution_id: null,
-    broker_attribution_status: match.record.broker_id ? 'PENDING_QUALIFICATION' : 'NOT_REFERRED',
-    broker_commission_status: 'NOT_ENTITLED',
-    closure_status: 'NONE',
-    closure_reason: null,
-    closure_requested_effective_date: null,
-    closure_blockers: [],
-    updated_at: now,
-  });
-
-  store.users.push({
-    id: userId,
-    email,
-    first_name: fullName.split(' ')[0] || 'Operator',
-    last_name: fullName.split(' ').slice(1).join(' ') || 'User',
-    full_name: fullName,
-    phone: match.metadata?.phone || '',
-    password_hash: await hashPassword(crypto.randomBytes(24).toString('hex')),
-    password_configured: false,
-    onboarding_email: email,
-    auth_source: 'ACCESS_CODE',
-    email_verified: true,
-    email_verify_token: null,
-    password_reset_token: null,
-    mfa_enabled: false,
-    created_at: now,
-  });
-
-  store.memberships.push({
-    id: `mem_${crypto.randomUUID().slice(0, 6)}`,
-    organisation_id: orgId,
-    user_id: userId,
-    role: 'ORG_OWNER',
-    status: 'ACTIVE',
-    invited_by: null,
-    created_at: now,
-  });
-
-  store.kycApplications.push({
-    id: `kyc_${crypto.randomUUID().slice(0, 6)}`,
-    organisation_id: orgId,
-    provider_code: 'OFIC_SUMSUB_CORP',
-    provider_name: 'Sumsub Corporate KYB',
-    status: 'NOT_STARTED',
-    jurisdiction_code: 'NG',
-    legal_entity_name: legalName,
-    registration_number: registrationNumber,
-    application_purpose: 'OPERATOR_DVA',
-    parties: [],
-    source_of_funds: '',
-    evidence_refs: [],
-    provider_reference: null,
-    additional_info_request: null,
-    rejection_reason: null,
-    submitted_at: null,
-    decided_at: null,
-    expires_at: null,
-    updated_at: now,
-  });
-
-  createAuditEvent({
-    request_id: req.requestId || 'req_code_login',
-    correlation_id: `CODE-${orgId}`,
-    actor_id: userId,
-    actor_role: 'ORG_OWNER',
-    organisation_id: orgId,
-    resource_id: orgId,
-    event_type: 'OPERATOR_AUTHENTICATED_WITH_ACCESS_CODE',
-    previous_state: 'INVITED',
-    resulting_state: 'ACTIVE_SESSION',
-    outcome: 'SUCCESS',
-    failure_reason: null,
-  });
-
-  await persistStoreNow();
-
-  await notifyOperatorByOrganisation({
-    organisationId: orgId,
-    preferredEmails: [email],
-    title: 'Welcome to 15D Wings Operators Command Center',
-    subject: `15D Wings OCC — Operator Workspace Activated (${legalName})`,
-    summaryLines: [
-      `Your airline operator workspace for ${legalName} has been provisioned and activated via access code ${match.record.code}.`,
-      'Complete your AOC compliance profile, operating bases, fleet registrations, and corporate KYC to unlock charter dispatch.',
-    ],
-    details: [
-      { label: 'Organisation', value: legalName },
-      { label: 'Onboarding Email', value: email },
-      { label: 'Access Code', value: match.record.code },
-      { label: 'Standing', value: 'ONBOARDING' },
-    ],
-    ctaLabel: 'Open Command Center',
-    ctaPath: '/',
-    template: 'ONBOARDING_WELCOME',
-    metadata: {
-      organisation_id: orgId,
-      access_code: match.record.code,
-    },
-  });
-
-  const token = await issueSessionToken(userId, orgId, req.headers['user-agent']);
-  sendSuccess(res, 200, {
-    token,
-    is_new_workspace: true,
-    user: {
-      id: userId,
-      email,
-      full_name: fullName,
-      role: 'ORG_OWNER',
-      organisation_id: orgId,
-      is_platform_admin: false,
-      password_configured: false,
-    },
-  });
+operatorRouter.post('/auth/code-login', (_req, res) => {
+  sendError(res, 410, 'INVITATION_LOGIN_RETIRED', 'Invitation codes are onboarding-only. Use your email and password, then complete authenticator MFA.');
 });
 
 operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => {
@@ -642,6 +417,13 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     failure_reason: null,
   });
 
+  // Retire the one-time invitation only after the password hash and user record exist.
+  const invitationRetired = await finalizeOperatorAccessCode(userId, email);
+  if (!invitationRetired) {
+    sendError(res, 503, 'INVITATION_RETIREMENT_FAILED', 'The invitation could not be securely retired. Contact 15D Operations.');
+    return;
+  }
+  store.accessCodes.splice(0, store.accessCodes.length, ...store.accessCodes.filter((item) => item.code.toUpperCase() !== code.toUpperCase()));
   await persistStoreNow();
   const mailRes = await sendVerificationEmail({
     to: email,
@@ -743,16 +525,32 @@ operatorRouter.post('/auth/login', async (req, res) => {
     return;
   }
   const mfaEnabled = await getMfaEnabled(user.id);
-  if (mfaEnabled) {
-    const code = String(req.body?.mfa_code || '').trim();
-    if (!code) {
-      sendError(res, 401, 'MFA_REQUIRED', 'Enter the six-digit authenticator code or a recovery code.', undefined, { mfa_required: true });
+  if (!mfaEnabled) {
+    // Password-authenticated bootstrap session is restricted by the router-level
+    // MFA gate to enrollment, password setup, /me, and logout only.
+    const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
+    if (!membership && !user.is_platform_admin) {
+      sendError(res, 403, 'MEMBERSHIP_REVOKED', 'Membership is not active.');
       return;
     }
-    if (!await verifyMfaCode(user.id, code)) {
-      sendError(res, 401, 'MFA_INVALID', 'Authenticator or recovery code is invalid or already used.');
-      return;
-    }
+    const orgId = membership?.organisation_id || '__PLATFORM__';
+    const token = await issueSessionToken(user.id, orgId, req.headers['user-agent']);
+    sendSuccess(res, 200, {
+      status: 'MFA_SETUP_REQUIRED',
+      token,
+      mfa_enrollment_required: true,
+      user: { id: user.id, email: user.email, full_name: user.full_name, organisation_id: orgId },
+    });
+    return;
+  }
+  const code = String(req.body?.mfa_code || '').trim();
+  if (!code) {
+    sendError(res, 401, 'MFA_REQUIRED', 'Enter the six-digit authenticator code or a recovery code.', undefined, { mfa_required: true });
+    return;
+  }
+  if (!await verifyMfaCode(user.id, code)) {
+    sendError(res, 401, 'MFA_INVALID', 'Authenticator or recovery code is invalid or already used.');
+    return;
   }
   const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
   if (!membership && !user.is_platform_admin) {
@@ -886,6 +684,24 @@ operatorRouter.post('/auth/switch-sandbox', async (req, res) => {
 // PROTECTED OPERATOR API ROUTES
 // ============================================================================
 operatorRouter.use(requireOperatorAuth);
+
+// Enforce MFA as a server-side access gate. Until enrollment is confirmed, the
+// authenticated onboarding session can reach only password setup, MFA setup,
+// logout, and the minimal /me bootstrap endpoint.
+operatorRouter.use(async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const userId = req.auth?.userId;
+    if (!userId) return sendError(res, 401, 'AUTHENTICATION_REQUIRED', 'Sign-in is required.', req.requestId);
+    if (await getMfaEnabled(userId)) return next();
+    const allowed =
+      (req.method === 'POST' && ['/auth/mfa/enroll', '/auth/mfa/confirm', '/auth/logout', '/auth/set-password'].includes(req.path)) ||
+      (req.method === 'GET' && req.path === '/me');
+    if (allowed) return next();
+    return sendError(res, 403, 'MFA_ENROLLMENT_REQUIRED', 'Complete authenticator MFA enrollment before accessing the operator workspace.', req.requestId, { mfa_enrollment_required: true });
+  } catch {
+    return sendError(res, 503, 'MFA_STATUS_UNAVAILABLE', 'MFA status could not be verified. Protected access is blocked.', req.requestId);
+  }
+});
 
 // Authenticator MFA (RFC 6238 TOTP: Google Authenticator, Microsoft Authenticator, 1Password, etc.)
 operatorRouter.post('/auth/mfa/enroll', async (req: AuthenticatedRequest, res) => {
@@ -1059,6 +875,15 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
 
   user.password_hash = await hashPassword(newPassword);
   user.password_configured = true;
+  user.auth_source = 'PASSWORD';
+  if (!hasPasswordConfigured) {
+    const retired = await finalizeOperatorAccessCode(user.id, user.email);
+    if (!retired) {
+      sendError(res, 503, 'INVITATION_RETIREMENT_FAILED', 'The invitation could not be securely retired. Contact 15D Operations.', req.requestId);
+      return;
+    }
+    store.accessCodes.splice(0, store.accessCodes.length, ...store.accessCodes.filter((item) => item.organisation_id !== auth.organisationId));
+  }
   await persistStoreNow();
 
   createAuditEvent({
