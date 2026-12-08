@@ -92,7 +92,7 @@ export default function App() {
   const [personas, setPersonas] = useState<SandboxPersona[]>([]);
   const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null);
   const [authDeepLink, setAuthDeepLink] = useState<{
-    mode?: 'paired' | 'login' | 'register' | 'verify' | 'reset';
+    mode?: 'paired' | 'login' | 'register' | 'reset';
     email?: string;
     token?: string;
     accessCode?: string;
@@ -269,10 +269,8 @@ export default function App() {
         const invitedCode = params.get('access_code') || params.get('code') || '';
         const invitedEmail = params.get('email') || params.get('mail') || '';
 
-        if (verifyEmail || verifyToken || resetToken || invitedCode || invitedEmail) {
-          if (verifyEmail && verifyToken) {
-            setAuthDeepLink({ mode: 'verify', email: verifyEmail, token: verifyToken });
-          } else if (resetToken) {
+        if (resetToken || invitedCode || invitedEmail) {
+          if (resetToken) {
             setAuthDeepLink({ mode: 'reset', token: resetToken });
           } else {
             setAuthDeepLink({
@@ -292,7 +290,6 @@ export default function App() {
           setPersonas(personaRes.personas);
           if (
             !getAuthToken() &&
-            !verifyEmail &&
             !resetToken &&
             !invitedCode &&
             personaRes.personas.length > 0
