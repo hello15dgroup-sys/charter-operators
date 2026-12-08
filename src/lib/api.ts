@@ -164,6 +164,8 @@ export const occApi = {
         organisation_id: string;
         is_platform_admin?: boolean;
       };
+      mfa_enrollment_required?: boolean;
+      status?: string;
     }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password, ...(mfa_code ? { mfa_code } : {}) }),
