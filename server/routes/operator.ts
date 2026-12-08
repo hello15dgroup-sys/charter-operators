@@ -311,8 +311,6 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const orgId = `org_${crypto.randomUUID().slice(0, 8)}`;
   const userId = `usr_${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
-  const verifyToken = await createAuthToken(userId, 'EMAIL_VERIFY', { email }, 24 * 60 * 60);
-
   const claimed = await claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
   if (!claimed) {
     sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation code has already been claimed.');
@@ -364,7 +362,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     password_configured: true,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE',
-    email_verified: false,
+    email_verified: true,
     email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: false,
@@ -412,7 +410,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     resource_id: orgId,
     event_type: 'OPERATOR_REGISTERED_WITH_ACCESS_CODE',
     previous_state: 'UNREGISTERED',
-    resulting_state: 'EMAIL_VERIFICATION_PENDING',
+    resulting_state: 'PASSWORD_SET_MFA_PENDING',
     outcome: 'SUCCESS',
     failure_reason: null,
   });
@@ -425,25 +423,14 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   }
   store.accessCodes.splice(0, store.accessCodes.length, ...store.accessCodes.filter((item) => item.code.toUpperCase() !== code.toUpperCase()));
   await persistStoreNow();
-  const mailRes = await sendVerificationEmail({
-    to: email,
-    fullName,
-    organisationName: legalName,
-    verificationToken: verifyToken,
-  });
-
   const body = {
     success: true,
     data: {
       user_id: userId,
       organisation_id: orgId,
       email,
-      verification_required: true,
-      mail_dispatched: mailRes.dispatched,
-      ...(isSandboxEnabled() && !mailRes.dispatched
-        ? { verification_token_preview: verifyToken }
-        : {}),
-      account_status: 'EMAIL_VERIFICATION_PENDING',
+      verification_required: false,
+      account_status: 'PASSWORD_SET_MFA_PENDING',
     },
     meta: { request_id: 'req_reg', timestamp: now },
   };
@@ -518,10 +505,6 @@ operatorRouter.post('/auth/login', async (req, res) => {
   const user = store.users.find((u) => u.email === email);
   if (!user || !await verifyPassword(password, user.password_hash)) {
     sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
-    return;
-  }
-  if (!user.email_verified) {
-    sendError(res, 403, 'EMAIL_NOT_VERIFIED', 'Complete email verification before signing in.');
     return;
   }
   const mfaEnabled = await getMfaEnabled(user.id);

@@ -1,11 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
-  CheckCircle2,
   KeyRound,
   Link2,
   Lock,
-  Mail,
   Plane,
 } from 'lucide-react';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
@@ -14,7 +12,7 @@ import { ApiError, occApi } from '../lib/api';
 import { friendlyAccessCodeError } from '../lib/plainLanguage';
 
 interface AuthViewProps {
-  initialMode?: 'paired' | 'login' | 'register' | 'verify' | 'reset';
+  initialMode?: 'paired' | 'login' | 'register' | 'reset';
   initialEmail?: string;
   initialToken?: string;
   initialAccessCode?: string;
@@ -28,16 +26,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
   initialAccessCode = '',
   onAuthenticated,
 }) => {
-  const resolvedDefaultMode: 'paired' | 'login' | 'verify' | 'reset' | 'handoff' =
-    initialMode === 'verify' ||
-    initialMode === 'reset' ||
-    initialMode === 'login'
-      ? initialMode
-      : 'paired';
+  const resolvedDefaultMode: 'paired' | 'login' | 'reset' =
+    initialMode === 'reset' || initialMode === 'login' ? initialMode : 'paired';
 
-  const [mode, setMode] = useState<
-    'paired' | 'login' | 'verify' | 'reset' | 'handoff'
-  >(resolvedDefaultMode);
+  const [mode, setMode] = useState<'paired' | 'login' | 'reset' | 'mfa-setup'>(resolvedDefaultMode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -52,22 +44,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [regPassword, setRegPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
 
-  // Step 2 Post-Code Handoff: Operator Changes Email & Secures Account
-  const [authenticatedOnboardingEmail, setAuthenticatedOnboardingEmail] = useState('');
-  const [handoffNewEmail, setHandoffNewEmail] = useState('');
-  const [handoffSyncBusinessEmail, setHandoffSyncBusinessEmail] = useState(true);
-  const [handoffPassword, setHandoffPassword] = useState('');
-  const [handoffConfirmPassword, setHandoffConfirmPassword] = useState('');
-
   // Returning Operator: Email & Password Sign In
   const [loginEmail, setLoginEmail] = useState(initialEmail);
   const [loginPassword, setLoginPassword] = useState('');
   const [loginMfaCode, setLoginMfaCode] = useState('');
   const [mfaPrompt, setMfaPrompt] = useState(false);
-
-  // Verify Email
-  const [verifyEmail, setVerifyEmail] = useState(initialEmail);
-  const [verifyToken, setVerifyToken] = useState(initialToken);
+  const [mfaSecret, setMfaSecret] = useState('');
+  const [mfaSetupCode, setMfaSetupCode] = useState('');
+  const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[]>([]);
+  const [mfaSetupComplete, setMfaSetupComplete] = useState(false);
 
   // Forgot / Reset Password
   const [resetStep, setResetStep] = useState<'request' | 'confirm'>(
@@ -78,11 +63,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [newPassword, setNewPassword] = useState('');
 
   useEffect(() => {
-    if (initialMode === 'verify' && initialEmail && initialToken) {
-      setMode('verify');
-      setVerifyEmail(initialEmail);
-      setVerifyToken(initialToken);
-    } else if (initialMode === 'reset' && initialToken) {
+    if (initialMode === 'reset' && initialToken) {
       setMode('reset');
       setResetStep('confirm');
       setResetToken(initialToken);
@@ -93,84 +74,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   }, [initialMode, initialEmail, initialToken, initialAccessCode]);
 
-  async function handlePairedCodeLogin(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setNotice(null);
-    setBusy(true);
-    try {
-      const res = await occApi.loginWithAccessCode(pairedEmail.trim(), pairedCode.trim());
-      if (res.is_new_workspace || res.user.password_configured === false) {
-        setAuthenticatedOnboardingEmail(res.user.email);
-        setNotice(
-          `Paired credential verified for ${res.user.email}. You can now change your sign-in email and set a password before opening your command center.`,
-        );
-        setMode('handoff');
-      } else {
-        await onAuthenticated();
-      }
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message || friendlyAccessCodeError(err.code));
-      } else {
-        setError('Could not authenticate that onboarding email and access code pair.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleCompleteHandoff(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setNotice(null);
-
-    const targetNewEmail = handoffNewEmail.trim().toLowerCase();
-    const wantsEmailChange =
-      targetNewEmail.length > 0 && targetNewEmail !== authenticatedOnboardingEmail.toLowerCase();
-    const wantsPassword = handoffPassword.length > 0;
-
-    if (wantsPassword && handoffPassword.length < 8) {
-      setError('Please choose a password with at least 8 characters.');
-      return;
-    }
-    if (wantsPassword && handoffPassword !== handoffConfirmPassword) {
-      setError('Passwords do not match.');
-      return;
-    }
-
-    setBusy(true);
-    try {
-      if (wantsEmailChange) {
-        await occApi.changeEmail({
-          new_email: targetNewEmail,
-          update_business_email: handoffSyncBusinessEmail,
-        });
-      }
-      if (wantsPassword) {
-        await occApi.setPassword({
-          new_password: handoffPassword,
-        });
-      }
-      await onAuthenticated();
-    } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : 'Could not save your updated login settings right now.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleValidateAndExpandReg() {
     setError(null);
     setNotice(null);
     setBusy(true);
     try {
       await occApi.validateAccessCode(pairedCode.trim(), pairedEmail.trim());
-      setNotice('Email and access code pair verified. Complete your operator profile below.');
+      setNotice('Access code validated. Complete your operator profile and set your password below.');
       setShowFullRegForm(true);
     } catch (err) {
       const code = err instanceof ApiError ? err.code : '';
@@ -190,8 +100,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setError('Passwords do not match.');
       return;
     }
-    if (regPassword.length < 8) {
-      setError('Please choose a password with at least 8 characters.');
+    if (regPassword.length < 12) {
+      setError('Please choose a password with at least 12 characters.');
       return;
     }
     setBusy(true);
@@ -204,16 +114,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
         legal_name: regCompany.trim() || `${regName.trim()} Aviation Ltd`,
         registration_number: regNumber.trim() || `RC-${Math.floor(100000 + Math.random() * 899999)}`,
       });
-      setVerifyEmail(res.email);
-      if (res.verification_token_preview) {
-        setVerifyToken(res.verification_token_preview);
-      }
-      setNotice(
-        res.mail_dispatched
-          ? `We emailed a verification code and link to ${res.email}.`
-          : 'Account created. Enter the verification code sent to your email.',
-      );
-      setMode('verify');
+      setLoginEmail(res.email);
+      setLoginPassword('');
+      setLoginMfaCode('');
+      setMfaPrompt(false);
+      setShowFullRegForm(false);
+      setMode('login');
+      setNotice('Your operator account is ready. Sign in with your email and new password. You will be asked to configure your authenticator before accessing the OCC.');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Registration could not be completed.');
     } finally {
@@ -227,16 +134,22 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setNotice(null);
     setBusy(true);
     try {
-      await occApi.login(loginEmail.trim(), loginPassword, mfaPrompt ? loginMfaCode.trim() : undefined);
+      const result = await occApi.login(loginEmail.trim(), loginPassword, mfaPrompt ? loginMfaCode.trim() : undefined);
+      if (result.mfa_enrollment_required) {
+        const enrollment = await occApi.beginMfaEnrollment();
+        setMfaSecret(enrollment.secret);
+        setMfaSetupCode('');
+        setMfaRecoveryCodes([]);
+        setMfaSetupComplete(false);
+        setMode('mfa-setup');
+        setNotice('Your password is accepted. Configure an authenticator now; OCC access remains locked until setup is confirmed.');
+        return;
+      }
       await onAuthenticated();
     } catch (err) {
       if (err instanceof ApiError && err.code === 'MFA_REQUIRED') {
         setMfaPrompt(true);
         setNotice('Two-step verification is enabled. Enter the six-digit code from your authenticator app.');
-      } else if (err instanceof ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
-        setVerifyEmail(loginEmail.trim());
-        setMode('verify');
-        setError('Please verify your email address before signing in.');
       } else {
         setError(err instanceof ApiError ? err.message : 'Could not sign in right now.');
       }
@@ -245,40 +158,34 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   }
 
-  async function handleVerifyEmail(e: React.FormEvent) {
+  async function handleConfirmMfaEnrollment(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setNotice(null);
+    if (!/^\\d{6}$/.test(mfaSetupCode.trim())) {
+      setError('Enter the current six-digit code from your authenticator app.');
+      return;
+    }
     setBusy(true);
     try {
-      await occApi.verifyEmail(verifyEmail.trim(), verifyToken.trim());
-      await onAuthenticated();
+      const result = await occApi.confirmMfaEnrollment(mfaSetupCode.trim());
+      setMfaRecoveryCodes(result.recovery_codes || []);
+      setMfaSetupComplete(true);
+      setNotice('Authenticator confirmed. Save your recovery codes before continuing.');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Verification code could not be confirmed.');
+      setError(err instanceof ApiError ? err.message : 'Authenticator setup could not be confirmed.');
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleResendVerification() {
-    if (!verifyEmail.trim()) {
-      setError('Enter your registered email address first.');
-      return;
-    }
-    setError(null);
+  async function handleContinueAfterMfa() {
     setBusy(true);
     try {
-      const res = await occApi.resendVerification(verifyEmail.trim());
-      if (res.verification_token_preview) {
-        setVerifyToken(res.verification_token_preview);
-      }
-      setNotice(
-        res.mail_dispatched
-          ? `A fresh verification email was sent to ${verifyEmail.trim()}.`
-          : 'Verification request recorded.',
-      );
+      await onAuthenticated();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not resend email.');
+      setError(err instanceof ApiError ? err.message : 'MFA is enabled, but OCC could not be opened. Sign in again.');
+      setMode('login');
     } finally {
       setBusy(false);
     }
@@ -342,7 +249,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         <NeoCard className="space-y-5">
           {/* Primary Navigation Tabs (Hidden during Step 2 Post-Code Handoff) */}
-          {mode !== 'handoff' && (
+          {mode !== 'mfa-setup' && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-2">
                 <LiquidGlassButton
@@ -388,7 +295,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
           {/* STEP 1 (DEFAULT): Paired Onboarding Email + Access Code Authentication */}
           {mode === 'paired' && !showFullRegForm && (
-            <form onSubmit={handlePairedCodeLogin} className="space-y-4">
+            <form onSubmit={(e) => { e.preventDefault(); void handleValidateAndExpandReg(); }} className="space-y-4">
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-medium text-white">
@@ -400,7 +307,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-[#9E9CB5]">
-                  Enter the onboarding email address and the paired access code generated for it. After authenticating, you can update your sign-in email and set a password.
+                  Enter the email address paired with your one-time onboarding access code. Once validated, you will complete your operator profile and set your permanent password.
                 </p>
               </div>
 
@@ -443,16 +350,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </NeoInset>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  disabled={busy || !pairedCode.trim() || !pairedEmail.trim()}
-                  onClick={handleValidateAndExpandReg}
-                  className="text-xs text-[#9E9CB5] hover:text-sky-300 disabled:opacity-40"
-                >
-                  Enter company registration details first
-                </button>
-                <LiquidGlassButton mode="blue" type="submit" disabled={busy}>
-                  <span>{busy ? 'Verifying Pair...' : 'Verify Pair & Sign In'}</span>
+<LiquidGlassButton mode="blue" type="submit" disabled={busy}>
+                  <span>{busy ? 'Verifying Code...' : 'Verify Code & Continue'}</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </LiquidGlassButton>
               </div>
@@ -464,11 +363,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <form onSubmit={handleFullRegister} className="space-y-4">
               <div>
                 <div className="text-xs font-medium text-white">
-                  Complete Operator Registration
+                  Set Up Your Operator Account
                 </div>
                 <p className="text-xs text-[#9E9CB5] mt-1">
-                  Paired email <span className="text-sky-300">{pairedEmail}</span> and code{' '}
-                  <span className="font-mono-tabular text-sky-300">{pairedCode}</span> confirmed.
+                  Access code accepted for <span className="text-sky-300">{pairedEmail}</span>. Complete your operator profile and set your permanent sign-in password.
                 </p>
               </div>
               <NeoInset className="space-y-3">
@@ -501,7 +399,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     type="password"
                     value={regPassword}
                     onChange={(e) => setRegPassword(e.target.value)}
-                    placeholder="Password (min 8 chars)"
+                    placeholder="Password (min 12 chars)"
                     className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
                   />
                   <input
@@ -531,92 +429,62 @@ export const AuthView: React.FC<AuthViewProps> = ({
           )}
 
           {/* STEP 2 (DIRECTLY AFTER PAIRED CODE AUTH): Change Onboarding Email & Set Password */}
-          {mode === 'handoff' && (
-            <form onSubmit={handleCompleteHandoff} className="space-y-4">
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-medium text-white">
-                    Step 2 · Update Your Sign-In Email &amp; Secure Workspace
-                  </div>
-                  <span className="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-emerald-300 px-2.5 py-0.5 rounded-full border border-emerald-400/30 bg-emerald-500/10">
-                    <CheckCircle2 className="w-3 h-3" />
-                    <span>Code Pair Verified</span>
-                  </span>
-                </div>
-                <p className="text-xs text-[#9E9CB5]">
-                  Your onboarding credential (<span className="text-white">{authenticatedOnboardingEmail}</span>) is authenticated. Change your login email below if you want to switch from your onboarding email, and set a password for future visits.
+          {mode === 'mfa-setup' && (
+            <div className="space-y-4">
+              <div>
+                <div className="text-xs font-medium text-white">Secure Your OCC Account</div>
+                <p className="text-xs text-[#9E9CB5] mt-1">
+                  Add this account to Google Authenticator, Microsoft Authenticator, 1Password, or another TOTP authenticator. OCC access stays restricted until the six-digit code is confirmed.
                 </p>
               </div>
-
-              <NeoInset className="space-y-3">
-                <div className="flex items-center justify-between gap-2 text-[11px] pb-2 border-b border-white/10">
-                  <span className="text-[#9E9CB5]">Authenticated onboarding email</span>
-                  <span className="text-sky-300 font-mono-tabular">
-                    {authenticatedOnboardingEmail}
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-[#B4B2C8] mb-1">
-                    New Sign-In Email Address
-                  </label>
-                  <input
-                    type="email"
-                    value={handoffNewEmail}
-                    onChange={(e) => setHandoffNewEmail(e.target.value)}
-                    placeholder="Enter your preferred airline email (or leave blank to keep)"
-                    className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                  />
-                  <label className="mt-2 flex items-center gap-2 text-[11px] text-[#9E9CB5] cursor-pointer">
+              {!mfaSetupComplete ? (
+                <form onSubmit={handleConfirmMfaEnrollment} className="space-y-4">
+                  <NeoInset className="space-y-2">
+                    <div className="text-[11px] text-[#9E9CB5]">Manual authenticator setup key</div>
+                    <div className="font-mono-tabular text-sm text-sky-300 break-all select-all">{mfaSecret}</div>
+                    <div className="text-[10px] text-[#9E9CB5]">
+                      In your authenticator app, add a time-based one-time password account and enter this key.
+                    </div>
+                  </NeoInset>
+                  <NeoInset>
+                    <label className="block text-[11px] text-[#B4B2C8] mb-1">Six-digit authenticator code</label>
                     <input
-                      type="checkbox"
-                      checked={handoffSyncBusinessEmail}
-                      onChange={(e) => setHandoffSyncBusinessEmail(e.target.checked)}
+                      required
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={mfaSetupCode}
+                      onChange={(e) => setMfaSetupCode(e.target.value.replace(/\\D/g, '').slice(0, 6))}
+                      placeholder="000000"
+                      className="w-full bg-[#09090D] border border-sky-400/30 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono-tabular"
                     />
-                    <span>Also update company business contact email to match</span>
-                  </label>
-                </div>
-
-                <div className="pt-2 border-t border-white/10 space-y-2">
-                  <label className="block text-[11px] text-[#B4B2C8]">
-                    Set Permanent Password (for signing in with your updated email)
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <input
-                      type="password"
-                      value={handoffPassword}
-                      onChange={(e) => setHandoffPassword(e.target.value)}
-                      placeholder="New password (min 8 chars)"
-                      className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                    />
-                    <input
-                      type="password"
-                      value={handoffConfirmPassword}
-                      onChange={(e) => setHandoffConfirmPassword(e.target.value)}
-                      placeholder="Confirm password"
-                      className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                    />
+                  </NeoInset>
+                  <div className="flex justify-end">
+                    <LiquidGlassButton mode="blue" type="submit" disabled={busy}>
+                      <span>{busy ? 'Confirming...' : 'Confirm Authenticator'}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </LiquidGlassButton>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-3">
+                  <NeoInset className="space-y-2">
+                    <div className="text-xs font-medium text-emerald-300">Authenticator enabled</div>
+                    <p className="text-[11px] text-[#B4B2C8]">Store these one-time recovery codes somewhere secure. Each code can only be used once.</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {mfaRecoveryCodes.map((code) => (
+                        <div key={code} className="rounded-lg bg-black/30 px-2 py-2 text-center font-mono-tabular text-xs text-white">{code}</div>
+                      ))}
+                    </div>
+                  </NeoInset>
+                  <div className="flex justify-end">
+                    <LiquidGlassButton mode="emerald" onClick={handleContinueAfterMfa} disabled={busy}>
+                      <span>{busy ? 'Opening OCC...' : 'I Have Saved My Codes — Continue'}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </LiquidGlassButton>
                   </div>
                 </div>
-              </NeoInset>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    void onAuthenticated();
-                  }}
-                  className="text-xs text-[#9E9CB5] hover:text-white"
-                >
-                  Keep current email &amp; open OCC
-                </button>
-                <LiquidGlassButton mode="emerald" type="submit" disabled={busy}>
-                  <span>{busy ? 'Saving...' : 'Save & Open Command Center'}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </LiquidGlassButton>
-              </div>
-            </form>
+              )}
+            </div>
           )}
 
           {/* Returning Operator Password Sign In */}
@@ -672,67 +540,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   >
                     Forgot password?
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      setNotice(null);
-                      setMode('verify');
-                    }}
-                    className="text-xs text-[#9E9CB5] hover:text-white"
-                  >
-                    Verify email
-                  </button>
                 </div>
                 <LiquidGlassButton mode="blue" type="submit" disabled={busy}>
                   <span>{busy ? 'Signing in...' : 'Sign In'}</span>
                   <ArrowRight className="w-3.5 h-3.5" />
-                </LiquidGlassButton>
-              </div>
-            </form>
-          )}
-
-          {/* Verify Email */}
-          {mode === 'verify' && (
-            <form onSubmit={handleVerifyEmail} className="space-y-4">
-              <div>
-                <div className="text-xs font-medium text-white flex items-center gap-2">
-                  <Mail className="w-3.5 h-3.5 text-sky-300" />
-                  <span>Confirm Your Email</span>
-                </div>
-                <p className="text-xs text-[#9E9CB5] mt-1">
-                  Enter the verification code sent to your inbox to unlock your operator workspace.
-                </p>
-              </div>
-              <NeoInset className="space-y-3">
-                <input
-                  required
-                  type="email"
-                  value={verifyEmail}
-                  onChange={(e) => setVerifyEmail(e.target.value)}
-                  placeholder="Registered email address"
-                  className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                />
-                <input
-                  required
-                  value={verifyToken}
-                  onChange={(e) => setVerifyToken(e.target.value.toUpperCase())}
-                  placeholder="Verification code (e.g. VRF-...)"
-                  className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono-tabular uppercase"
-                />
-              </NeoInset>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleResendVerification}
-                  className="text-xs text-sky-300 hover:underline"
-                >
-                  Resend verification email
-                </button>
-                <LiquidGlassButton mode="emerald" type="submit" disabled={busy}>
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{busy ? 'Verifying...' : 'Verify & Open Workspace'}</span>
                 </LiquidGlassButton>
               </div>
             </form>
@@ -777,7 +588,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   <div>
                     <div className="text-xs font-medium text-white">Set New Password</div>
                     <p className="text-xs text-[#9E9CB5] mt-1">
-                      Enter the setup or recovery code from your email and choose a new password.
+                      Enter the password-recovery code sent to your registered email and choose a new password.
                     </p>
                   </div>
                   <NeoInset className="space-y-3">
@@ -806,7 +617,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       Back
                     </button>
                     <LiquidGlassButton mode="emerald" type="submit" disabled={busy}>
-                      <span>{busy ? 'Updating...' : 'Save Password & Sign In'}</span>
+                      <span>{busy ? 'Updating...' : 'Save New Password'}</span>
                     </LiquidGlassButton>
                   </div>
                 </form>
