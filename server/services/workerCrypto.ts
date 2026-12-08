@@ -4,6 +4,7 @@
  */
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+function asBufferSource(value: Uint8Array): ArrayBuffer { const copy = new Uint8Array(value.byteLength); copy.set(value); return copy.buffer as ArrayBuffer; }
 
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -34,16 +35,16 @@ export async function sha256Hex(value: string): Promise<string> {
 export async function hashPassword(password: string): Promise<string> {
   if (password.length < 12 || password.length > 1024) throw new Error('Password must be 12-1024 characters');
   const salt = randomBytes(16);
-  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt,iterations:310000}, key, 256);
+  const key = await crypto.subtle.importKey('raw', asBufferSource(encoder.encode(password)), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:asBufferSource(salt),iterations:310000}, key, 256);
   return ['pbkdf2-sha256','310000',bytesToHex(salt),bytesToHex(new Uint8Array(bits))].join('$');
 }
 export async function verifyPassword(password: string, encoded: string): Promise<boolean> {
   try {
     const [scheme, rounds, saltHex, expectedHex, extra] = encoded.split('$');
     if (scheme !== 'pbkdf2-sha256' || rounds !== '310000' || !saltHex || !expectedHex || extra) return false;
-    const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
-    const bits = new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:hexToBytes(saltHex),iterations:310000},key,256));
+    const key = await crypto.subtle.importKey('raw', asBufferSource(encoder.encode(password)), 'PBKDF2', false, ['deriveBits']);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:asBufferSource(hexToBytes(saltHex)),iterations:310000},key,256));
     const expected = hexToBytes(expectedHex);
     if (bits.length !== expected.length) return false;
     let diff = 0; for(let i=0;i<bits.length;i++) diff |= bits[i] ^ expected[i];
@@ -91,7 +92,7 @@ function decodeBase32(input:string):Uint8Array {
   return Uint8Array.from(out);
 }
 async function totpAt(secret:string, counter:number):Promise<string>{
-  const key=await crypto.subtle.importKey('raw',decodeBase32(secret),{name:'HMAC',hash:'SHA-1'},false,['sign']);
+  const key=await crypto.subtle.importKey('raw',asBufferSource(decodeBase32(secret)),{name:'HMAC',hash:'SHA-1'},false,['sign']);
   const msg=new Uint8Array(8); let n=BigInt(counter);
   for(let i=7;i>=0;i--){msg[i]=Number(n&255n);n>>=8n;}
   const mac=new Uint8Array(await crypto.subtle.sign('HMAC',key,msg));
