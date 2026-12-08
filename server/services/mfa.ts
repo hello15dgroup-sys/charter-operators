@@ -92,3 +92,12 @@ export async function verifyMfaCode(userId:string,code:string):Promise<boolean>{
   if(counterError) throw new Error('TOTP replay protection check failed.');
   return accepted===true;
 }
+
+export async function disableMfa(userId:string,code:string):Promise<void>{
+  if(!await verifyMfaCode(userId,code)) throw new Error('Authenticator or recovery code is invalid or already used.');
+  const {error}=await getClient().from('occ_auth_credentials').update({
+    mfa_enabled:false,mfa_secret_ciphertext:null,mfa_pending_secret_ciphertext:null,
+    recovery_code_hashes:[],mfa_enrolled_at:null,last_totp_counter:-1,updated_at:new Date().toISOString()
+  }).eq('user_id',userId);
+  if(error) throw new Error('Could not disable MFA: '+error.message);
+}
