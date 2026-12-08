@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { store } from '../store.ts';
 import type { AccessCodeRecord } from '../types.ts';
 import { getSupabaseAdmin } from './supabase.ts';
+import { findExistingAccessCodeClaim } from './authSecurity.ts';
 
 type RawRow = Record<string, unknown>;
 
@@ -18,6 +19,7 @@ export interface AccessCodeMatchResult {
   record?: AccessCodeRecord;
   existingOrganisationId?: string | null;
   existingUserId?: string | null;
+  pendingClaim?: { userId: string; organisationId: string };
   metadata?: {
     operatorName?: string;
     fullName?: string;
@@ -169,6 +171,45 @@ export async function lookupOperatorAccessCode(
       c.code.toUpperCase() === upperCode ||
       sha256Hex(c.code) === cleanCode.toLowerCase(),
   );
+
+  // A previous request may have committed the one-time claim but failed before
+  // creating the operator records. Resume only when both the original secret
+  // and its bound email match the immutable claim.
+  const pendingClaim = cleanEmail
+    ? await findExistingAccessCodeClaim(cleanCode, cleanEmail)
+    : null;
+  if (pendingClaim) {
+    const claimedUser = store.users.find((u) => u.id === pendingClaim.user_id);
+    if (claimedUser) {
+      const membership = store.memberships.find((m) => m.user_id === claimedUser.id && m.role === 'ORG_OWNER');
+      return {
+        matched: true,
+        record: localRecord || {
+          id: `ac_claim_${pendingClaim.organisation_id}`,
+          code: upperCode,
+          operator_category: 'AIRCRAFT_OPERATOR',
+          status: 'REDEEMED',
+          intended_email: cleanEmail,
+          intended_operator_name: claimedUser.full_name,
+          issuing_authority_ref: 'ONBOARDING_RECOVERY',
+          broker_id: null,
+          expires_at: new Date(Date.now() + 86400000).toISOString(),
+          redeemed_at: new Date().toISOString(),
+          redeemed_by_email: cleanEmail,
+          organisation_id: pendingClaim.organisation_id,
+        },
+        existingOrganisationId: membership?.organisation_id || pendingClaim.organisation_id,
+        existingUserId: claimedUser.id,
+      };
+    }
+    if (localRecord) {
+      return {
+        matched: true,
+        record: localRecord,
+        pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
+      };
+    }
+  }
 
   if (localRecord) {
     if (localRecord.status === 'REVOKED') {
@@ -354,6 +395,32 @@ export async function lookupOperatorAccessCode(
           },
         };
       }
+    }
+
+    if (pendingClaim) {
+      const mirroredRecord: AccessCodeRecord = {
+        id: `ac_claim_${idInfo ? idInfo.value.slice(0, 12) : crypto.randomUUID().slice(0, 8)}`,
+        code: canonicalCode,
+        operator_category: 'AIRCRAFT_OPERATOR',
+        status: 'REDEEMED',
+        intended_email: expectedEmail || cleanEmail,
+        intended_operator_name: operatorName,
+        issuing_authority_ref: 'ONBOARDING_RECOVERY',
+        broker_id: null,
+        expires_at: expiresAt,
+        redeemed_at: pickString(matchedRow, ['redeemed_at']) || new Date().toISOString(),
+        redeemed_by_email: cleanEmail,
+        organisation_id: pendingClaim.organisation_id,
+        source: 'SUPABASE_OPERATOR_ACCESS_CODES',
+        external_row_id: idInfo?.value || null,
+      };
+      store.accessCodes.unshift(mirroredRecord);
+      return {
+        matched: true,
+        record: mirroredRecord,
+        pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
+        metadata: { operatorName, fullName, companyName: operatorName, registrationNumber, phone, originalEmail: expectedEmail || cleanEmail },
+      };
     }
 
     if (isRowMarkedUsedExternally(matchedRow) && !existingRedeemed) {
