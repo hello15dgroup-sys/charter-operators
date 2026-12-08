@@ -662,7 +662,7 @@ export default function App() {
                     window.alert('MFA is now enabled. Save these one-time recovery codes somewhere secure. Each code can only be used once:\\n\\n' + result.recovery_codes.join('\\n'));
                     await runAction(async () => ({ mfa_enabled: true }), 'Authenticator Enabled', 'Two-step sign-in is now active for this account.', 'emerald');
                   } catch (err) {
-                    notify(err instanceof Error ? err.message : 'Could not enable authenticator MFA.', 'crimson');
+                    window.alert(err instanceof Error ? err.message : 'Could not enable authenticator MFA.');
                   }
                   return;
                 }
