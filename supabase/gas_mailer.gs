@@ -69,13 +69,13 @@ function doPost(e) {
 
     var idempotency = String(body.idempotency_key || body.request_id || '');
     var idempotencyKey = idempotency
-      ? 'OCC_MAIL_' + Date.now() + '_' + Utilities.base64EncodeWebSafe(
+      ? 'OCC_MAIL_' + Utilities.base64EncodeWebSafe(
           Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, idempotency)
         ).slice(0, 40)
       : '';
     if (idempotencyKey) {
       var previous = props.getProperty(idempotencyKey);
-      if (previous) return jsonResponse({ ok: true, duplicate: true, message_id: previous });
+      if (previous) return jsonResponse({ ok: true, duplicate: true, message_id: previous.split('|').pop() });
     }
 
     var recipientCount = to.split(',').filter(Boolean).length +
@@ -92,12 +92,12 @@ function doPost(e) {
       htmlBody: htmlBody, name: '15D Wings Operations Control'
     });
     if (idempotencyKey) {
-      props.setProperty(idempotencyKey, messageId);
+      props.setProperty(idempotencyKey, String(Date.now()) + '|' + messageId);
       var allProps = props.getProperties();
       var keys = Object.keys(allProps).filter(function(k) { return k.indexOf('OCC_MAIL_') === 0; });
       if (keys.length > 1000) {
         keys.sort(function(a, b) {
-          return Number(a.split('_')[2] || 0) - Number(b.split('_')[2] || 0);
+          return Number((allProps[a] || '0').split('|')[0] || 0) - Number((allProps[b] || '0').split('|')[0] || 0);
         });
         keys.slice(0, keys.length - 800).forEach(function(k) { props.deleteProperty(k); });
       }
