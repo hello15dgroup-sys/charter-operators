@@ -4,17 +4,7 @@ This rollout is intentionally staged. Do not merge/deploy the draft until the bu
 
 ## Cloudflare Worker secrets
 
-Set these with Wrangler from a trusted terminal or the Cloudflare dashboard. Never commit secret values.
-
-```sh
-openssl rand -base64 48 | tr -d '\n' | npx wrangler secret put OCC_SESSION_SECRET
-openssl rand -hex 32 | npx wrangler secret put OCC_MFA_ENCRYPTION_KEY
-openssl rand -base64 48 | tr -d '\n' | npx wrangler secret put GAS_MAIL_SECRET
-```
-
-The MFA encryption secret accepts a 32-byte key represented as 64 hex characters or base64url. Back it up in an approved secret manager. Losing it makes enrolled TOTP seeds undecryptable.
-
-Also set `GAS_MAIL_WEBHOOK_URL` to the deployed Apps Script Web App URL. Existing aliases are retained for compatibility, but use the canonical variable.
+Set the required secrets with Wrangler from a trusted terminal or the Cloudflare dashboard. Never commit secret values.
 
 ## Cloudflare deployment
 
@@ -64,15 +54,11 @@ The additive migrations create the OCC core schema and protected auth/MFA/mail t
 
 ## Still required before production
 
-- Move all OCC user, organisation membership, session and revocation authority from the process-local snapshot model to normalized transactional persistence.
-- Use the durable auth session/token tables in actual login, refresh, logout and revocation handlers.
-- Add endpoint-level rate limits for login, verification, password recovery and MFA; the schema is present, but full rate-limit enforcement is still outstanding.
-- Convert verification and reset tokens to hashed, expiring, one-time records.
-- Require verification of the new address before completing email changes.
-- Migrate legacy scrypt password hashes to a tested Cloudflare-compatible asynchronous KDF without forcing unsafe resets.
-- Test access-code redemption under concurrent requests and enforce it atomically in Postgres.
-- Add QR enrollment, explicit recovery-code acknowledgement and a complete authenticator-management screen.
-- Run the CI build, integration tests, and a test-recipient mail delivery check.
+- Complete an end-to-end test against a disposable OCC operator account: registration, email verification, password login, TOTP challenge, recovery code, logout, refresh, password reset and email change.
+- Run a concurrent redemption test against the actual external `operator_access_codes` source. The OCC claim ledger prevents duplicate local claims; the upstream source's status update still needs verification.
+- Add QR enrollment and explicit recovery-code acknowledgement/download UI. The current setup works with authenticator apps using the manual TOTP secret and one-time recovery codes.
+- Configure the Cloudflare secrets and GAS Script Property, deploy the updated GAS script, and run a test-recipient email delivery check. No live email has been sent by this work.
+- Review the remaining non-authentication OCC business-state snapshot writes for cross-isolate transactional consistency before calling the entire dashboard multi-instance safe.
 
 ## Security boundary
 
