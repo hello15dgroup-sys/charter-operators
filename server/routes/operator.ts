@@ -4,6 +4,7 @@ import {
   hashPassword,
   hasPermission,
   issueSessionToken,
+  revokeSession,
   requireOperatorAuth,
   ROLE_PERMISSIONS,
   sendError,
@@ -319,7 +320,7 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
       return;
     }
 
-    const token = issueSessionToken(
+    const token = await issueSessionToken(
       user.id,
       membership.organisation_id,
       req.headers['user-agent'],
@@ -404,7 +405,7 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     last_name: fullName.split(' ').slice(1).join(' ') || 'User',
     full_name: fullName,
     phone: match.metadata?.phone || '',
-    password_hash: hashPassword(crypto.randomBytes(24).toString('hex')),
+    password_hash: await hashPassword(crypto.randomBytes(24).toString('hex')),
     password_configured: false,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE',
@@ -597,7 +598,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     last_name: lastName || fullName.split(' ').slice(1).join(' ') || 'User',
     full_name: fullName,
     phone,
-    password_hash: hashPassword(password),
+    password_hash: await hashPassword(password),
     password_configured: true,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE',
@@ -680,7 +681,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   res.status(201).json(body);
 });
 
-operatorRouter.post('/auth/verify-email', (req, res) => {
+operatorRouter.post('/auth/verify-email', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const token = String(req.body?.verification_token || req.body?.token || '').trim();
   const user = store.users.find(
@@ -699,7 +700,7 @@ operatorRouter.post('/auth/verify-email', (req, res) => {
     return;
   }
 
-  const sessionToken = issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
+  const sessionToken = await issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
   sendSuccess(res, 200, {
     status: 'EMAIL_VERIFIED',
     token: sessionToken,
@@ -737,7 +738,7 @@ operatorRouter.post('/auth/login', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   const user = store.users.find((u) => u.email === email);
-  if (!user || !verifyPassword(password, user.password_hash)) {
+  if (!user || !await verifyPassword(password, user.password_hash)) {
     sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
     return;
   }
@@ -779,15 +780,16 @@ operatorRouter.post('/auth/login', async (req, res) => {
   });
 });
 
-operatorRouter.post('/auth/refresh', (req, res) => {
+operatorRouter.post('/auth/refresh', async (req, res) => {
   const authHeader = req.headers.authorization;
   const oldToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const parsed = verifySessionToken(oldToken);
+  const parsed = await verifySessionToken(oldToken);
   if (!parsed) {
     sendError(res, 401, 'INVALID_REFRESH_SESSION', 'Valid active session token required.');
     return;
   }
-  const newToken = issueSessionToken(parsed.uid, parsed.orgId, req.headers['user-agent']);
+  await revokeSession(parsed.sid);
+  const newToken = await issueSessionToken(parsed.uid, parsed.orgId, req.headers['user-agent']);
   sendSuccess(res, 200, { token: newToken });
 });
 
@@ -810,7 +812,7 @@ operatorRouter.post('/auth/forgot-password', async (req, res) => {
   });
 });
 
-operatorRouter.post('/auth/reset-password', (req, res) => {
+operatorRouter.post('/auth/reset-password', async (req, res) => {
   const token = String(req.body?.reset_token || '').trim();
   const newPassword = String(req.body?.new_password || '');
   const user = store.users.find((u) => u.password_reset_token === token);
@@ -818,7 +820,7 @@ operatorRouter.post('/auth/reset-password', (req, res) => {
     sendError(res, 400, 'INVALID_RESET_REQUEST', 'Invalid reset token or password too short.');
     return;
   }
-  user.password_hash = hashPassword(newPassword);
+  user.password_hash = await hashPassword(newPassword);
   user.password_reset_token = null;
   user.email_verified = true;
   sendSuccess(res, 200, { password_reset: true });
@@ -848,7 +850,7 @@ operatorRouter.get('/auth/sandbox-personas', (_req, res) => {
   });
 });
 
-operatorRouter.post('/auth/switch-sandbox', (req, res) => {
+operatorRouter.post('/auth/switch-sandbox', async (req, res) => {
   if (!isSandboxEnabled()) {
     sendError(res, 403, 'SANDBOX_DISABLED', 'Sandbox persona switching is disabled.');
     return;
@@ -901,11 +903,9 @@ operatorRouter.post('/auth/mfa/confirm', async (req: AuthenticatedRequest, res) 
   }
 });
 
-operatorRouter.post('/auth/logout', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/auth/logout', async (req: AuthenticatedRequest, res) => {
   if (req.auth) {
-    store.revokedSessionIds.add(req.auth.sessionId);
-    const s = store.sessions.find((item) => item.sid === req.auth!.sessionId);
-    if (s) s.revoked = true;
+    await revokeSession(req.auth.sessionId);
   }
   sendSuccess(res, 200, { status: 'LOGGED_OUT' }, req.requestId);
 });
@@ -946,7 +946,7 @@ operatorRouter.post('/auth/change-email', async (req: AuthenticatedRequest, res)
     ? true
     : Boolean(user.password_configured);
 
-  if (hasPasswordConfigured && !verifyPassword(currentPassword, user.password_hash)) {
+  if (hasPasswordConfigured && !await verifyPassword(currentPassword, user.password_hash)) {
     sendError(
       res,
       401,
@@ -1074,7 +1074,7 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
     return;
   }
 
-  user.password_hash = hashPassword(newPassword);
+  user.password_hash = await hashPassword(newPassword);
   user.password_configured = true;
 
   createAuditEvent({
@@ -1357,7 +1357,7 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
       last_name: fullName.split(' ').slice(1).join(' ') || 'User',
       full_name: fullName,
       phone: '',
-      password_hash: hashPassword(crypto.randomBytes(16).toString('hex')),
+      password_hash: await hashPassword(crypto.randomBytes(16).toString('hex')),
       email_verified: true,
       email_verify_token: null,
       password_reset_token: setupToken,
