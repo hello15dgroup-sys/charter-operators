@@ -39,7 +39,7 @@ import {
   sendVerificationEmail,
 } from '../services/mailer.ts';
 import { getPersistenceDiagnostics, persistStoreNow } from '../services/persistence.ts';
-import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, finalizeOperatorAccessCode, requestIp } from '../services/authSecurity.ts';
+import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, finalizeOperatorAccessCode, findExistingAccessCodeClaim, requestIp } from '../services/authSecurity.ts';
 import {
   lookupOperatorAccessCode,
   syncExternalAccessCodeEmailChange,
@@ -314,14 +314,25 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
 
   // Reuse the immutable IDs from an earlier same-email claim. Never create a
   // second organisation/user identity for a single-use invitation.
-  const orgId = pendingClaim?.organisationId || `org_${crypto.randomUUID().slice(0, 8)}`;
-  const userId = pendingClaim?.userId || `usr_${crypto.randomUUID().slice(0, 8)}`;
+  let orgId = pendingClaim?.organisationId || `org_${crypto.randomUUID().slice(0, 8)}`;
+  let userId = pendingClaim?.userId || `usr_${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
-  const claimed = pendingClaim
-    ? true
-    : await claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
+  let claimed = Boolean(pendingClaim);
   if (!claimed) {
-    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation has already been claimed by another onboarding attempt. Retry with the same email and invitation code to resume.');
+    claimed = await claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
+    if (!claimed) {
+      // Close the race where another identical onboarding request claimed the
+      // code between lookup and claim. Reuse only the same code+email binding.
+      const concurrentClaim = await findExistingAccessCodeClaim(code, email);
+      if (concurrentClaim) {
+        orgId = concurrentClaim.organisation_id;
+        userId = concurrentClaim.user_id;
+        claimed = true;
+      }
+    }
+  }
+  if (!claimed) {
+    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation has already been claimed by another onboarding attempt.');
     return;
   }
   accessRecord.status = 'REDEEMED';
@@ -423,10 +434,12 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     failure_reason: null,
   });
 
-  // Retire the one-time invitation only after the password hash and user record exist.
+  // First persist the complete account and organisation. Only after that
+  // durable checkpoint may the one-time invitation be permanently retired.
+  await persistStoreNow();
   const invitationRetired = await finalizeOperatorAccessCode(userId, email);
   if (!invitationRetired) {
-    sendError(res, 503, 'INVITATION_RETIREMENT_FAILED', 'The invitation could not be securely retired. Contact 15D Operations.');
+    sendError(res, 503, 'INVITATION_RETIREMENT_FAILED', 'Your account was created, but the invitation could not yet be retired. Sign in or contact 15D Operations.');
     return;
   }
   store.accessCodes.splice(0, store.accessCodes.length, ...store.accessCodes.filter((item) => item.code.toUpperCase() !== code.toUpperCase()));
