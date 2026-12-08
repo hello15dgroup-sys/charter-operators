@@ -1451,26 +1451,39 @@ operatorRouter.patch('/members/:id', (req: AuthenticatedRequest, res) => {
 });
 
 // Sessions & Security Controls (§18.1–§18.2)
-operatorRouter.get('/sessions', (req: AuthenticatedRequest, res) => {
+operatorRouter.get('/sessions', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  const items = store.sessions.filter(
-    (s) => s.user_id === auth.userId && s.organisation_id === auth.organisationId && !s.revoked,
-  );
-  sendSuccess(res, 200, items, req.requestId);
-});
-
-operatorRouter.delete('/sessions/:session_id', (req: AuthenticatedRequest, res) => {
-  const auth = req.auth!;
-  const sess = store.sessions.find(
-    (s) => s.sid === req.params.session_id && s.user_id === auth.userId,
-  );
-  if (!sess) {
-    sendError(res, 404, 'SESSION_NOT_FOUND', 'Session not found.', req.requestId);
+  const client = getSupabaseAdmin();
+  if (client) {
+    const {data,error} = await client.from('occ_auth_sessions')
+      .select('session_id,user_id,organisation_id,user_agent,created_at,expires_at,revoked_at')
+      .eq('user_id',auth.userId).is('revoked_at',null).gt('expires_at',new Date().toISOString())
+      .order('created_at',{ascending:false});
+    if (error) { sendError(res,503,'SESSION_LIST_UNAVAILABLE','Could not load active sessions.',req.requestId); return; }
+    sendSuccess(res,200,{items:(data || []).map((s) => ({
+      sid:s.session_id,user_id:s.user_id,organisation_id:s.organisation_id,
+      user_agent:s.user_agent || 'OCC Web Client',created_at:s.created_at,
+      expires_at:s.expires_at,revoked:false,
+    }))},req.requestId);
     return;
   }
-  sess.revoked = true;
-  store.revokedSessionIds.add(sess.sid);
-  sendSuccess(res, 200, { revoked: true, session_id: sess.sid }, req.requestId);
+  sendSuccess(res,200,{items:store.sessions.filter(s => s.user_id===auth.userId && !s.revoked && new Date(s.expires_at).getTime()>Date.now())},req.requestId);
+});
+
+operatorRouter.delete('/sessions/:session_id', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const sessionId = String(req.params.session_id || '');
+  const client = getSupabaseAdmin();
+  if (client) {
+    const {data,error} = await client.from('occ_auth_sessions').select('session_id')
+      .eq('session_id',sessionId).eq('user_id',auth.userId).is('revoked_at',null).maybeSingle();
+    if (error || !data) { sendError(res,404,'SESSION_NOT_FOUND','Active session not found.',req.requestId); return; }
+  } else {
+    const session = store.sessions.find(s => s.sid===sessionId && s.user_id===auth.userId && !s.revoked);
+    if (!session) { sendError(res,404,'SESSION_NOT_FOUND','Active session not found.',req.requestId); return; }
+  }
+  await revokeSession(sessionId);
+  sendSuccess(res,200,{revoked:true,session_id:sessionId},req.requestId);
 });
 
 operatorRouter.get('/security/status', async (req: AuthenticatedRequest, res) => {
