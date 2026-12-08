@@ -7,12 +7,11 @@ let fallbackSessionSecret: string | null = null;
 
 function getSessionSecret(): string {
   const configured = process.env.OCC_SESSION_SECRET?.trim();
-  if (configured && configured.length >= 16) {
-    return configured;
+  if (configured && configured.length >= 32) return configured;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('OCC_SESSION_SECRET must be configured with at least 32 characters in production.');
   }
-  if (!fallbackSessionSecret) {
-    fallbackSessionSecret = crypto.randomBytes(32).toString('hex');
-  }
+  if (!fallbackSessionSecret) fallbackSessionSecret = crypto.randomBytes(32).toString('hex');
   return fallbackSessionSecret;
 }
 
