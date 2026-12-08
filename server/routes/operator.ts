@@ -51,6 +51,29 @@ import {
   searchAirports,
 } from '../services/airfields.ts';
 import { getSupabaseAdmin, isSupabaseConfigured } from '../services/supabase.ts';
+async function registrationStep<T>(stage: string, operation: () => Promise<T>): Promise<T> {
+  const startedAt = Date.now();
+  console.info('[15D OCC] Registration stage started.', { stage });
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timeoutHandle = setTimeout(() => reject(new Error(`Registration stage timed out: ${stage}`)), 10000);
+    });
+    const result = await Promise.race([operation(), timeout]);
+    console.info('[15D OCC] Registration stage completed.', { stage, durationMs: Date.now() - startedAt });
+    return result;
+  } catch (error) {
+    console.error('[15D OCC] Registration stage failed.', {
+      stage,
+      durationMs: Date.now() - startedAt,
+      error: error instanceof Error ? error.message.slice(0, 240) : 'Unknown error',
+    });
+    throw error;
+  } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+  }
+}
+
 import { beginMfaEnrollment, confirmMfaEnrollment, disableMfa, getMfaEnabled, verifyMfaCode } from '../services/mfa.ts';
 import {
   aircraftDocumentUploadHandler,
@@ -260,13 +283,16 @@ operatorRouter.post('/auth/code-login', (_req, res) => {
 });
 
 operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => {
+  let registrationStage = 'idempotency_check';
+  try {
   const idemp = checkIdempotency('public_register', req, res, 'req_reg');
   if (idemp.replayed) return;
 
   const code = String(req.body?.access_code || req.body?.code || '').trim();
   const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
-  const registrationLimit = await enforceAuthRateLimit('registration', email, requestIp(req), 5, 3600, 3600);
+  registrationStage = 'rate_limit';
+  const registrationLimit = await registrationStep('rate_limit', () => enforceAuthRateLimit('registration', email, requestIp(req), 5, 3600, 3600));
   if (!registrationLimit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many registration attempts. Try again later.', undefined, { retry_after_seconds: registrationLimit.retryAfterSeconds }); return; }
   const firstName = String(req.body?.first_name || '').trim();
   const lastName = String(req.body?.last_name || '').trim();
@@ -285,7 +311,8 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     return;
   }
 
-  const match = await lookupOperatorAccessCode(code, email);
+  registrationStage = 'access_code_lookup';
+  const match = await registrationStep('access_code_lookup', () => lookupOperatorAccessCode(code, email));
   if (!match.matched || !match.record || match.existingOrganisationId) {
     if (match.reason === 'EMAIL_MISMATCH') {
       sendError(
@@ -321,11 +348,13 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const now = new Date().toISOString();
   let claimed = Boolean(pendingClaim);
   if (!claimed) {
-    claimed = await claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
+    registrationStage = 'claim_access_code';
+    claimed = await registrationStep('claim_access_code', () => claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES'));
     if (!claimed) {
       // Close the race where another identical onboarding request claimed the
       // code between lookup and claim. Reuse only the same code+email binding.
-      const concurrentClaim = await findExistingAccessCodeClaim(code, email);
+      registrationStage = 'recover_existing_claim';
+      const concurrentClaim = await registrationStep('recover_existing_claim', () => findExistingAccessCodeClaim(code, email));
       if (concurrentClaim) {
         orgId = concurrentClaim.organisation_id;
         userId = concurrentClaim.user_id;
@@ -341,7 +370,8 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   accessRecord.redeemed_at = now;
   accessRecord.redeemed_by_email = email;
   accessRecord.organisation_id = orgId;
-  await syncExternalAccessCodeRedemption(accessRecord, orgId, email);
+  registrationStage = 'sync_external_invitation';
+  await registrationStep('sync_external_invitation', () => syncExternalAccessCodeRedemption(accessRecord, orgId, email));
 
   if (!store.organisations.some((item) => item.id === orgId)) store.organisations.push({
     id: orgId,
@@ -379,7 +409,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     last_name: lastName || fullName.split(' ').slice(1).join(' ') || 'User',
     full_name: fullName,
     phone,
-    password_hash: await hashPassword(password),
+    password_hash: await registrationStep('password_hash', () => hashPassword(password)), 
     password_configured: true,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE',
@@ -438,14 +468,17 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
 
   // First persist the complete account and organisation. Only after that
   // durable checkpoint may the one-time invitation be permanently retired.
-  await persistStoreNow();
-  const invitationRetired = await finalizeOperatorAccessCode(userId, email);
+  registrationStage = 'persist_account';
+  await registrationStep('persist_account', () => persistStoreNow());
+  registrationStage = 'retire_invitation';
+  const invitationRetired = await registrationStep('retire_invitation', () => finalizeOperatorAccessCode(userId, email));
   if (!invitationRetired) {
     sendError(res, 503, 'INVITATION_RETIREMENT_FAILED', 'Your account was created, but the invitation could not yet be retired. Sign in or contact 15D Operations.');
     return;
   }
   store.accessCodes.splice(0, store.accessCodes.length, ...store.accessCodes.filter((item) => item.code.toUpperCase() !== code.toUpperCase()));
-  await persistStoreNow();
+  registrationStage = 'persist_retired_invitation';
+  await registrationStep('persist_retired_invitation', () => persistStoreNow());
   const body = {
     success: true,
     data: {
@@ -459,6 +492,20 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   };
   storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 201, body);
   res.status(201).json(body);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Unknown registration failure';
+    console.error('[15D OCC] Operator registration failed.', {
+      stage: registrationStage,
+      error: detail.slice(0, 240),
+      requestId: String(req.headers['idempotency-key'] || '').slice(0, 80) || 'missing',
+    });
+    sendError(
+      res,
+      503,
+      'REGISTRATION_TEMPORARILY_UNAVAILABLE',
+      'Account setup could not be completed safely. Your invitation claim has been preserved; please retry shortly or contact 15D Operations.',
+    );
+  }
 });
 
 operatorRouter.post('/auth/verify-email', async (req, res) => {
