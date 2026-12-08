@@ -105,7 +105,30 @@ export default {
       });
     }
 
-    await ensurePersistenceReady();
+    try {
+      await ensurePersistenceReady();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const stack = err instanceof Error ? err.stack : undefined;
+      console.error('[15D OCC] Persistence initialisation failed; API request blocked.', {
+        path: url.pathname,
+        message,
+        stack,
+        supabaseUrlConfigured: Boolean(process.env.SUPABASE_URL),
+        serviceRoleKeyConfigured: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+        nodeEnv: process.env.NODE_ENV || 'unset',
+      });
+      return new Response(JSON.stringify({
+        success: false,
+        error: {
+          code: 'OCC_PERSISTENCE_UNAVAILABLE',
+          message: 'Operator services are temporarily unavailable because durable persistence could not be initialised.',
+        },
+      }), {
+        status: 503,
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
     return requestContextStorage.run(ctx, () => invokeNodeBridge(request, env, ctx));
   },
 };
