@@ -548,15 +548,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   >
                     Forgot password?
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      setNotice(null);
-                      setMode('verify');
-                    }}
-                    className="text-xs text-[#9E9CB5] hover:text-white"
-                  >
                 </div>
                 <LiquidGlassButton mode="blue" type="submit" disabled={busy}>
                   <span>{busy ? 'Signing in...' : 'Sign In'}</span>
