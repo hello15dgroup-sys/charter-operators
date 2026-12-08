@@ -22,7 +22,7 @@ jobs:
       - name: TypeScript validation
         run: bun run lint
       - name: Cloudflare crypto unit tests
-        run: bun test server/services/workerCrypto.test.js
+        run: bun test server/services/*.test.js
       - name: Google Apps Script syntax validation
         run: node --check < supabase/gas_mailer.gs
       - name: Production frontend build
