@@ -486,7 +486,7 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     },
   });
 
-  const token = issueSessionToken(userId, orgId, req.headers['user-agent']);
+  const token = await issueSessionToken(userId, orgId, req.headers['user-agent']);
   sendSuccess(res, 200, {
     token,
     is_new_workspace: true,
@@ -765,7 +765,7 @@ operatorRouter.post('/auth/login', async (req, res) => {
   }
   const orgId = membership?.organisation_id || '__PLATFORM__';
   const role = membership?.role || 'ORG_OWNER';
-  const token = issueSessionToken(user.id, orgId, req.headers['user-agent']);
+  const token = await issueSessionToken(user.id, orgId, req.headers['user-agent']);
   sendSuccess(res, 200, {
     token,
     user: {
@@ -866,7 +866,7 @@ operatorRouter.post('/auth/switch-sandbox', async (req, res) => {
     sendError(res, 403, 'MEMBERSHIP_NOT_ACTIVE', 'Sandbox membership is not active.');
     return;
   }
-  const token = issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
+  const token = await issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
   sendSuccess(res, 200, {
     token,
     organisation_id: membership.organisation_id,
@@ -1063,7 +1063,7 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
     user.password_configured === true ||
     (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
 
-  if (hasPasswordConfigured && !verifyPassword(currentPassword, user.password_hash)) {
+  if (hasPasswordConfigured && !await verifyPassword(currentPassword, user.password_hash)) {
     sendError(
       res,
       401,
