@@ -817,6 +817,8 @@ operatorRouter.post('/auth/reset-password', async (req, res) => {
     return;
   }
   user.password_hash = await hashPassword(newPassword);
+  user.password_configured = true;
+  user.auth_source = 'PASSWORD';
   user.password_reset_token = null;
   user.email_verified = true;
   await persistStoreNow();
