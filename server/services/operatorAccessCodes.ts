@@ -202,13 +202,24 @@ export async function lookupOperatorAccessCode(
         existingUserId: claimedUser.id,
       };
     }
-    if (localRecord) {
-      return {
-        matched: true,
-        record: localRecord,
-        pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
-      };
-    }
+    return {
+      matched: true,
+      record: localRecord || {
+        id: `ac_claim_${pendingClaim.organisation_id}`,
+        code: upperCode,
+        operator_category: 'AIRCRAFT_OPERATOR',
+        status: 'REDEEMED',
+        intended_email: cleanEmail,
+        intended_operator_name: 'Airline Operator',
+        issuing_authority_ref: 'ONBOARDING_RECOVERY',
+        broker_id: null,
+        expires_at: new Date(Date.now() + 86400000).toISOString(),
+        redeemed_at: new Date().toISOString(),
+        redeemed_by_email: cleanEmail,
+        organisation_id: pendingClaim.organisation_id,
+      },
+      pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
+    };
   }
 
   if (localRecord) {
