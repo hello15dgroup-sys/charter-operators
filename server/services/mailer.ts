@@ -107,8 +107,15 @@ export async function dispatchGasEmail(params: {
     return { dispatched: false, reason: 'GAS_MAIL_WEBHOOK_URL not configured' };
   }
 
-  const normalizedTo = normalizeEmailList(params.to);
-  const toList = normalizedTo.length > 0 ? normalizedTo : [AUTO_COPY_RECIPIENT];
+  const secret = getGasSecret();
+  if (secret.length < 32) {
+    return { dispatched: false, reason: 'GAS_MAIL_SECRET must be configured (minimum 32 characters)' };
+  }
+
+  const toList = normalizeEmailList(params.to);
+  if (toList.length === 0) {
+    return { dispatched: false, reason: 'At least one valid primary recipient is required' };
+  }
   const toSet = new Set(toList.map((e) => e.toLowerCase()));
 
   const ccList = normalizeEmailList([
@@ -128,7 +135,6 @@ export async function dispatchGasEmail(params: {
   const timeoutId = setTimeout(() => controller.abort(), GAS_FETCH_TIMEOUT_MS);
 
   try {
-    const secret = getGasSecret();
     const res = await fetch(safeUrl.toString(), {
       method: 'POST',
       headers: {
@@ -157,14 +163,15 @@ export async function dispatchGasEmail(params: {
     if (!res.ok) {
       return { dispatched: false, reason: `GAS relay returned HTTP ${res.status}` };
     }
-    const text = await res.text().catch(() => '');
+    const responseText = await res.text().catch(() => '');
+    let parsed: { ok?: boolean; error?: string; message_id?: string };
     try {
-      const parsed = JSON.parse(text) as { ok?: boolean; error?: string };
-      if (parsed && parsed.ok === false) {
-        return { dispatched: false, reason: parsed.error || 'GAS relay rejected request' };
-      }
+      parsed = JSON.parse(responseText) as { ok?: boolean; error?: string; message_id?: string };
     } catch {
-      // GAS HTML/plain OK responses are acceptable on HTTP 200
+      return { dispatched: false, reason: 'GAS relay returned a non-JSON acknowledgement' };
+    }
+    if (parsed?.ok !== true || typeof parsed.message_id !== 'string' || !parsed.message_id) {
+      return { dispatched: false, reason: parsed?.error || 'GAS relay did not confirm message acceptance' };
     }
     return { dispatched: true };
   } catch (err) {
