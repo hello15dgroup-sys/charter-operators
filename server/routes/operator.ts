@@ -893,7 +893,7 @@ operatorRouter.post('/auth/mfa/enroll', async (req: AuthenticatedRequest, res) =
 operatorRouter.post('/auth/mfa/confirm', async (req: AuthenticatedRequest, res) => {
   try {
     const code = String(req.body?.code || '').trim();
-    if (!/^\\d{6}$/.test(code)) return sendError(res, 400, 'INVALID_MFA_CODE', 'Enter the six-digit code from your authenticator.', req.requestId);
+    if (!/^\d{6}$/.test(code)) return sendError(res, 400, 'INVALID_MFA_CODE', 'Enter the six-digit code from your authenticator.', req.requestId);
     const result = await confirmMfaEnrollment(req.auth!.userId, code);
     return sendSuccess(res, 200, result, req.requestId);
   } catch (err) {
