@@ -399,11 +399,14 @@ export async function persistStoreNow(): Promise<void> {
       persistenceStatus.schemaReady = false;
     }
 
-    // Fallback local file persistence if Supabase schema isn't migrated yet or running offline
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(client ? 'OCC Supabase snapshot persistence failed: ' + (persistenceStatus.lastError || 'unknown database error') : 'OCC production persistence requires SUPABASE_SERVICE_ROLE_KEY.');
+    }
     await fs.writeFile(LOCAL_FALLBACK_SNAPSHOT, JSON.stringify(snapshot), 'utf8');
     persistenceStatus.lastPersistedAt = snapshot.updated_at;
   } catch (err) {
     persistenceStatus.lastError = err instanceof Error ? err.message : 'Persistence failed';
+    if (process.env.NODE_ENV === 'production') throw err;
   } finally {
     persistInFlight = false;
     if (persistQueued) {
@@ -426,6 +429,9 @@ export async function initPersistence(): Promise<void> {
   persistenceStatus.supabaseConfigured = isSupabaseConfigured();
 
   const client = getSupabaseAdmin();
+  if (!client && process.env.NODE_ENV === 'production') {
+    throw new Error('OCC production startup blocked: SUPABASE_SERVICE_ROLE_KEY is not configured.');
+  }
   if (client) {
     try {
       const storageOk = await ensurePrivateStorageBucket();
@@ -459,6 +465,9 @@ export async function initPersistence(): Promise<void> {
       persistenceStatus.supabaseConnected = true;
       persistenceStatus.schemaReady = false;
       persistenceStatus.lastError = error.message;
+      if (process.env.NODE_ENV === 'production') {
+        throw new Error('OCC production startup blocked: Supabase snapshot schema is unavailable: ' + error.message);
+      }
       console.warn(
         `[15D OCC] Supabase connected, awaiting schema migration (supabase/schema.sql): ${error.message}`,
       );
@@ -467,7 +476,10 @@ export async function initPersistence(): Promise<void> {
     }
   }
 
-  // Fallback local snapshot check (or clean non-hardcoded state)
+  // Local snapshots are development-only. Cloudflare Workers do not provide durable local storage.
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('OCC production startup blocked: durable Supabase state is unavailable.');
+  }
   try {
     const raw = await fs.readFile(LOCAL_FALLBACK_SNAPSHOT, 'utf8');
     const parsed = JSON.parse(raw) as Partial<SerializedOccState>;
