@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Eye,
+  EyeOff,
   KeyRound,
   Link2,
   Lock,
@@ -43,6 +45,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [regNumber, setRegNumber] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
+  const [showRegConfirm, setShowRegConfirm] = useState(false);
 
   // Returning Operator: Email & Password Sign In
   const [loginEmail, setLoginEmail] = useState(initialEmail);
@@ -75,6 +79,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   }, [initialMode, initialEmail, initialToken, initialAccessCode]);
 
   async function handleValidateAndExpandReg() {
+    setShowFullRegForm(false);
     setError(null);
     setNotice(null);
     setBusy(true);
@@ -83,6 +88,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setNotice('Access code validated. Complete your operator profile and set your password below.');
       setShowFullRegForm(true);
     } catch (err) {
+      setShowFullRegForm(false);
       const code = err instanceof ApiError ? err.code : '';
       setError(
         err instanceof ApiError && err.message ? err.message : friendlyAccessCodeError(code),
@@ -394,22 +400,34 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
                 />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <input
-                    required
-                    type="password"
-                    value={regPassword}
-                    onChange={(e) => setRegPassword(e.target.value)}
-                    placeholder="Password (min 12 chars)"
-                    className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                  />
-                  <input
-                    required
-                    type="password"
-                    value={regConfirm}
-                    onChange={(e) => setRegConfirm(e.target.value)}
-                    placeholder="Confirm password"
-                    className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                  />
+                  <div className="relative">
+                    <input
+                      required
+                      type={showRegPassword ? 'text' : 'password'}
+                      value={regPassword}
+                      onChange={(e) => setRegPassword(e.target.value)}
+                      placeholder="Password (min 12 chars)"
+                      autoComplete="new-password"
+                      className="w-full bg-[#09090D] border border-white/15 rounded-xl pl-3.5 pr-10 py-2.5 text-xs text-white"
+                    />
+                    <button type="button" aria-label={showRegPassword ? 'Hide password' : 'Show password'} onClick={() => setShowRegPassword((v) => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#9E9CB5] hover:text-white">
+                      {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      required
+                      type={showRegConfirm ? 'text' : 'password'}
+                      value={regConfirm}
+                      onChange={(e) => setRegConfirm(e.target.value)}
+                      placeholder="Confirm password"
+                      autoComplete="new-password"
+                      className="w-full bg-[#09090D] border border-white/15 rounded-xl pl-3.5 pr-10 py-2.5 text-xs text-white"
+                    />
+                    <button type="button" aria-label={showRegConfirm ? 'Hide password' : 'Show password'} onClick={() => setShowRegConfirm((v) => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#9E9CB5] hover:text-white">
+                      {showRegConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
               </NeoInset>
               <div className="flex items-center justify-between gap-3">
