@@ -2,6 +2,7 @@ import { getSupabaseAdmin } from './supabase.ts';
 import { generateTotpSecret, sha256Hex, totpOtpAuthUri, verifyTotpCounter } from './workerCrypto.ts';
 
 const encoder = new TextEncoder();
+function asBufferSource(value: Uint8Array): ArrayBuffer { const copy = new Uint8Array(value.byteLength); copy.set(value); return copy.buffer as ArrayBuffer; }
 function decodeKey(raw: string): Uint8Array {
   const value = raw.trim();
   if (/^[a-f0-9]{64}$/i.test(value)) return Uint8Array.from(value.match(/.{2}/g)!, x => parseInt(x,16));
@@ -13,9 +14,9 @@ function decodeKey(raw: string): Uint8Array {
 }
 async function encryptSecret(secret:string):Promise<string>{
   const raw=decodeKey(process.env.OCC_MFA_ENCRYPTION_KEY||'');
-  const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt']);
+  const key=await crypto.subtle.importKey('raw',asBufferSource(raw),'AES-GCM',false,['encrypt']);
   const iv=crypto.getRandomValues(new Uint8Array(12));
-  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,encoder.encode(secret));
+  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv:asBufferSource(iv)},key,asBufferSource(encoder.encode(secret)));
   const all=new Uint8Array(iv.length+cipher.byteLength); all.set(iv); all.set(new Uint8Array(cipher),iv.length);
   let binary=''; for(const b of all) binary+=String.fromCharCode(b);
   return btoa(binary);
@@ -24,7 +25,7 @@ async function decryptSecret(value:string):Promise<string>{
   const raw=decodeKey(process.env.OCC_MFA_ENCRYPTION_KEY||'');
   const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
   const binary=atob(value); const all=Uint8Array.from(binary,c=>c.charCodeAt(0));
-  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:all.slice(0,12)},key,all.slice(12));
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:asBufferSource(all.slice(0,12))},key,asBufferSource(all.slice(12)));
   return new TextDecoder().decode(plain);
 }
 function getClient(){
