@@ -1112,35 +1112,28 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
   sendSuccess(res, 200, { password_configured: true }, req.requestId);
 });
 
-operatorRouter.get('/me', (req: AuthenticatedRequest, res) => {
+operatorRouter.get('/me', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   const user = store.users.find((u) => u.id === auth.userId)!;
   const org = store.organisations.find((o) => o.id === auth.organisationId);
-  const passwordConfigured =
-    user.password_configured === true ||
-    (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
-
-  sendSuccess(
-    res,
-    200,
-    {
-      user_id: user.id,
-      operator_id: org?.id || '__PLATFORM__',
-      organisation_id: org?.id || '__PLATFORM__',
-      organisation_name: org?.legal_name || '15D Wings Operations Control',
-      email: user.email,
-      onboarding_email: user.onboarding_email || null,
-      password_configured: passwordConfigured,
-      full_name: user.full_name,
-      email_verified: user.email_verified,
-      mfa_enabled: user.mfa_enabled,
-      account_status: org?.standing || 'ACTIVE',
-      role: auth.role,
-      permissions: auth.permissions,
-      is_platform_admin: Boolean(user.is_platform_admin),
-    },
-    req.requestId,
-  );
+  const passwordConfigured = user.password_configured === true || (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
+  let mfaEnabled = false;
+  try {
+    mfaEnabled = await getMfaEnabled(user.id);
+  } catch (err) {
+    sendError(res, 503, 'MFA_STATUS_UNAVAILABLE', err instanceof Error ? err.message : 'MFA status unavailable.', req.requestId);
+    return;
+  }
+  sendSuccess(res, 200, {
+    user_id: user.id, operator_id: org?.id || '__PLATFORM__',
+    organisation_id: org?.id || '__PLATFORM__',
+    organisation_name: org?.legal_name || '15D Wings Operations Control',
+    email: user.email, onboarding_email: user.onboarding_email || null,
+    password_configured: passwordConfigured, full_name: user.full_name,
+    email_verified: user.email_verified, mfa_enabled: mfaEnabled,
+    account_status: org?.standing || 'ACTIVE', role: auth.role,
+    permissions: auth.permissions, is_platform_admin: Boolean(user.is_platform_admin),
+  }, req.requestId);
 });
 
 operatorRouter.get('/permissions', (req: AuthenticatedRequest, res) => {
