@@ -139,3 +139,25 @@ end;
 $$;
 revoke all on function public.occ_consume_recovery_code(text,text) from public, anon, authenticated;
 grant execute on function public.occ_consume_recovery_code(text,text) to service_role;
+
+create or replace function public.occ_consume_totp_counter(
+  p_user_id text,
+  p_counter bigint
+) returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare changed integer;
+begin
+  update public.occ_auth_credentials
+     set last_totp_counter = p_counter, updated_at = now()
+   where user_id = p_user_id
+     and mfa_enabled = true
+     and last_totp_counter < p_counter;
+  get diagnostics changed = row_count;
+  return changed = 1;
+end;
+$$;
+revoke all on function public.occ_consume_totp_counter(text,bigint) from public, anon, authenticated;
+grant execute on function public.occ_consume_totp_counter(text,bigint) to service_role;
