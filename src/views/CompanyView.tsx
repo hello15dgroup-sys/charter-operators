@@ -38,6 +38,7 @@ interface CompanyViewProps {
     current_password?: string;
     update_business_email: boolean;
   }) => Promise<void>;
+  onConfirmLoginEmailChange: (token: string) => Promise<void>;
   onSetPassword: (payload: { current_password?: string; new_password: string }) => Promise<void>;
   onInviteMember: (payload: { email: string; full_name: string; role: string }) => Promise<void>;
   onUpdateMember: (id: string, payload: { role?: string; status?: string }) => Promise<void>;
@@ -100,6 +101,7 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
   permissions,
   onUpdateOrganisation,
   onChangeLoginEmail,
+  onConfirmLoginEmailChange,
   onSetPassword,
   onInviteMember,
   onUpdateMember,
@@ -137,6 +139,10 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
   const [newLoginEmail, setNewLoginEmail] = useState('');
   const [emailConfirmPassword, setEmailConfirmPassword] = useState('');
   const [syncBusinessEmail, setSyncBusinessEmail] = useState(true);
+  const [emailChangePending, setEmailChangePending] = useState(false);
+  const [emailChangeToken, setEmailChangeToken] = useState('');
+  const [pendingEmailValue, setPendingEmailValue] = useState('');
+  const [pendingBusinessEmailSync, setPendingBusinessEmailSync] = useState(false);
   const [currentPwd, setCurrentPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
@@ -641,12 +647,15 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
                     setSecurityError('Enter the new email address first.');
                     return;
                   }
+                  const requestedEmail = newLoginEmail.trim().toLowerCase();
                   await onChangeLoginEmail({
-                    new_email: newLoginEmail.trim(),
+                    new_email: requestedEmail,
                     ...(passwordConfigured ? { current_password: emailConfirmPassword } : {}),
                     update_business_email: syncBusinessEmail,
                   });
-                  if (syncBusinessEmail) setBusinessEmail(newLoginEmail.trim().toLowerCase());
+                  setPendingEmailValue(requestedEmail);
+                  setPendingBusinessEmailSync(syncBusinessEmail);
+                  setEmailChangePending(true);
                   setNewLoginEmail('');
                   setEmailConfirmPassword('');
                 }}
@@ -655,6 +664,37 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
               </LiquidGlassButton>
             </div>
           </NeoInset>
+
+          {emailChangePending && (
+            <NeoInset className="space-y-2.5 text-xs">
+              <div className="text-white font-medium">Confirm new sign-in email</div>
+              <p className="text-[#B4B2C8]">A one-time code has been sent to {pendingEmailValue}. Your current sign-in email remains active until confirmation.</p>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  value={emailChangeToken}
+                  onChange={(e) => setEmailChangeToken(e.target.value)}
+                  placeholder="Paste confirmation code"
+                  className="min-w-0 flex-1 bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+                />
+                <LiquidGlassButton
+                  mode="emerald"
+                  size="xs"
+                  onClick={async () => {
+                    setSecurityError(null);
+                    if (!emailChangeToken.trim()) { setSecurityError('Enter the confirmation code sent to your new email.'); return; }
+                    await onConfirmLoginEmailChange(emailChangeToken.trim());
+                    if (pendingBusinessEmailSync) setBusinessEmail(pendingEmailValue);
+                    setEmailChangePending(false);
+                    setEmailChangeToken('');
+                    setPendingEmailValue('');
+                    setPendingBusinessEmailSync(false);
+                  }}
+                >
+                  Confirm Email
+                </LiquidGlassButton>
+              </div>
+            </NeoInset>
+          )}
 
           {/* Set or Update Password */}
           <NeoInset className="space-y-2.5 text-xs">
@@ -675,7 +715,7 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
                 type="password"
                 value={newPwd}
                 onChange={(e) => setNewPwd(e.target.value)}
-                placeholder="New password (min 8 chars)"
+                placeholder="New password (min 12 chars)"
                 className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
               />
               <input
@@ -692,8 +732,8 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
                 size="xs"
                 onClick={async () => {
                   setSecurityError(null);
-                  if (newPwd.length < 8) {
-                    setSecurityError('Password must be at least 8 characters.');
+                  if (newPwd.length < 12) {
+                    setSecurityError('Password must be at least 12 characters.');
                     return;
                   }
                   if (newPwd !== confirmPwd) {
