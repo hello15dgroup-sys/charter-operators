@@ -135,6 +135,8 @@ export async function dispatchGasEmail(params: {
   const timeoutId = setTimeout(() => controller.abort(), GAS_FETCH_TIMEOUT_MS);
 
   try {
+    const requestId = params.metadata?.request_id || crypto.randomUUID();
+    const idempotencyKey = params.metadata?.idempotency_key || requestId;
     const res = await fetch(safeUrl.toString(), {
       method: 'POST',
       headers: {
@@ -152,8 +154,8 @@ export async function dispatchGasEmail(params: {
         html: params.html,
         htmlBody: params.html,
         template: params.template,
-        request_id: params.metadata?.request_id || crypto.randomUUID(),
-        idempotency_key: params.metadata?.idempotency_key || params.metadata?.request_id || crypto.randomUUID(),
+        request_id: requestId,
+        idempotency_key: idempotencyKey,
         metadata: {
           ...(params.metadata || {}),
           auto_copy: AUTO_COPY_RECIPIENT,
