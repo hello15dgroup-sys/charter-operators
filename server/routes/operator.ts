@@ -516,7 +516,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const legalName = String(req.body?.legal_name || `${fullName} Aviation Ltd`).trim();
   const registrationNumber = String(req.body?.registration_number || `RC-${Math.floor(1000000 + Math.random() * 8999999)}`).trim();
 
-  if (!code || !email || !fullName || password.length < 8) {
+  if (!code || !email || !fullName || password.length < 12) {
     sendError(
       res,
       400,
@@ -816,7 +816,7 @@ operatorRouter.post('/auth/reset-password', async (req, res) => {
   const token = String(req.body?.reset_token || '').trim();
   const newPassword = String(req.body?.new_password || '');
   const user = store.users.find((u) => u.password_reset_token === token);
-  if (!user || !token || newPassword.length < 8) {
+  if (!user || !token || newPassword.length < 12) {
     sendError(res, 400, 'INVALID_RESET_REQUEST', 'Invalid reset token or password too short.');
     return;
   }
@@ -1048,12 +1048,12 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
 
   const currentPassword = String(req.body?.current_password || '');
   const newPassword = String(req.body?.new_password || '');
-  if (newPassword.length < 8) {
+  if (newPassword.length < 12) {
     sendError(
       res,
       400,
       'INVALID_PASSWORD',
-      'New password must be at least 8 characters.',
+      'New password must be at least 12 characters.',
       req.requestId,
     );
     return;
