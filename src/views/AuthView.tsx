@@ -249,7 +249,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         <NeoCard className="space-y-5">
           {/* Primary Navigation Tabs (Hidden during Step 2 Post-Code Handoff) */}
-          {mode !== 'handoff' && (
+          {mode !== 'mfa-setup' && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-2">
                 <LiquidGlassButton
