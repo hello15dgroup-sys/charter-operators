@@ -94,6 +94,43 @@ export async function issueSessionToken(userId: string, organisationId: string, 
   const token = await signSessionPayload(payload, secret);
   const client = getSupabaseAdmin();
   if (client) {
+    const user = store.users.find((u) => u.id === userId);
+    if (!user) throw new Error('Cannot issue a session for an unknown OCC user.');
+    const { error: userError } = await client.from('operator_users').upsert({
+      id: user.id, email: user.email, full_name: user.full_name, password_hash: user.password_hash,
+      email_verified: Boolean(user.email_verified), mfa_enabled: Boolean(user.mfa_enabled),
+      is_platform_admin: Boolean(user.is_platform_admin), account_status: 'ACTIVE',
+      payload: {
+        first_name: user.first_name, last_name: user.last_name, phone: user.phone,
+        password_configured: user.password_configured, onboarding_email: user.onboarding_email,
+        auth_source: user.auth_source, created_at: user.created_at,
+      },
+    }, { onConflict: 'id' });
+    if (userError) throw new Error('Could not persist OCC user identity: ' + userError.message);
+    if (organisationId !== '__PLATFORM__') {
+      const org = store.organisations.find((o) => o.id === organisationId);
+      const membership = store.memberships.find((m) => m.user_id === userId && m.organisation_id === organisationId && m.status === 'ACTIVE');
+      if (!org || !membership) throw new Error('Cannot issue a session without an active organisation membership.');
+      const { error: orgError } = await client.from('organisations').upsert({
+        id: org.id, uuid: org.uuid, legal_name: org.legal_name, trading_name: org.trading_name || org.legal_name,
+        registration_number: org.registration_number || 'PENDING', incorporation_country: org.incorporation_country || 'PENDING',
+        business_email: org.business_email || user.email, aoc_number: org.aoc_number || null,
+        standing: org.standing || 'ONBOARDING', closure_status: org.closure_status || 'NONE', payload: org,
+        updated_at: org.updated_at || new Date().toISOString(),
+      }, { onConflict: 'id' });
+      if (orgError) throw new Error('Could not persist OCC organisation: ' + orgError.message);
+      const { error: memberError } = await client.from('organisation_memberships').upsert({
+        id: membership.id, user_id: userId, organisation_id: organisationId,
+        role: membership.role, status: membership.status, created_at: membership.created_at,
+      }, { onConflict: 'id' });
+      if (memberError) throw new Error('Could not persist OCC membership: ' + memberError.message);
+    }
+    const { error: credentialError } = await client.from('occ_auth_credentials').upsert({
+      user_id: userId, password_hash: user.password_hash,
+      email_verified_at: user.email_verified ? new Date().toISOString() : null,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'user_id', ignoreDuplicates: false });
+    if (credentialError) throw new Error('Could not persist OCC credentials: ' + credentialError.message);
     const tokenHash = await sha256Hex(token);
     const { error } = await client.from('occ_auth_sessions').insert({
       session_id: sid, user_id: userId, organisation_id: organisationId, token_hash: tokenHash,
@@ -147,19 +184,43 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
     if (!authHeader || !authHeader.startsWith('Bearer ')) { sendError(res,401,'AUTHENTICATION_REQUIRED','Valid Bearer access token is required.',requestId); return; }
     const payload = await verifySessionToken(authHeader.slice(7).trim());
     if (!payload) { sendError(res,401,'SESSION_INVALID_OR_EXPIRED','Session has expired, been revoked, or failed signature verification.',requestId); return; }
-    const user = store.users.find(u => u.id === payload.uid);
+    const client = getSupabaseAdmin();
+    if (client) {
+      const { data: dbUser, error: userError } = await client.from('operator_users')
+        .select('id,email,full_name,email_verified,is_platform_admin,account_status')
+        .eq('id', payload.uid).maybeSingle();
+      if (userError || !dbUser || dbUser.account_status !== 'ACTIVE') {
+        sendError(res,401,'USER_NOT_FOUND','Authenticated user is unavailable or inactive.',requestId); return;
+      }
+      if (!dbUser.email_verified) { sendError(res,403,'EMAIL_VERIFICATION_REQUIRED','Verified email is required before accessing protected operator resources.',requestId); return; }
+      const user = store.users.find((u) => u.id === payload.uid);
+      if (user) { user.email = dbUser.email; user.full_name = dbUser.full_name; user.email_verified = dbUser.email_verified; user.is_platform_admin = dbUser.is_platform_admin; }
+      if (payload.orgId === '__PLATFORM__' && dbUser.is_platform_admin) {
+        req.auth = { sessionId: payload.sid, userId: dbUser.id, organisationId: '__PLATFORM__', role: 'ORG_OWNER', permissions: ROLE_PERMISSIONS.ORG_OWNER, email: dbUser.email, fullName: dbUser.full_name, isPlatformAdmin: true };
+        next(); return;
+      }
+      const { data: membership, error: membershipError } = await client.from('organisation_memberships')
+        .select('organisation_id,role,status').eq('user_id',payload.uid).eq('organisation_id',payload.orgId).eq('status','ACTIVE').maybeSingle();
+      if (membershipError || !membership) { sendError(res,403,'MEMBERSHIP_REVOKED_OR_MISSING','Active organisation membership is required for this resource.',requestId); return; }
+      const role = membership.role as OperatorRole;
+      if (!ROLE_PERMISSIONS[role]) { sendError(res,403,'INVALID_MEMBERSHIP_ROLE','Membership role is not recognised.',requestId); return; }
+      req.auth = { sessionId:payload.sid,userId:dbUser.id,organisationId:membership.organisation_id,role,permissions:ROLE_PERMISSIONS[role],email:dbUser.email,fullName:dbUser.full_name,isPlatformAdmin:Boolean(dbUser.is_platform_admin) };
+      next(); return;
+    }
+    if (process.env.NODE_ENV === 'production') { sendError(res,503,'AUTHENTICATION_STORAGE_UNAVAILABLE','Durable authentication storage is unavailable.',requestId); return; }
+    const user = store.users.find((u) => u.id === payload.uid);
     if (!user) { sendError(res,401,'USER_NOT_FOUND','Authenticated user record does not exist.',requestId); return; }
     if (!user.email_verified) { sendError(res,403,'EMAIL_VERIFICATION_REQUIRED','Verified email is required before accessing protected operator resources.',requestId); return; }
     if (payload.orgId === '__PLATFORM__' && user.is_platform_admin) {
-      req.auth = { sessionId: payload.sid, userId: user.id, organisationId: '__PLATFORM__', role: 'ORG_OWNER', permissions: ROLE_PERMISSIONS.ORG_OWNER, email: user.email, fullName: user.full_name, isPlatformAdmin: true }; next(); return;
+      req.auth = { sessionId:payload.sid,userId:user.id,organisationId:'__PLATFORM__',role:'ORG_OWNER',permissions:ROLE_PERMISSIONS.ORG_OWNER,email:user.email,fullName:user.full_name,isPlatformAdmin:true };
+      next(); return;
     }
     const membership = store.memberships.find(m => m.user_id === user.id && m.organisation_id === payload.orgId && m.status === 'ACTIVE');
     if (!membership) { sendError(res,403,'MEMBERSHIP_REVOKED_OR_MISSING','Active organisation membership is required for this resource.',requestId); return; }
-    req.auth = { sessionId: payload.sid, userId: user.id, organisationId: membership.organisation_id, role: membership.role, permissions: ROLE_PERMISSIONS[membership.role], email: user.email, fullName: user.full_name, isPlatformAdmin: Boolean(user.is_platform_admin) };
+    req.auth = { sessionId:payload.sid,userId:user.id,organisationId:membership.organisation_id,role:membership.role,permissions:ROLE_PERMISSIONS[membership.role],email:user.email,fullName:user.full_name,isPlatformAdmin:Boolean(user.is_platform_admin) };
     next();
   } catch (err) { sendError(res,503,'AUTHENTICATION_SERVICE_UNAVAILABLE',err instanceof Error ? err.message : 'Authentication service unavailable.',requestId); }
 }
-
 export async function requirePlatformAdmin(req: AuthenticatedRequest,res: Response,next: NextFunction): Promise<void> {
   const requestId = makeReqId(req.requestId); req.requestId = requestId;
   const adminKeyHeader = String(req.headers['x-15d-admin-key'] || '').trim();
