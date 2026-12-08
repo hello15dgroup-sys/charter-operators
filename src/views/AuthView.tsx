@@ -31,7 +31,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const resolvedDefaultMode: 'paired' | 'login' | 'reset' =
     initialMode === 'reset' || initialMode === 'login' ? initialMode : 'paired';
 
-  const [mode, setMode] = useState<'paired' | 'login' | 'reset'>(resolvedDefaultMode);
+  const [mode, setMode] = useState<'paired' | 'login' | 'reset' | 'mfa-setup'>(resolvedDefaultMode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -51,6 +51,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [loginPassword, setLoginPassword] = useState('');
   const [loginMfaCode, setLoginMfaCode] = useState('');
   const [mfaPrompt, setMfaPrompt] = useState(false);
+  const [mfaSecret, setMfaSecret] = useState('');
+  const [mfaSetupCode, setMfaSetupCode] = useState('');
+  const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[]>([]);
+  const [mfaSetupComplete, setMfaSetupComplete] = useState(false);
 
   // Forgot / Reset Password
   const [resetStep, setResetStep] = useState<'request' | 'confirm'>(
@@ -132,7 +136,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setNotice(null);
     setBusy(true);
     try {
-      await occApi.login(loginEmail.trim(), loginPassword, mfaPrompt ? loginMfaCode.trim() : undefined);
+      const result = await occApi.login(loginEmail.trim(), loginPassword, mfaPrompt ? loginMfaCode.trim() : undefined);
+      if (result.mfa_enrollment_required) {
+        const enrollment = await occApi.beginMfaEnrollment();
+        setMfaSecret(enrollment.secret);
+        setMfaSetupCode('');
+        setMfaRecoveryCodes([]);
+        setMfaSetupComplete(false);
+        setMode('mfa-setup');
+        setNotice('Your password is accepted. Configure an authenticator now; OCC access remains locked until setup is confirmed.');
+        return;
+      }
       await onAuthenticated();
     } catch (err) {
       if (err instanceof ApiError && err.code === 'MFA_REQUIRED') {
@@ -141,6 +155,39 @@ export const AuthView: React.FC<AuthViewProps> = ({
       } else {
         setError(err instanceof ApiError ? err.message : 'Could not sign in right now.');
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConfirmMfaEnrollment(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (!/^\\d{6}$/.test(mfaSetupCode.trim())) {
+      setError('Enter the current six-digit code from your authenticator app.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await occApi.confirmMfaEnrollment(mfaSetupCode.trim());
+      setMfaRecoveryCodes(result.recovery_codes || []);
+      setMfaSetupComplete(true);
+      setNotice('Authenticator confirmed. Save your recovery codes before continuing.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Authenticator setup could not be confirmed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleContinueAfterMfa() {
+    setBusy(true);
+    try {
+      await onAuthenticated();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'MFA is enabled, but OCC could not be opened. Sign in again.');
+      setMode('login');
     } finally {
       setBusy(false);
     }
@@ -392,6 +439,64 @@ export const AuthView: React.FC<AuthViewProps> = ({
           )}
 
           {/* STEP 2 (DIRECTLY AFTER PAIRED CODE AUTH): Change Onboarding Email & Set Password */}
+          {mode === 'mfa-setup' && (
+            <div className="space-y-4">
+              <div>
+                <div className="text-xs font-medium text-white">Secure Your OCC Account</div>
+                <p className="text-xs text-[#9E9CB5] mt-1">
+                  Add this account to Google Authenticator, Microsoft Authenticator, 1Password, or another TOTP authenticator. OCC access stays restricted until the six-digit code is confirmed.
+                </p>
+              </div>
+              {!mfaSetupComplete ? (
+                <form onSubmit={handleConfirmMfaEnrollment} className="space-y-4">
+                  <NeoInset className="space-y-2">
+                    <div className="text-[11px] text-[#9E9CB5]">Manual authenticator setup key</div>
+                    <div className="font-mono-tabular text-sm text-sky-300 break-all select-all">{mfaSecret}</div>
+                    <div className="text-[10px] text-[#9E9CB5]">
+                      In your authenticator app, add a time-based one-time password account and enter this key.
+                    </div>
+                  </NeoInset>
+                  <NeoInset>
+                    <label className="block text-[11px] text-[#B4B2C8] mb-1">Six-digit authenticator code</label>
+                    <input
+                      required
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={mfaSetupCode}
+                      onChange={(e) => setMfaSetupCode(e.target.value.replace(/\\D/g, '').slice(0, 6))}
+                      placeholder="000000"
+                      className="w-full bg-[#09090D] border border-sky-400/30 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono-tabular"
+                    />
+                  </NeoInset>
+                  <div className="flex justify-end">
+                    <LiquidGlassButton mode="blue" type="submit" disabled={busy}>
+                      <span>{busy ? 'Confirming...' : 'Confirm Authenticator'}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </LiquidGlassButton>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-3">
+                  <NeoInset className="space-y-2">
+                    <div className="text-xs font-medium text-emerald-300">Authenticator enabled</div>
+                    <p className="text-[11px] text-[#B4B2C8]">Store these one-time recovery codes somewhere secure. Each code can only be used once.</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {mfaRecoveryCodes.map((code) => (
+                        <div key={code} className="rounded-lg bg-black/30 px-2 py-2 text-center font-mono-tabular text-xs text-white">{code}</div>
+                      ))}
+                    </div>
+                  </NeoInset>
+                  <div className="flex justify-end">
+                    <LiquidGlassButton mode="emerald" onClick={handleContinueAfterMfa} disabled={busy}>
+                      <span>{busy ? 'Opening OCC...' : 'I Have Saved My Codes — Continue'}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </LiquidGlassButton>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Returning Operator Password Sign In */}
           {mode === 'login' && (
             <form onSubmit={handlePasswordLogin} className="space-y-4">
