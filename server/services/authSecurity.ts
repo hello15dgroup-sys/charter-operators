@@ -74,12 +74,19 @@ export function requestIp(req: { headers: Record<string, unknown> }): string {
   return String(raw).split(',')[0].trim().slice(0, 64) || 'unknown';
 }
 
-export async function claimAccessCode(code: string, userId: string, organisationId: string, email: string): Promise<boolean> {
+export async function claimAccessCode(
+  code: string, userId: string, organisationId: string, email: string, upstream = false,
+): Promise<boolean> {
   const client = clientOrThrow();
   const codeHash = await sha256Hex(code.trim().toUpperCase());
-  const { data, error } = await client.rpc('occ_claim_access_code', {
-    p_code_hash: codeHash, p_user_id: userId, p_organisation_id: organisationId, p_email: email,
-  });
-  if (error) throw new Error('Access-code redemption authority is unavailable.');
+  const { data, error } = upstream
+    ? await client.rpc('occ_claim_operator_access_code', {
+        p_code_hash: codeHash, p_code: code.trim(), p_user_id: userId,
+        p_organisation_id: organisationId, p_email: email,
+      })
+    : await client.rpc('occ_claim_access_code', {
+        p_code_hash: codeHash, p_user_id: userId, p_organisation_id: organisationId, p_email: email,
+      });
+  if (error) throw new Error('Access-code redemption authority is unavailable: ' + error.message);
   return data === true;
 }
