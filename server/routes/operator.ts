@@ -74,7 +74,7 @@ import type {
   PivotRecoveryState,
 } from '../types.ts';
 
-export async function registrationStep<T>(stage: string, operation: () => Promise<T>): Promise<T> {
+async function registrationStep<T>(stage: string, operation: () => Promise<T>): Promise<T> {
   const startedAt = Date.now();
   console.info('[15D OCC] Registration stage started.', { stage });
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -97,7 +97,7 @@ export async function registrationStep<T>(stage: string, operation: () => Promis
   }
 }
 
-const operatorRouter = Router();
+export const operatorRouter = Router();
 
 function hashPayload(body: unknown): string {
   return crypto
@@ -409,7 +409,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     last_name: lastName || fullName.split(' ').slice(1).join(' ') || 'User',
     full_name: fullName,
     phone,
-    password_hash: await registrationStep('password_hash', () => hashPassword(password)), 
+    password_hash: await registrationStep('password_hash', () => hashPassword(password)),
     password_configured: true,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE',
