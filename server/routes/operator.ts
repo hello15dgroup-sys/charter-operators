@@ -51,29 +51,6 @@ import {
   searchAirports,
 } from '../services/airfields.ts';
 import { getSupabaseAdmin, isSupabaseConfigured } from '../services/supabase.ts';
-async function registrationStep<T>(stage: string, operation: () => Promise<T>): Promise<T> {
-  const startedAt = Date.now();
-  console.info('[15D OCC] Registration stage started.', { stage });
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const timeout = new Promise<never>((_, reject) => {
-      timeoutHandle = setTimeout(() => reject(new Error(`Registration stage timed out: ${stage}`)), 10000);
-    });
-    const result = await Promise.race([operation(), timeout]);
-    console.info('[15D OCC] Registration stage completed.', { stage, durationMs: Date.now() - startedAt });
-    return result;
-  } catch (error) {
-    console.error('[15D OCC] Registration stage failed.', {
-      stage,
-      durationMs: Date.now() - startedAt,
-      error: error instanceof Error ? error.message.slice(0, 240) : 'Unknown error',
-    });
-    throw error;
-  } finally {
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-  }
-}
-
 import { beginMfaEnrollment, confirmMfaEnrollment, disableMfa, getMfaEnabled, verifyMfaCode } from '../services/mfa.ts';
 import {
   aircraftDocumentUploadHandler,
@@ -97,7 +74,30 @@ import type {
   PivotRecoveryState,
 } from '../types.ts';
 
-export const operatorRouter = Router();
+export async function registrationStep<T>(stage: string, operation: () => Promise<T>): Promise<T> {
+  const startedAt = Date.now();
+  console.info('[15D OCC] Registration stage started.', { stage });
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timeoutHandle = setTimeout(() => reject(new Error(`Registration stage timed out: ${stage}`)), 10000);
+    });
+    const result = await Promise.race([operation(), timeout]);
+    console.info('[15D OCC] Registration stage completed.', { stage, durationMs: Date.now() - startedAt });
+    return result;
+  } catch (error) {
+    console.error('[15D OCC] Registration stage failed.', {
+      stage,
+      durationMs: Date.now() - startedAt,
+      error: error instanceof Error ? error.message.slice(0, 240) : 'Unknown error',
+    });
+    throw error;
+  } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+  }
+}
+
+const operatorRouter = Router();
 
 function hashPayload(body: unknown): string {
   return crypto
