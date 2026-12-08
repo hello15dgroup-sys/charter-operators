@@ -90,3 +90,18 @@ export async function claimAccessCode(
   if (error) throw new Error('Access-code redemption authority is unavailable: ' + error.message);
   return data === true;
 }
+
+
+/**
+ * Permanently retires the invitation after the operator has established a password.
+ * The database keeps only the SHA-256 claim fingerprint and redemption metadata.
+ */
+export async function finalizeOperatorAccessCode(userId: string, email: string): Promise<boolean> {
+  const client = clientOrThrow();
+  const { data, error } = await client.rpc('occ_finalize_operator_access_code', {
+    p_user_id: userId,
+    p_email: email.trim().toLowerCase(),
+  });
+  if (error) throw new Error('Could not permanently retire the invitation access code.');
+  return data === true;
+}
