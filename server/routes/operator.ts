@@ -341,7 +341,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   accessRecord.organisation_id = orgId;
   await syncExternalAccessCodeRedemption(accessRecord, orgId, email);
 
-  store.organisations.push({
+  if (!store.organisations.some((item) => item.id === orgId)) store.organisations.push({
     id: orgId,
     uuid: crypto.randomUUID(),
     legal_name: legalName,
@@ -388,7 +388,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     created_at: now,
   });
 
-  store.memberships.push({
+  if (!store.memberships.some((item) => item.user_id === userId && item.organisation_id === orgId)) store.memberships.push({
     id: `mem_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: orgId,
     user_id: userId,
@@ -398,7 +398,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     created_at: now,
   });
 
-  store.kycApplications.push({
+  if (!store.kycApplications.some((item) => item.organisation_id === orgId)) store.kycApplications.push({
     id: `kyc_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: orgId,
     provider_code: 'OFIC_SUMSUB_CORP',
