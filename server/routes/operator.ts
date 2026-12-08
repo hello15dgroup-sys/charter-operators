@@ -299,21 +299,29 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   }
   const accessRecord = match.record;
 
-  if (store.organisations.some((o) => o.registration_number.toLowerCase() === registrationNumber.toLowerCase())) {
+  const pendingClaim = match.pendingClaim;
+  if (store.organisations.some((o) =>
+    o.registration_number.toLowerCase() === registrationNumber.toLowerCase() &&
+    (!pendingClaim || o.id !== pendingClaim.organisationId)
+  )) {
     sendError(res, 409, 'DUPLICATE_CORPORATE_IDENTITY', 'Corporate registration number already exists.');
     return;
   }
   if (store.users.some((u) => u.email.toLowerCase() === email)) {
-    sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'Email address is already registered.');
+    sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'An account already exists for this email. Please use Password Sign In or Forgot Password.');
     return;
   }
 
-  const orgId = `org_${crypto.randomUUID().slice(0, 8)}`;
-  const userId = `usr_${crypto.randomUUID().slice(0, 8)}`;
+  // Reuse the immutable IDs from an earlier same-email claim. Never create a
+  // second organisation/user identity for a single-use invitation.
+  const orgId = pendingClaim?.organisationId || `org_${crypto.randomUUID().slice(0, 8)}`;
+  const userId = pendingClaim?.userId || `usr_${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
-  const claimed = await claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
+  const claimed = pendingClaim
+    ? true
+    : await claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
   if (!claimed) {
-    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation code has already been claimed.');
+    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation has already been claimed by another onboarding attempt. Retry with the same email and invitation code to resume.');
     return;
   }
   accessRecord.status = 'REDEEMED';
