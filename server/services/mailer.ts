@@ -1,10 +1,7 @@
-import net from 'node:net';
 import { store } from '../store.ts';
 
-const DEFAULT_GAS_MAIL_WEBHOOK_URL =
-  'https://script.google.com/macros/s/AKfycbym8_JlTDKmNh0zQq40d0S8LIxNfk-SzrXU_z08ArziWycBw3R7uv5GQioeAvA_dq7Fcw/exec';
 const AUTO_COPY_RECIPIENT = '15dgroup.ng@gmail.com';
-const GAS_FETCH_TIMEOUT_MS = 5000;
+const GAS_FETCH_TIMEOUT_MS = 20000;
 
 export interface MailDispatchResult {
   dispatched: boolean;
@@ -19,7 +16,7 @@ function getGasWebhookUrl(): string {
       process.env.GAS_MAIL_URL ||
       process.env.GAS_LINK ||
       process.env.GAS_URL ||
-      DEFAULT_GAS_MAIL_WEBHOOK_URL,
+      '',
   ).trim();
 }
 
@@ -36,7 +33,7 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
   if (lower === 'localhost' || lower.endsWith('.local') || lower === 'metadata.google.internal') {
     return true;
   }
-  if (net.isIP(lower)) {
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) {
     if (lower === '127.0.0.1' || lower === '::1') return true;
     if (lower.startsWith('10.') || lower.startsWith('192.168.') || lower.startsWith('169.254.')) {
       return true;
@@ -89,7 +86,21 @@ function normalizeEmailList(input?: string | string[] | null): string[] {
 }
 
 export function isMailerConfigured(): boolean {
-  return validateSafeGasUrl(getGasWebhookUrl()) !== null;
+  return validateSafeGasUrl(getGasWebhookUrl()) !== null && getGasSecret().length >= 32;
+}
+
+export async function signGasMailPayload(
+  payload: Record<string, unknown>,
+  secret: string,
+  timestamp: number,
+  nonce: string,
+): Promise<string> {
+  if (secret.length < 32) throw new Error('GAS_MAIL_SECRET must contain at least 32 characters.');
+  if (!Number.isFinite(timestamp) || !/^[a-f0-9]{48}$/i.test(nonce)) throw new Error('Invalid GAS relay signing metadata.');
+  const canonical = String(timestamp) + '.' + nonce + '.' + JSON.stringify(payload);
+  const signingKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signatureBytes = new Uint8Array(await crypto.subtle.sign('HMAC', signingKey, new TextEncoder().encode(canonical)));
+  return Array.from(signatureBytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export async function dispatchGasEmail(params: {
@@ -107,8 +118,15 @@ export async function dispatchGasEmail(params: {
     return { dispatched: false, reason: 'GAS_MAIL_WEBHOOK_URL not configured' };
   }
 
-  const normalizedTo = normalizeEmailList(params.to);
-  const toList = normalizedTo.length > 0 ? normalizedTo : [AUTO_COPY_RECIPIENT];
+  const secret = getGasSecret();
+  if (secret.length < 32) {
+    return { dispatched: false, reason: 'GAS_MAIL_SECRET must be configured (minimum 32 characters)' };
+  }
+
+  const toList = normalizeEmailList(params.to);
+  if (toList.length === 0) {
+    return { dispatched: false, reason: 'At least one valid primary recipient is required' };
+  }
   const toSet = new Set(toList.map((e) => e.toLowerCase()));
 
   const ccList = normalizeEmailList([
@@ -128,7 +146,26 @@ export async function dispatchGasEmail(params: {
   const timeoutId = setTimeout(() => controller.abort(), GAS_FETCH_TIMEOUT_MS);
 
   try {
-    const secret = getGasSecret();
+    const requestId = params.metadata?.request_id || crypto.randomUUID();
+    const idempotencyKey = params.metadata?.idempotency_key || requestId;
+    const payload = {
+      to: primaryTo,
+      ...(ccHeader ? { cc: ccHeader } : {}),
+      ...(bccHeader ? { bcc: bccHeader } : {}),
+      subject: params.subject,
+      text: params.text,
+      body: params.text,
+      html: params.html,
+      htmlBody: params.html,
+      template: params.template,
+      request_id: requestId,
+      idempotency_key: idempotencyKey,
+      metadata: { ...(params.metadata || {}), auto_copy: AUTO_COPY_RECIPIENT },
+    };
+    const timestamp = Date.now();
+    const nonceBytes = crypto.getRandomValues(new Uint8Array(24));
+    const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const signature = await signGasMailPayload(payload, secret, timestamp, nonce);
     const res = await fetch(safeUrl.toString(), {
       method: 'POST',
       headers: {
@@ -136,35 +173,21 @@ export async function dispatchGasEmail(params: {
       },
       redirect: 'follow',
       signal: controller.signal,
-      body: JSON.stringify({
-        to: primaryTo,
-        ...(ccHeader ? { cc: ccHeader } : {}),
-        ...(bccHeader ? { bcc: bccHeader } : {}),
-        subject: params.subject,
-        text: params.text,
-        body: params.text,
-        html: params.html,
-        htmlBody: params.html,
-        template: params.template,
-        metadata: {
-          ...(params.metadata || {}),
-          auto_copy: AUTO_COPY_RECIPIENT,
-        },
-        ...(secret ? { secret } : {}),
-      }),
+      body: JSON.stringify({ ...payload, auth: { timestamp, nonce, signature } }),
     });
 
     if (!res.ok) {
       return { dispatched: false, reason: `GAS relay returned HTTP ${res.status}` };
     }
-    const text = await res.text().catch(() => '');
+    const responseText = await res.text().catch(() => '');
+    let parsed: { ok?: boolean; error?: string; message_id?: string };
     try {
-      const parsed = JSON.parse(text) as { ok?: boolean; error?: string };
-      if (parsed && parsed.ok === false) {
-        return { dispatched: false, reason: parsed.error || 'GAS relay rejected request' };
-      }
+      parsed = JSON.parse(responseText) as { ok?: boolean; error?: string; message_id?: string };
     } catch {
-      // GAS HTML/plain OK responses are acceptable on HTTP 200
+      return { dispatched: false, reason: 'GAS relay returned a non-JSON acknowledgement' };
+    }
+    if (parsed?.ok !== true || typeof parsed.message_id !== 'string' || !parsed.message_id) {
+      return { dispatched: false, reason: parsed?.error || 'GAS relay did not confirm message acceptance' };
     }
     return { dispatched: true };
   } catch (err) {

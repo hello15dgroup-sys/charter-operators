@@ -424,7 +424,7 @@ export async function syncExternalAccessCodeRedemption(
       const id = rowIdentifier(r);
       return id?.value === record.external_row_id;
     });
-    if (!match) return;
+    if (!match || isRowMarkedUsedExternally(match)) return;
 
     const idInfo = rowIdentifier(match);
     if (!idInfo) return;

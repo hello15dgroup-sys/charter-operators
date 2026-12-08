@@ -62,6 +62,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   // Returning Operator: Email & Password Sign In
   const [loginEmail, setLoginEmail] = useState(initialEmail);
   const [loginPassword, setLoginPassword] = useState('');
+  const [loginMfaCode, setLoginMfaCode] = useState('');
+  const [mfaPrompt, setMfaPrompt] = useState(false);
 
   // Verify Email
   const [verifyEmail, setVerifyEmail] = useState(initialEmail);
@@ -225,10 +227,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setNotice(null);
     setBusy(true);
     try {
-      await occApi.login(loginEmail.trim(), loginPassword);
+      await occApi.login(loginEmail.trim(), loginPassword, mfaPrompt ? loginMfaCode.trim() : undefined);
       await onAuthenticated();
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
+      if (err instanceof ApiError && err.code === 'MFA_REQUIRED') {
+        setMfaPrompt(true);
+        setNotice('Two-step verification is enabled. Enter the six-digit code from your authenticator app.');
+      } else if (err instanceof ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
         setVerifyEmail(loginEmail.trim());
         setMode('verify');
         setError('Please verify your email address before signing in.');
@@ -642,6 +647,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   placeholder="Password"
                   className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
                 />
+                {mfaPrompt && (
+                  <input
+                    required
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={loginMfaCode}
+                    onChange={(e) => setLoginMfaCode(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    placeholder="Authenticator code or recovery code"
+                    className="w-full bg-[#09090D] border border-sky-400/30 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono-tabular"
+                  />
+                )}
               </NeoInset>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-3">

@@ -1,0 +1,31 @@
+name: OCC Cloudflare validation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [security/cloudflare-auth-mfa-mail]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: TypeScript validation
+        run: bun run lint
+      - name: Cloudflare crypto unit tests
+        run: bun test server/services/*.test.js
+      - name: Google Apps Script syntax validation
+        run: node --check < supabase/gas_mailer.gs
+      - name: Production frontend build
+        run: bun run build
+      - name: Cloudflare Worker dry-run bundle
+        run: bunx wrangler deploy --dry-run

@@ -48,3 +48,17 @@ DOC_INTELLIGENCE_WORKER_URL = "https://document-api.15dwingsltd.workers.dev"
 AIRFIELD_WORKER_URL = ""
 ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"
+
+# Isolated values for Cloudflare Workers Builds preview deployments.
+# Do not point preview builds at production Supabase or production workers.
+[previews.vars]
+NODE_ENV = "preview"
+APP_URL = "https://preview.invalid"
+SUPABASE_URL = ""
+SUPABASE_STORAGE_BUCKET = "occ-documents-preview"
+VITE_SUPABASE_URL = ""
+VITE_SUPABASE_PUBLISHABLE_KEY = ""
+DOC_INTELLIGENCE_WORKER_URL = ""
+AIRFIELD_WORKER_URL = ""
+ALLOW_SANDBOX_MODE = "false"
+OCC_SEED_DEMO = "false"

@@ -620,10 +620,21 @@ export default function App() {
               onChangeLoginEmail={async (payload) => {
                 await runAction(
                   () => occApi.changeEmail(payload),
-                  'Login Email Updated',
-                  `Your sign-in email is now ${payload.new_email.trim().toLowerCase()}.`,
-                  'emerald',
+                  'Confirmation Sent',
+                  `A confirmation code has been sent to ${payload.new_email.trim().toLowerCase()}. Your current sign-in email remains active until you confirm.`,
+                  'blue',
                 );
+              }}
+              onConfirmLoginEmailChange={async (token) => {
+                try {
+                  const result = await occApi.confirmEmailChange(token);
+                  setAuthToken(null);
+                  setMe(null);
+                  showToast('Email Updated', `Sign-in email changed to ${result.email}. Please sign in again.`, 'emerald');
+                } catch (err) {
+                  showToast('Email Confirmation Failed', err instanceof Error ? err.message : 'The confirmation code could not be verified.', 'crimson');
+                  throw err;
+                }
               }}
               onSetPassword={async (payload) => {
                 await runAction(
@@ -652,12 +663,23 @@ export default function App() {
                 );
               }}
               onToggleMfa={async (enable) => {
-                await runAction(
-                  () => (enable ? occApi.enableMfa() : occApi.disableMfa()),
-                  enable ? 'Two-Step Sign-In Enabled' : 'Two-Step Sign-In Disabled',
-                  'Your sign-in security preferences have been updated.',
-                  enable ? 'emerald' : 'amber',
-                );
+                if (enable) {
+                  try {
+                    const enrollment = await occApi.beginMfaEnrollment();
+                    window.alert('Add a new account in Google Authenticator, Microsoft Authenticator or another TOTP app. Enter this setup key:\\n\\n' + enrollment.secret + '\\n\\nIssuer: 15D Wings OCC');
+                    const code = window.prompt('Enter the six-digit code displayed by your authenticator app to finish setup.');
+                    if (!code) return;
+                    const result = await occApi.confirmMfaEnrollment(code.trim());
+                    window.alert('MFA is now enabled. Save these one-time recovery codes somewhere secure. Each code can only be used once:\\n\\n' + result.recovery_codes.join('\\n'));
+                    await runAction(async () => ({ mfa_enabled: true }), 'Authenticator Enabled', 'Two-step sign-in is now active for this account.', 'emerald');
+                  } catch (err) {
+                    window.alert(err instanceof Error ? err.message : 'Could not enable authenticator MFA.');
+                  }
+                  return;
+                }
+                const code = window.prompt('Enter a current authenticator code or an unused recovery code to disable MFA.');
+                if (!code) return;
+                await runAction(() => occApi.disableMfa(code.trim()), 'Two-Step Sign-In Disabled', 'Authenticator protection has been removed after verification.', 'amber');
               }}
               onRevokeSession={async (sid) => {
                 await runAction(

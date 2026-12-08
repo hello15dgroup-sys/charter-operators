@@ -153,7 +153,7 @@ async function requestAdmin<T>(path: string, options: RequestInit = {}): Promise
 export const occApi = {
   // Real Production Auth, Access Code Registration & Recovery
   getAuthConfig: () => request<AuthConfigResponse>('/auth/config'),
-  login: async (email: string, password: string) => {
+  login: async (email: string, password: string, mfa_code?: string) => {
     const res = await request<{
       token: string;
       user: {
@@ -166,7 +166,7 @@ export const occApi = {
       };
     }>('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, ...(mfa_code ? { mfa_code } : {}) }),
     });
     setAuthToken(res.token);
     return res;
@@ -196,13 +196,14 @@ export const occApi = {
     current_password?: string;
     update_business_email?: boolean;
   }) =>
-    request<{
-      email: string;
-      previous_email: string;
-      organisation_business_email: string | null;
-    }>('/auth/change-email', {
+    request<{ verification_required: boolean; email: string; mail_dispatched: boolean }>('/auth/change-email', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  confirmEmailChange: (token: string) =>
+    request<{ email: string; previous_email: string; verification_complete: boolean; sessions_revoked: boolean }>('/auth/change-email/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
     }),
   setPassword: (body: { current_password?: string; new_password: string }) =>
     request<{ password_configured: boolean }>('/auth/set-password', {
@@ -380,8 +381,9 @@ export const occApi = {
     }),
   getSessions: () => request<ActiveSessionRecord[]>('/sessions'),
   revokeSession: (sid: string) => request<{ revoked: boolean }>(`/sessions/${sid}`, { method: 'DELETE' }),
-  enableMfa: () => request<{ mfa_enabled: boolean }>('/security/enable-mfa', { method: 'POST' }),
-  disableMfa: () => request<{ mfa_enabled: boolean }>('/security/disable-mfa', { method: 'POST' }),
+  beginMfaEnrollment: () => request<{ secret: string; otpauth_uri: string }>('/auth/mfa/enroll', { method: 'POST' }),
+  confirmMfaEnrollment: (code: string) => request<{ enabled: boolean; recovery_codes: string[] }>('/auth/mfa/confirm', { method: 'POST', body: JSON.stringify({ code }) }),
+  disableMfa: (code: string) => request<{ mfa_enabled: boolean }>('/security/disable-mfa', { method: 'POST', body: JSON.stringify({ code }) }),
 
   // Onboarding, Documents, Expirations, Bases, Fleet & Personnel (§4–§5 + Document Intelligence)
   getOnboardingStatus: () => request<OnboardingReadiness>('/onboarding/status'),

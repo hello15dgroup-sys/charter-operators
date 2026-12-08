@@ -13,7 +13,7 @@ import {
   notifyOperatorByOrganisation,
   sendAccessCodeInvitationEmail,
 } from '../services/mailer.ts';
-import { getPersistenceDiagnostics } from '../services/persistence.ts';
+import { getPersistenceDiagnostics, persistStoreNow } from '../services/persistence.ts';
 import { listSupabaseOperatorAccessCodes } from '../services/operatorAccessCodes.ts';
 import { classifyRoute, resolveAirportByCode } from '../services/airfields.ts';
 import { computeReadinessAndEligibility } from '../stateEngine.ts';
@@ -22,7 +22,7 @@ import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 export const adminRouter = Router();
 
 // One-time first-run Platform Admin bootstrap (only active when 0 platform admins exist)
-adminRouter.post('/bootstrap', (req, res) => {
+adminRouter.post('/bootstrap', async (req, res) => {
   const existingAdmin = store.users.some((u) => u.is_platform_admin);
   if (existingAdmin) {
     sendError(
@@ -38,12 +38,12 @@ adminRouter.post('/bootstrap', (req, res) => {
   const fullName = String(req.body?.full_name || '').trim();
   const password = String(req.body?.password || '');
 
-  if (!email || !fullName || password.length < 8) {
+  if (!email || !fullName || password.length < 12) {
     sendError(
       res,
       400,
       'INVALID_BOOTSTRAP_INPUT',
-      'Valid email, full name, and password (min 8 characters) are required.',
+      'Valid email, full name, and password (min 12 characters) are required.',
     );
     return;
   }
@@ -62,7 +62,7 @@ adminRouter.post('/bootstrap', (req, res) => {
     last_name: fullName.split(' ').slice(1).join(' ') || 'Admin',
     full_name: fullName,
     phone: '',
-    password_hash: hashPassword(password),
+    password_hash: await hashPassword(password),
     email_verified: true,
     email_verify_token: null,
     password_reset_token: null,
@@ -71,7 +71,8 @@ adminRouter.post('/bootstrap', (req, res) => {
     created_at: now,
   });
 
-  const token = issueSessionToken(userId, '__PLATFORM__', req.headers['user-agent']);
+  await persistStoreNow();
+  const token = await issueSessionToken(userId, '__PLATFORM__', req.headers['user-agent']);
   sendSuccess(res, 201, {
     token,
     user: {

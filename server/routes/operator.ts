@@ -4,6 +4,8 @@ import {
   hashPassword,
   hasPermission,
   issueSessionToken,
+  revokeSession,
+  revokeAllUserSessions,
   requireOperatorAuth,
   ROLE_PERMISSIONS,
   sendError,
@@ -36,7 +38,8 @@ import {
   sendTeamInvitationEmail,
   sendVerificationEmail,
 } from '../services/mailer.ts';
-import { getPersistenceDiagnostics } from '../services/persistence.ts';
+import { getPersistenceDiagnostics, persistStoreNow } from '../services/persistence.ts';
+import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, requestIp } from '../services/authSecurity.ts';
 import {
   lookupOperatorAccessCode,
   syncExternalAccessCodeEmailChange,
@@ -47,7 +50,8 @@ import {
   resolveAirportByCode,
   searchAirports,
 } from '../services/airfields.ts';
-import { isSupabaseConfigured } from '../services/supabase.ts';
+import { getSupabaseAdmin, isSupabaseConfigured } from '../services/supabase.ts';
+import { beginMfaEnrollment, confirmMfaEnrollment, disableMfa, getMfaEnabled, verifyMfaCode } from '../services/mfa.ts';
 import {
   aircraftDocumentUploadHandler,
   analyzeCentralEndpointHandler,
@@ -172,6 +176,8 @@ operatorRouter.get('/auth/access-codes/preview', (req, res) => {
 operatorRouter.post('/access-codes/validate', async (req: AuthenticatedRequest, res) => {
   const code = String(req.body?.access_code || req.body?.code || '').trim();
   const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
+  const limit = await enforceAuthRateLimit('access_code_validate',email || 'anonymous',requestIp(req),10,900,900);
+  if (!limit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many invitation validation attempts. Try again later.',undefined,{retry_after_seconds:limit.retryAfterSeconds}); return; }
   const match = await lookupOperatorAccessCode(code, email || undefined);
 
   if (!match.matched || !match.record) {
@@ -251,6 +257,8 @@ operatorRouter.post('/auth/access-code/redeem', async (req: AuthenticatedRequest
 operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) => {
   const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
   const code = String(req.body?.access_code || req.body?.code || '').trim();
+  const loginLimit = await enforceAuthRateLimit('access_code_login',email || 'anonymous',requestIp(req),6,900,900);
+  if (!loginLimit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many invitation sign-in attempts. Try again later.',undefined,{retry_after_seconds:loginLimit.retryAfterSeconds}); return; }
 
   if (!email || !code) {
     sendError(
@@ -300,38 +308,9 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     return;
   }
 
-  // Returning operator signing in via their active email + access code
+  // Invitation codes are single-use onboarding credentials, never returning-user login credentials.
   if (match.existingOrganisationId && match.existingUserId) {
-    const user = store.users.find((u) => u.id === match.existingUserId);
-    const membership = store.memberships.find(
-      (m) =>
-        m.user_id === match.existingUserId &&
-        m.organisation_id === match.existingOrganisationId &&
-        m.status === 'ACTIVE',
-    );
-    if (!user || !membership) {
-      sendError(res, 403, 'MEMBERSHIP_REVOKED', 'Membership is not active.');
-      return;
-    }
-
-    const token = issueSessionToken(
-      user.id,
-      membership.organisation_id,
-      req.headers['user-agent'],
-    );
-    sendSuccess(res, 200, {
-      token,
-      is_new_workspace: false,
-      user: {
-        id: user.id,
-        email: user.email,
-        full_name: user.full_name,
-        role: membership.role,
-        organisation_id: membership.organisation_id,
-        is_platform_admin: false,
-        password_configured: Boolean(user.password_configured),
-      },
-    });
+    sendError(res, 403, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation has already been used. Sign in with your email and password.');
     return;
   }
 
@@ -357,6 +336,11 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     match.metadata?.registrationNumber ||
     `PENDING-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
 
+  const claimed = await claimAccessCode(code, userId, orgId, email, match.record.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
+  if (!claimed) {
+    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation code has already been claimed.');
+    return;
+  }
   match.record.status = 'REDEEMED';
   match.record.redeemed_at = now;
   match.record.redeemed_by_email = email;
@@ -399,7 +383,7 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     last_name: fullName.split(' ').slice(1).join(' ') || 'User',
     full_name: fullName,
     phone: match.metadata?.phone || '',
-    password_hash: hashPassword(crypto.randomBytes(24).toString('hex')),
+    password_hash: await hashPassword(crypto.randomBytes(24).toString('hex')),
     password_configured: false,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE',
@@ -456,6 +440,8 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     failure_reason: null,
   });
 
+  await persistStoreNow();
+
   await notifyOperatorByOrganisation({
     organisationId: orgId,
     preferredEmails: [email],
@@ -480,7 +466,7 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     },
   });
 
-  const token = issueSessionToken(userId, orgId, req.headers['user-agent']);
+  const token = await issueSessionToken(userId, orgId, req.headers['user-agent']);
   sendSuccess(res, 200, {
     token,
     is_new_workspace: true,
@@ -503,6 +489,8 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const code = String(req.body?.access_code || req.body?.code || '').trim();
   const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
+  const registrationLimit = await enforceAuthRateLimit('registration', email, requestIp(req), 5, 3600, 3600);
+  if (!registrationLimit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many registration attempts. Try again later.', undefined, { retry_after_seconds: registrationLimit.retryAfterSeconds }); return; }
   const firstName = String(req.body?.first_name || '').trim();
   const lastName = String(req.body?.last_name || '').trim();
   const fullName = String(req.body?.full_name || `${firstName} ${lastName}`.trim()).trim();
@@ -510,12 +498,12 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const legalName = String(req.body?.legal_name || `${fullName} Aviation Ltd`).trim();
   const registrationNumber = String(req.body?.registration_number || `RC-${Math.floor(1000000 + Math.random() * 8999999)}`).trim();
 
-  if (!code || !email || !fullName || password.length < 8) {
+  if (!code || !email || !fullName || password.length < 12) {
     sendError(
       res,
       400,
       'INVALID_REGISTRATION_INPUT',
-      'Access code, email, full name, and password (min 8 chars) are required.',
+      'Access code, email, full name, and password (min 12 chars) are required.',
     );
     return;
   }
@@ -547,9 +535,14 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
 
   const orgId = `org_${crypto.randomUUID().slice(0, 8)}`;
   const userId = `usr_${crypto.randomUUID().slice(0, 8)}`;
-  const verifyToken = `VRF-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   const now = new Date().toISOString();
+  const verifyToken = await createAuthToken(userId, 'EMAIL_VERIFY', { email }, 24 * 60 * 60);
 
+  const claimed = await claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
+  if (!claimed) {
+    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation code has already been claimed.');
+    return;
+  }
   accessRecord.status = 'REDEEMED';
   accessRecord.redeemed_at = now;
   accessRecord.redeemed_by_email = email;
@@ -592,12 +585,12 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     last_name: lastName || fullName.split(' ').slice(1).join(' ') || 'User',
     full_name: fullName,
     phone,
-    password_hash: hashPassword(password),
+    password_hash: await hashPassword(password),
     password_configured: true,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE',
     email_verified: false,
-    email_verify_token: verifyToken,
+    email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: false,
     created_at: now,
@@ -649,6 +642,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     failure_reason: null,
   });
 
+  await persistStoreNow();
   const mailRes = await sendVerificationEmail({
     to: email,
     fullName,
@@ -675,26 +669,29 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   res.status(201).json(body);
 });
 
-operatorRouter.post('/auth/verify-email', (req, res) => {
+operatorRouter.post('/auth/verify-email', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const token = String(req.body?.verification_token || req.body?.token || '').trim();
-  const user = store.users.find(
-    (u) => (!email || u.email === email) && u.email_verify_token === token,
-  );
-  if (!user || !token) {
+  const limit = await enforceAuthRateLimit('email_verify', email, requestIp(req), 8, 1800, 1800);
+  if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many verification attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
+  const consumed = await consumeAuthToken(token, 'EMAIL_VERIFY');
+  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
+  if (!user || !token || (email && user.email.toLowerCase() !== email)) {
     sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Verification token is invalid or expired.');
     return;
   }
 
   user.email_verified = true;
   user.email_verify_token = null;
+  await persistStoreNow();
   const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
   if (!membership) {
     sendError(res, 403, 'NO_ACTIVE_MEMBERSHIP', 'No active organisation membership found.');
     return;
   }
 
-  const sessionToken = issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
+  await persistStoreNow();
+  const sessionToken = await issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
   sendSuccess(res, 200, {
     status: 'EMAIL_VERIFIED',
     token: sessionToken,
@@ -705,40 +702,57 @@ operatorRouter.post('/auth/verify-email', (req, res) => {
 
 operatorRouter.post('/auth/resend-verification', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
+  const limit = await enforceAuthRateLimit('resend_verification',email,requestIp(req),3,1800,1800);
+  if (!limit.allowed) { sendSuccess(res,200,{sent:true,mail_dispatched:false}); return; }
   const user = store.users.find((u) => u.email === email && !u.email_verified);
   if (!user) {
     sendSuccess(res, 200, { sent: true, mail_dispatched: false });
     return;
   }
-  user.email_verify_token = `VRF-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  const verificationToken = await createAuthToken(user.id, 'EMAIL_VERIFY', { email: user.email }, 24 * 60 * 60);
+  user.email_verify_token = null;
   const membership = store.memberships.find((m) => m.user_id === user.id);
   const org = membership ? store.organisations.find((o) => o.id === membership.organisation_id) : null;
   const mailRes = await sendVerificationEmail({
     to: user.email,
     fullName: user.full_name,
     organisationName: org?.legal_name || '15D Wings Operator',
-    verificationToken: user.email_verify_token,
+    verificationToken,
   });
   sendSuccess(res, 200, {
     sent: true,
     mail_dispatched: mailRes.dispatched,
     ...(isSandboxEnabled() && !mailRes.dispatched
-      ? { verification_token_preview: user.email_verify_token }
+      ? { verification_token_preview: verificationToken }
       : {}),
   });
 });
 
-operatorRouter.post('/auth/login', (req, res) => {
+operatorRouter.post('/auth/login', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
+  const limit = await enforceAuthRateLimit('password_login', email, requestIp(req), 8, 900, 900);
+  if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many sign-in attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
   const user = store.users.find((u) => u.email === email);
-  if (!user || !verifyPassword(password, user.password_hash)) {
+  if (!user || !await verifyPassword(password, user.password_hash)) {
     sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
     return;
   }
   if (!user.email_verified) {
     sendError(res, 403, 'EMAIL_NOT_VERIFIED', 'Complete email verification before signing in.');
     return;
+  }
+  const mfaEnabled = await getMfaEnabled(user.id);
+  if (mfaEnabled) {
+    const code = String(req.body?.mfa_code || '').trim();
+    if (!code) {
+      sendError(res, 401, 'MFA_REQUIRED', 'Enter the six-digit authenticator code or a recovery code.', undefined, { mfa_required: true });
+      return;
+    }
+    if (!await verifyMfaCode(user.id, code)) {
+      sendError(res, 401, 'MFA_INVALID', 'Authenticator or recovery code is invalid or already used.');
+      return;
+    }
   }
   const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
   if (!membership && !user.is_platform_admin) {
@@ -747,7 +761,7 @@ operatorRouter.post('/auth/login', (req, res) => {
   }
   const orgId = membership?.organisation_id || '__PLATFORM__';
   const role = membership?.role || 'ORG_OWNER';
-  const token = issueSessionToken(user.id, orgId, req.headers['user-agent']);
+  const token = await issueSessionToken(user.id, orgId, req.headers['user-agent']);
   sendSuccess(res, 200, {
     token,
     user: {
@@ -757,32 +771,37 @@ operatorRouter.post('/auth/login', (req, res) => {
       role,
       organisation_id: orgId,
       is_platform_admin: Boolean(user.is_platform_admin),
+      mfa_enabled: mfaEnabled,
     },
   });
 });
 
-operatorRouter.post('/auth/refresh', (req, res) => {
+operatorRouter.post('/auth/refresh', async (req, res) => {
   const authHeader = req.headers.authorization;
   const oldToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const parsed = verifySessionToken(oldToken);
+  const parsed = await verifySessionToken(oldToken);
   if (!parsed) {
     sendError(res, 401, 'INVALID_REFRESH_SESSION', 'Valid active session token required.');
     return;
   }
-  const newToken = issueSessionToken(parsed.uid, parsed.orgId, req.headers['user-agent']);
+  await revokeSession(parsed.sid);
+  const newToken = await issueSessionToken(parsed.uid, parsed.orgId, req.headers['user-agent']);
   sendSuccess(res, 200, { token: newToken });
 });
 
 operatorRouter.post('/auth/forgot-password', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
+  const limit = await enforceAuthRateLimit('password_recovery', email, requestIp(req), 5, 3600, 3600);
+  if (!limit.allowed) { sendSuccess(res, 200, { message: 'If the account exists, recovery instructions have been sent to your email.' }); return; }
   const user = store.users.find((u) => u.email === email);
   let mailDispatched = false;
   if (user) {
-    user.password_reset_token = `RST-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const resetToken = await createAuthToken(user.id, 'PASSWORD_RESET', {}, 30 * 60);
+    user.password_reset_token = null;
     const mailRes = await sendPasswordResetEmail({
       to: user.email,
       fullName: user.full_name,
-      resetToken: user.password_reset_token,
+      resetToken,
     });
     mailDispatched = mailRes.dispatched;
   }
@@ -792,17 +811,25 @@ operatorRouter.post('/auth/forgot-password', async (req, res) => {
   });
 });
 
-operatorRouter.post('/auth/reset-password', (req, res) => {
+operatorRouter.post('/auth/reset-password', async (req, res) => {
   const token = String(req.body?.reset_token || '').trim();
   const newPassword = String(req.body?.new_password || '');
-  const user = store.users.find((u) => u.password_reset_token === token);
-  if (!user || !token || newPassword.length < 8) {
+  const limit = await enforceAuthRateLimit('password_reset', 'ip', requestIp(req), 5, 1800, 1800);
+  if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many password-reset attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
+  if (newPassword.length < 12) { sendError(res,400,'INVALID_RESET_REQUEST','Password must be at least 12 characters.'); return; }
+  const consumed = await consumeAuthToken(token, 'PASSWORD_RESET');
+  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
+  if (!user || !token || newPassword.length < 12) {
     sendError(res, 400, 'INVALID_RESET_REQUEST', 'Invalid reset token or password too short.');
     return;
   }
-  user.password_hash = hashPassword(newPassword);
+  user.password_hash = await hashPassword(newPassword);
+  user.password_configured = true;
+  user.auth_source = 'PASSWORD';
   user.password_reset_token = null;
   user.email_verified = true;
+  await persistStoreNow();
+  await revokeAllUserSessions(user.id);
   sendSuccess(res, 200, { password_reset: true });
 });
 
@@ -830,7 +857,7 @@ operatorRouter.get('/auth/sandbox-personas', (_req, res) => {
   });
 });
 
-operatorRouter.post('/auth/switch-sandbox', (req, res) => {
+operatorRouter.post('/auth/switch-sandbox', async (req, res) => {
   if (!isSandboxEnabled()) {
     sendError(res, 403, 'SANDBOX_DISABLED', 'Sandbox persona switching is disabled.');
     return;
@@ -846,7 +873,7 @@ operatorRouter.post('/auth/switch-sandbox', (req, res) => {
     sendError(res, 403, 'MEMBERSHIP_NOT_ACTIVE', 'Sandbox membership is not active.');
     return;
   }
-  const token = issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
+  const token = await issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
   sendSuccess(res, 200, {
     token,
     organisation_id: membership.organisation_id,
@@ -860,11 +887,34 @@ operatorRouter.post('/auth/switch-sandbox', (req, res) => {
 // ============================================================================
 operatorRouter.use(requireOperatorAuth);
 
-operatorRouter.post('/auth/logout', (req: AuthenticatedRequest, res) => {
+// Authenticator MFA (RFC 6238 TOTP: Google Authenticator, Microsoft Authenticator, 1Password, etc.)
+operatorRouter.post('/auth/mfa/enroll', async (req: AuthenticatedRequest, res) => {
+  try {
+    const user = store.users.find((u) => u.id === req.auth?.userId);
+    if (!user) return sendError(res, 404, 'USER_NOT_FOUND', 'User account not found.', req.requestId);
+    const limit = await enforceAuthRateLimit('mfa_enroll',user.id,requestIp(req),3,3600,3600);
+    if (!limit.allowed) return sendError(res,429,'AUTH_RATE_LIMITED','Too many authenticator enrollment attempts. Try again later.',req.requestId,{retry_after_seconds:limit.retryAfterSeconds});
+    const result = await beginMfaEnrollment(user.id, user.email);
+    return sendSuccess(res, 200, result, req.requestId);
+  } catch (err) {
+    return sendError(res, 400, 'MFA_ENROLLMENT_FAILED', err instanceof Error ? err.message : 'MFA enrollment failed.', req.requestId);
+  }
+});
+
+operatorRouter.post('/auth/mfa/confirm', async (req: AuthenticatedRequest, res) => {
+  try {
+    const code = String(req.body?.code || '').trim();
+    if (!/^\d{6}$/.test(code)) return sendError(res, 400, 'INVALID_MFA_CODE', 'Enter the six-digit code from your authenticator.', req.requestId);
+    const result = await confirmMfaEnrollment(req.auth!.userId, code);
+    return sendSuccess(res, 200, result, req.requestId);
+  } catch (err) {
+    return sendError(res, 400, 'MFA_CONFIRMATION_FAILED', err instanceof Error ? err.message : 'MFA confirmation failed.', req.requestId);
+  }
+});
+
+operatorRouter.post('/auth/logout', async (req: AuthenticatedRequest, res) => {
   if (req.auth) {
-    store.revokedSessionIds.add(req.auth.sessionId);
-    const s = store.sessions.find((item) => item.sid === req.auth!.sessionId);
-    if (s) s.revoked = true;
+    await revokeSession(req.auth.sessionId);
   }
   sendSuccess(res, 200, { status: 'LOGGED_OUT' }, req.requestId);
 });
@@ -876,125 +926,99 @@ operatorRouter.post('/auth/logout', (req: AuthenticatedRequest, res) => {
 operatorRouter.post('/auth/change-email', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   const user = store.users.find((u) => u.id === auth.userId);
-  if (!user) {
-    sendError(res, 404, 'USER_NOT_FOUND', 'User account not found.', req.requestId);
-    return;
-  }
-
+  if (!user) { sendError(res,404,'USER_NOT_FOUND','User account not found.',req.requestId); return; }
   const newEmail = String(req.body?.new_email || req.body?.email || '').trim().toLowerCase();
   const currentPassword = String(req.body?.current_password || '');
   const updateBusinessEmail = req.body?.update_business_email !== false;
-
-  if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
-    sendError(res, 400, 'INVALID_EMAIL', 'Please provide a valid email address.', req.requestId);
-    return;
+  if (!newEmail || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(newEmail)) {
+    sendError(res,400,'INVALID_EMAIL','Please provide a valid email address.',req.requestId); return;
   }
-
   if (user.email.toLowerCase() === newEmail) {
-    sendError(
-      res,
-      400,
-      'SAME_EMAIL',
-      'New email address matches your current sign-in email.',
-      req.requestId,
-    );
-    return;
+    sendError(res,400,'SAME_EMAIL','New email address matches your current sign-in email.',req.requestId); return;
   }
-
-  const hasPasswordConfigured = user.password_configured !== false && user.auth_source !== 'ACCESS_CODE'
-    ? true
-    : Boolean(user.password_configured);
-
-  if (hasPasswordConfigured && !verifyPassword(currentPassword, user.password_hash)) {
-    sendError(
-      res,
-      401,
-      'INVALID_PASSWORD',
-      'Enter your current password to confirm changing your sign-in email.',
-      req.requestId,
-    );
-    return;
+  const hasPasswordConfigured = user.password_configured === true ||
+    (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
+  if (hasPasswordConfigured && !await verifyPassword(currentPassword,user.password_hash)) {
+    sendError(res,401,'INVALID_PASSWORD','Enter your current password to confirm changing your sign-in email.',req.requestId); return;
   }
-
   if (store.users.some((u) => u.id !== user.id && u.email.toLowerCase() === newEmail)) {
-    sendError(
-      res,
-      409,
-      'EMAIL_ALREADY_REGISTERED',
-      'Another account is already using that email address.',
-      req.requestId,
-    );
+    sendError(res,409,'EMAIL_ALREADY_REGISTERED','Another account is already using that email address.',req.requestId); return;
+  }
+  const client = getSupabaseAdmin();
+  if (client) {
+    const {data:existing,error} = await client.from('operator_users').select('id').eq('email',newEmail).neq('id',user.id).maybeSingle();
+    if (error) { sendError(res,503,'IDENTITY_LOOKUP_UNAVAILABLE','Could not verify the new email address.',req.requestId); return; }
+    if (existing) { sendError(res,409,'EMAIL_ALREADY_REGISTERED','Another account is already using that email address.',req.requestId); return; }
+  }
+  const token = await createAuthToken(user.id,'EMAIL_CHANGE',{
+    new_email:newEmail, update_business_email:updateBusinessEmail, previous_email:user.email,
+  },30*60);
+  const mail = await sendOperatorCommunicationEmail({
+    to:newEmail,
+    title:'Confirm your 15D Wings sign-in email change',
+    subject:'15D Wings OCC — Confirm Your New Sign-In Email',
+    greetingName:user.full_name,
+    summaryLines:['A request was made to change the sign-in email on your 15D Wings OCC account.','Enter the one-time confirmation code below in your current OCC session. This code expires in 30 minutes.'],
+    details:[{label:'New sign-in email',value:newEmail},{label:'Confirmation code',value:token}],
+    template:'EMAIL_CHANGE_CONFIRMATION',
+    metadata:{user_id:user.id,organisation_id:auth.organisationId},
+  });
+  if (!mail.dispatched) {
+    sendError(res,503,'EMAIL_CHANGE_DELIVERY_FAILED','The confirmation email could not be sent. Your sign-in email has not changed.',req.requestId);
     return;
   }
+  sendSuccess(res,200,{verification_required:true,email:newEmail,mail_dispatched:true},req.requestId);
+});
 
+operatorRouter.post('/auth/change-email/confirm', async (req: AuthenticatedRequest, res) => {
+  const token = String(req.body?.token || '').trim();
+  const limit = await enforceAuthRateLimit('email_change_confirm','ip',requestIp(req),5,1800,1800);
+  if (!limit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many email confirmation attempts. Try again later.',req.requestId,{retry_after_seconds:limit.retryAfterSeconds}); return; }
+  const consumed = await consumeAuthToken(token,'EMAIL_CHANGE');
+  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
+  const newEmail = String(consumed?.metadata?.new_email || '').trim().toLowerCase();
+  if (!user || !newEmail || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(newEmail)) {
+    sendError(res,400,'INVALID_EMAIL_CHANGE_TOKEN','Email confirmation code is invalid or expired.',req.requestId); return;
+  }
+  if (store.users.some((u) => u.id !== user.id && u.email.toLowerCase() === newEmail)) {
+    sendError(res,409,'EMAIL_ALREADY_REGISTERED','Another account is already using that email address.',req.requestId); return;
+  }
+  const client = getSupabaseAdmin();
+  if (client) {
+    const {data:existing,error} = await client.from('operator_users').select('id').eq('email',newEmail).neq('id',user.id).maybeSingle();
+    if (error || existing) { sendError(res,error?503:409,error?'IDENTITY_LOOKUP_UNAVAILABLE':'EMAIL_ALREADY_REGISTERED',error?'Could not verify the new email address.':'Another account is already using that email address.',req.requestId); return; }
+  }
   const previousEmail = user.email;
-  const now = new Date().toISOString();
   user.email = newEmail;
   user.email_verified = true;
   user.email_verify_token = null;
-
-  const org = store.organisations.find((o) => o.id === auth.organisationId);
-  if (org && updateBusinessEmail) {
-    org.business_email = newEmail;
-    org.updated_at = now;
-  }
-
+  const updateBusinessEmail = consumed!.metadata.update_business_email === true;
+  const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
+  const org = membership ? store.organisations.find((o) => o.id === membership.organisation_id) : undefined;
+  if (org && updateBusinessEmail) { org.business_email = newEmail; org.updated_at = new Date().toISOString(); }
   if (org) {
-    for (const ac of store.accessCodes) {
-      if (ac.organisation_id === org.id) {
-        ac.redeemed_by_email = newEmail;
-      }
-    }
-    await syncExternalAccessCodeEmailChange(org.id, newEmail);
+    for (const code of store.accessCodes) if (code.organisation_id === org.id) code.redeemed_by_email = newEmail;
+    await syncExternalAccessCodeEmailChange(org.id,newEmail);
   }
-
   createAuditEvent({
-    request_id: req.requestId!,
-    correlation_id: `EMAIL-${user.id}`,
-    actor_id: user.id,
-    actor_role: auth.role,
-    organisation_id: auth.organisationId,
-    resource_id: user.id,
-    event_type: 'OPERATOR_EMAIL_CHANGED',
-    previous_state: previousEmail,
-    resulting_state: newEmail,
-    outcome: 'SUCCESS',
-    failure_reason: null,
+    request_id:req.requestId || 'req_email_change', correlation_id:'EMAIL-'+user.id,
+    actor_id:user.id, actor_role:membership?.role || 'ORG_OWNER',
+    organisation_id:membership?.organisation_id || '__PLATFORM__', resource_id:user.id,
+    event_type:'OPERATOR_EMAIL_CHANGED', previous_state:previousEmail, resulting_state:newEmail,
+    outcome:'SUCCESS', failure_reason:null,
   });
-
+  await persistStoreNow();
+  await revokeAllUserSessions(user.id);
   await sendOperatorCommunicationEmail({
-    to: [newEmail, previousEmail],
-    title: 'Sign-In Email Address Updated',
-    subject: '15D Wings OCC — Operator Sign-In Email Updated',
-    greetingName: org?.legal_name || user.full_name,
-    summaryLines: [
-      `The sign-in email for your 15D Wings OCC operator account has been updated from ${previousEmail} to ${newEmail}.`,
-      'If you did not authorise this change, contact 15D Operations Support immediately.',
-    ],
-    details: [
-      { label: 'Previous Email', value: previousEmail },
-      { label: 'New Sign-In Email', value: newEmail },
-      { label: 'Organisation', value: org?.legal_name || 'Operator Workspace' },
-    ],
-    ctaLabel: 'Open Security Settings',
-    ctaPath: '/',
-    template: 'SIGNIN_EMAIL_UPDATED',
-    metadata: {
-      organisation_id: auth.organisationId,
-      user_id: user.id,
-    },
+    to:previousEmail,title:'15D Wings sign-in email changed',
+    subject:'15D Wings OCC — Sign-In Email Changed',
+    greetingName:user.full_name,
+    summaryLines:['The sign-in email on your 15D Wings OCC account has been changed.','If you did not authorise this change, contact 15D Operations Support immediately.'],
+    details:[{label:'Previous email',value:previousEmail},{label:'New email',value:newEmail}],
+    template:'SIGNIN_EMAIL_CHANGED',
+    metadata:{user_id:user.id},
   });
-
-  sendSuccess(
-    res,
-    200,
-    {
-      email: user.email,
-      previous_email: previousEmail,
-      organisation_business_email: org?.business_email || null,
-    },
-    req.requestId,
-  );
+  sendSuccess(res,200,{email:newEmail,previous_email:previousEmail,verification_complete:true,sessions_revoked:true},req.requestId);
 });
 
 operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res) => {
@@ -1007,12 +1031,12 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
 
   const currentPassword = String(req.body?.current_password || '');
   const newPassword = String(req.body?.new_password || '');
-  if (newPassword.length < 8) {
+  if (newPassword.length < 12) {
     sendError(
       res,
       400,
       'INVALID_PASSWORD',
-      'New password must be at least 8 characters.',
+      'New password must be at least 12 characters.',
       req.requestId,
     );
     return;
@@ -1022,7 +1046,7 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
     user.password_configured === true ||
     (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
 
-  if (hasPasswordConfigured && !verifyPassword(currentPassword, user.password_hash)) {
+  if (hasPasswordConfigured && !await verifyPassword(currentPassword, user.password_hash)) {
     sendError(
       res,
       401,
@@ -1033,8 +1057,9 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
     return;
   }
 
-  user.password_hash = hashPassword(newPassword);
+  user.password_hash = await hashPassword(newPassword);
   user.password_configured = true;
+  await persistStoreNow();
 
   createAuditEvent({
     request_id: req.requestId!,
@@ -1071,35 +1096,28 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
   sendSuccess(res, 200, { password_configured: true }, req.requestId);
 });
 
-operatorRouter.get('/me', (req: AuthenticatedRequest, res) => {
+operatorRouter.get('/me', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   const user = store.users.find((u) => u.id === auth.userId)!;
   const org = store.organisations.find((o) => o.id === auth.organisationId);
-  const passwordConfigured =
-    user.password_configured === true ||
-    (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
-
-  sendSuccess(
-    res,
-    200,
-    {
-      user_id: user.id,
-      operator_id: org?.id || '__PLATFORM__',
-      organisation_id: org?.id || '__PLATFORM__',
-      organisation_name: org?.legal_name || '15D Wings Operations Control',
-      email: user.email,
-      onboarding_email: user.onboarding_email || null,
-      password_configured: passwordConfigured,
-      full_name: user.full_name,
-      email_verified: user.email_verified,
-      mfa_enabled: user.mfa_enabled,
-      account_status: org?.standing || 'ACTIVE',
-      role: auth.role,
-      permissions: auth.permissions,
-      is_platform_admin: Boolean(user.is_platform_admin),
-    },
-    req.requestId,
-  );
+  const passwordConfigured = user.password_configured === true || (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
+  let mfaEnabled = false;
+  try {
+    mfaEnabled = await getMfaEnabled(user.id);
+  } catch (err) {
+    sendError(res, 503, 'MFA_STATUS_UNAVAILABLE', err instanceof Error ? err.message : 'MFA status unavailable.', req.requestId);
+    return;
+  }
+  sendSuccess(res, 200, {
+    user_id: user.id, operator_id: org?.id || '__PLATFORM__',
+    organisation_id: org?.id || '__PLATFORM__',
+    organisation_name: org?.legal_name || '15D Wings Operations Control',
+    email: user.email, onboarding_email: user.onboarding_email || null,
+    password_configured: passwordConfigured, full_name: user.full_name,
+    email_verified: user.email_verified, mfa_enabled: mfaEnabled,
+    account_status: org?.standing || 'ACTIVE', role: auth.role,
+    permissions: auth.permissions, is_platform_admin: Boolean(user.is_platform_admin),
+  }, req.requestId);
 });
 
 operatorRouter.get('/permissions', (req: AuthenticatedRequest, res) => {
@@ -1314,7 +1332,7 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
     return;
   }
   let user = store.users.find((u) => u.email === email);
-  const setupToken = `RST-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  let setupToken: string | null = null;
   if (!user) {
     user = {
       id: `usr_${crypto.randomUUID().slice(0, 8)}`,
@@ -1323,15 +1341,19 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
       last_name: fullName.split(' ').slice(1).join(' ') || 'User',
       full_name: fullName,
       phone: '',
-      password_hash: hashPassword(crypto.randomBytes(16).toString('hex')),
+      password_hash: await hashPassword(crypto.randomBytes(16).toString('hex')),
+      password_configured: false,
+      auth_source: 'INVITE',
       email_verified: true,
       email_verify_token: null,
-      password_reset_token: setupToken,
+      password_reset_token: null,
       mfa_enabled: false,
       created_at: new Date().toISOString(),
     };
     store.users.push(user);
+    setupToken = await createAuthToken(user.id,'PASSWORD_RESET',{invitation:true,organisation_id:auth.organisationId},24*60*60);
   }
+  if (!user) { sendError(res,500,'MEMBER_PROVISIONING_FAILED','Could not provision the invited member.',req.requestId); return; }
   const existing = store.memberships.find(
     (m) => m.organisation_id === auth.organisationId && m.user_id === user.id && m.status !== 'REVOKED',
   );
@@ -1349,16 +1371,22 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
     created_at: new Date().toISOString(),
   };
   store.memberships.push(membership);
+  await persistStoreNow();
 
   const org = store.organisations.find((o) => o.id === auth.organisationId);
-  await sendTeamInvitationEmail({
-    to: email,
-    fullName,
-    organisationName: org?.legal_name || '15D Wings Operator',
-    role,
-    invitedBy: auth.fullName,
-    resetToken: user.password_reset_token || setupToken,
-  });
+  if (setupToken) {
+    await sendTeamInvitationEmail({
+      to: email, fullName, organisationName: org?.legal_name || '15D Wings Operator',
+      role, invitedBy: auth.fullName, resetToken: setupToken,
+    });
+  } else {
+    await sendOperatorCommunicationEmail({
+      to:email,title:'You have been added to a 15D Wings operator workspace',
+      subject:'15D Wings OCC — Workspace Access Granted',greetingName:fullName,
+      summaryLines:[`${auth.fullName} added you to ${org?.legal_name || 'an operator workspace'} as ${role}. Sign in with your existing account credentials.`],
+      template:'TEAM_MEMBER_ADDED',metadata:{user_id:user.id,organisation_id:auth.organisationId},
+    });
+  }
 
   createAuditEvent({
     request_id: req.requestId!,
@@ -1426,62 +1454,65 @@ operatorRouter.patch('/members/:id', (req: AuthenticatedRequest, res) => {
 });
 
 // Sessions & Security Controls (§18.1–§18.2)
-operatorRouter.get('/sessions', (req: AuthenticatedRequest, res) => {
+operatorRouter.get('/sessions', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  const items = store.sessions.filter(
-    (s) => s.user_id === auth.userId && s.organisation_id === auth.organisationId && !s.revoked,
-  );
-  sendSuccess(res, 200, items, req.requestId);
-});
-
-operatorRouter.delete('/sessions/:session_id', (req: AuthenticatedRequest, res) => {
-  const auth = req.auth!;
-  const sess = store.sessions.find(
-    (s) => s.sid === req.params.session_id && s.user_id === auth.userId,
-  );
-  if (!sess) {
-    sendError(res, 404, 'SESSION_NOT_FOUND', 'Session not found.', req.requestId);
+  const client = getSupabaseAdmin();
+  if (client) {
+    const {data,error} = await client.from('occ_auth_sessions')
+      .select('session_id,user_id,organisation_id,user_agent,created_at,expires_at,revoked_at')
+      .eq('user_id',auth.userId).is('revoked_at',null).gt('expires_at',new Date().toISOString())
+      .order('created_at',{ascending:false});
+    if (error) { sendError(res,503,'SESSION_LIST_UNAVAILABLE','Could not load active sessions.',req.requestId); return; }
+    sendSuccess(res,200,{items:(data || []).map((s) => ({
+      sid:s.session_id,user_id:s.user_id,organisation_id:s.organisation_id,
+      user_agent:s.user_agent || 'OCC Web Client',created_at:s.created_at,
+      expires_at:s.expires_at,revoked:false,
+    }))},req.requestId);
     return;
   }
-  sess.revoked = true;
-  store.revokedSessionIds.add(sess.sid);
-  sendSuccess(res, 200, { revoked: true, session_id: sess.sid }, req.requestId);
+  sendSuccess(res,200,{items:store.sessions.filter(s => s.user_id===auth.userId && !s.revoked && new Date(s.expires_at).getTime()>Date.now())},req.requestId);
 });
 
-operatorRouter.get('/security/status', (req: AuthenticatedRequest, res) => {
-  const user = store.users.find((u) => u.id === req.auth!.userId)!;
-  sendSuccess(
-    res,
-    200,
-    { mfa_enabled: user.mfa_enabled, email_verified: user.email_verified },
-    req.requestId,
-  );
-});
-
-operatorRouter.post('/security/enable-mfa', (req: AuthenticatedRequest, res) => {
-  const user = store.users.find((u) => u.id === req.auth!.userId)!;
-  user.mfa_enabled = true;
-  sendSuccess(res, 200, { mfa_enabled: true }, req.requestId);
-});
-
-operatorRouter.post('/security/disable-mfa', (req: AuthenticatedRequest, res) => {
-  const user = store.users.find((u) => u.id === req.auth!.userId)!;
-  user.mfa_enabled = false;
-  sendSuccess(res, 200, { mfa_enabled: false }, req.requestId);
-});
-
-operatorRouter.post('/security/change-password', (req: AuthenticatedRequest, res) => {
-  const user = store.users.find((u) => u.id === req.auth!.userId)!;
-  const currentPassword = String(req.body?.current_password || '');
-  const newPassword = String(req.body?.new_password || '');
-  if (!verifyPassword(currentPassword, user.password_hash) || newPassword.length < 8) {
-    sendError(res, 400, 'INVALID_PASSWORD_CHANGE', 'Current password invalid or new password under 8 characters.', req.requestId);
-    return;
+operatorRouter.delete('/sessions/:session_id', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  const sessionId = String(req.params.session_id || '');
+  const client = getSupabaseAdmin();
+  if (client) {
+    const {data,error} = await client.from('occ_auth_sessions').select('session_id')
+      .eq('session_id',sessionId).eq('user_id',auth.userId).is('revoked_at',null).maybeSingle();
+    if (error || !data) { sendError(res,404,'SESSION_NOT_FOUND','Active session not found.',req.requestId); return; }
+  } else {
+    const session = store.sessions.find(s => s.sid===sessionId && s.user_id===auth.userId && !s.revoked);
+    if (!session) { sendError(res,404,'SESSION_NOT_FOUND','Active session not found.',req.requestId); return; }
   }
-  user.password_hash = hashPassword(newPassword);
-  sendSuccess(res, 200, { password_updated: true }, req.requestId);
+  await revokeSession(sessionId);
+  sendSuccess(res,200,{revoked:true,session_id:sessionId},req.requestId);
 });
 
+operatorRouter.get('/security/status', async (req: AuthenticatedRequest, res) => {
+  const user = store.users.find((u) => u.id === req.auth!.userId)!;
+  try {
+    const enabled = await getMfaEnabled(user.id);
+    sendSuccess(res, 200, { mfa_enabled: enabled, email_verified: user.email_verified }, req.requestId);
+  } catch (err) {
+    sendError(res, 503, 'MFA_STATUS_UNAVAILABLE', err instanceof Error ? err.message : 'MFA status unavailable.', req.requestId);
+  }
+});
+
+operatorRouter.post('/security/enable-mfa', (_req: AuthenticatedRequest, res) => {
+  sendError(res, 410, 'MFA_ENROLLMENT_FLOW_REQUIRED', 'Use /auth/mfa/enroll followed by /auth/mfa/confirm. MFA cannot be enabled by toggling a flag.');
+});
+
+operatorRouter.post('/security/disable-mfa', async (req: AuthenticatedRequest, res) => {
+  try {
+    const limit = await enforceAuthRateLimit('mfa_disable',req.auth!.userId,requestIp(req),5,900,900);
+    if (!limit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many MFA disable attempts. Try again later.',req.requestId,{retry_after_seconds:limit.retryAfterSeconds}); return; }
+    await disableMfa(req.auth!.userId, String(req.body?.code || ''));
+    sendSuccess(res, 200, { mfa_enabled: false }, req.requestId);
+  } catch (err) {
+    sendError(res, 400, 'MFA_DISABLE_FAILED', err instanceof Error ? err.message : 'MFA disable failed.', req.requestId);
+  }
+});
 // ============================================================================
 // 3. ONBOARDING, DOCUMENTS, VERIFICATION, BASES, FLEET, PERSONNEL (§4–§5)
 // ============================================================================

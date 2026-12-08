@@ -30,10 +30,19 @@ import type {
   WithdrawalRequest,
 } from './types.ts';
 
-function scryptSeed(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+// Fixed, precomputed PBKDF2 hashes for non-production demo personas. This avoids
+// generating cryptographic randomness during Worker module initialization.
+const DEMO_PASSWORD_HASHES: Record<string, string> = {
+  'Meridian-Demo-Key-2026!': 'pbkdf2-sha256$310000$64ab570fc20bf844d99f3ff5dd1b3805$f2e84e71a24d75a48bc66779820cd94519133632df5c74b47cd7b443240d5b98',
+  'Meridian-Treasury-2026!': 'pbkdf2-sha256$310000$90c206a27b837fc2c8f9f80fadc48c71$c6aef8d434337df7ae6191c11d5c7afe6f151fe0f68ff3649832787fc5812f50',
+  'Meridian-Compliance-2026!': 'pbkdf2-sha256$310000$6d78190cf6493dc021b9f5ab2338c236$10b323a78747de152f4728b39f3d7267d2eb47a890d22bc1bb31fb9608839ff3',
+  'Helios-Demo-Key-2026!': 'pbkdf2-sha256$310000$54288e66167560f89ea848bf0b8bc362$09f6c090e2dcbc8954fde6b259e85ffd2b7c963783460329911ab80765c446c1',
+};
+
+function demoPasswordHash(password: string): string {
+  const hash = DEMO_PASSWORD_HASHES[password];
+  if (!hash) throw new Error('Missing precomputed demo password hash.');
+  return hash;
 }
 
 const plusDays = (days: number) => new Date(Date.now() + days * 86400_000).toISOString();
@@ -134,7 +143,7 @@ export const store: OccStore = {
       last_name: 'Okafor',
       full_name: 'Capt. Adewale Okafor',
       phone: '+234 1 440 9120',
-      password_hash: scryptSeed('Meridian-Demo-Key-2026!'),
+      password_hash: demoPasswordHash('Meridian-Demo-Key-2026!'),
       email_verified: true,
       email_verify_token: null,
       password_reset_token: null,
@@ -148,7 +157,7 @@ export const store: OccStore = {
       last_name: 'Nwosu',
       full_name: 'Chioma Nwosu',
       phone: '+234 1 440 9124',
-      password_hash: scryptSeed('Meridian-Treasury-2026!'),
+      password_hash: demoPasswordHash('Meridian-Treasury-2026!'),
       email_verified: true,
       email_verify_token: null,
       password_reset_token: null,
@@ -162,7 +171,7 @@ export const store: OccStore = {
       last_name: 'Danjuma',
       full_name: 'Ibrahim Danjuma',
       phone: '+234 1 440 9129',
-      password_hash: scryptSeed('Meridian-Compliance-2026!'),
+      password_hash: demoPasswordHash('Meridian-Compliance-2026!'),
       email_verified: true,
       email_verify_token: null,
       password_reset_token: null,
@@ -176,7 +185,7 @@ export const store: OccStore = {
       last_name: 'Vane',
       full_name: 'Elena Vane',
       phone: '+41 22 710 4400',
-      password_hash: scryptSeed('Helios-Demo-Key-2026!'),
+      password_hash: demoPasswordHash('Helios-Demo-Key-2026!'),
       email_verified: true,
       email_verify_token: null,
       password_reset_token: null,
