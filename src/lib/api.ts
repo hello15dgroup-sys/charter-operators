@@ -196,13 +196,14 @@ export const occApi = {
     current_password?: string;
     update_business_email?: boolean;
   }) =>
-    request<{
-      email: string;
-      previous_email: string;
-      organisation_business_email: string | null;
-    }>('/auth/change-email', {
+    request<{ verification_required: boolean; email: string; mail_dispatched: boolean }>('/auth/change-email', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  confirmEmailChange: (token: string) =>
+    request<{ email: string; previous_email: string; verification_complete: boolean; sessions_revoked: boolean }>('/auth/change-email/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
     }),
   setPassword: (body: { current_password?: string; new_password: string }) =>
     request<{ password_configured: boolean }>('/auth/set-password', {
