@@ -22,7 +22,7 @@ import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 export const adminRouter = Router();
 
 // One-time first-run Platform Admin bootstrap (only active when 0 platform admins exist)
-adminRouter.post('/bootstrap', (req, res) => {
+adminRouter.post('/bootstrap', async (req, res) => {
   const existingAdmin = store.users.some((u) => u.is_platform_admin);
   if (existingAdmin) {
     sendError(
@@ -62,7 +62,7 @@ adminRouter.post('/bootstrap', (req, res) => {
     last_name: fullName.split(' ').slice(1).join(' ') || 'Admin',
     full_name: fullName,
     phone: '',
-    password_hash: hashPassword(password),
+    password_hash: await hashPassword(password),
     email_verified: true,
     email_verify_token: null,
     password_reset_token: null,
@@ -71,7 +71,7 @@ adminRouter.post('/bootstrap', (req, res) => {
     created_at: now,
   });
 
-  const token = issueSessionToken(userId, '__PLATFORM__', req.headers['user-agent']);
+  const token = await issueSessionToken(userId, '__PLATFORM__', req.headers['user-agent']);
   sendSuccess(res, 201, {
     token,
     user: {
