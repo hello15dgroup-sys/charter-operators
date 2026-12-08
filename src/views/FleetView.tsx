@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { FileUp, Loader2, MapPin, Plane, Plus, Users, Wrench } from 'lucide-react';
+import { AirportSearchInput } from '../components/AirportSearchInput';
 import { DocumentIntelligenceCard } from '../components/DocumentIntelligenceCard';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import {
@@ -27,6 +28,7 @@ interface FleetViewProps {
   permissions: string[];
   onSubmitBase: (payload: {
     airport_icao: string;
+    airport_iata?: string;
     airport_name: string;
     country: string;
     jurisdiction: string;
@@ -78,14 +80,16 @@ export const FleetView: React.FC<FleetViewProps> = ({
   onSimulateDeskWebhook,
 }) => {
   const [showNewBase, setShowNewBase] = useState(false);
-  const [icao, setIcao] = useState('OMDW');
-  const [airportName, setAirportName] = useState('Al Maktoum International Airport');
-  const [country, setCountry] = useState('UAE');
+  const [icao, setIcao] = useState('');
+  const [iata, setIata] = useState('');
+  const [airportName, setAirportName] = useState('');
+  const [country, setCountry] = useState('');
 
   const [showNewAircraft, setShowNewAircraft] = useState(false);
-  const [reg, setReg] = useState('5N-WNG');
-  const [model, setModel] = useState('Global 6500');
-  const [homeBase, setHomeBase] = useState('DNMM');
+  const [reg, setReg] = useState('');
+  const [model, setModel] = useState('');
+  const [homeBase, setHomeBase] = useState('');
+  const [homeBaseLabel, setHomeBaseLabel] = useState('');
 
   // Maintenance Release form state
   const [maintAircraftId, setMaintAircraftId] = useState<string | null>(null);
@@ -171,42 +175,94 @@ export const FleetView: React.FC<FleetViewProps> = ({
         </div>
 
         {showNewAircraft && (
-          <NeoInset className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <input
-              value={reg}
-              onChange={(e) => setReg(e.target.value)}
-              placeholder="Tail registration"
-              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
-            />
-            <input
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder="Aircraft model"
-              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-            />
-            <input
-              value={homeBase}
-              onChange={(e) => setHomeBase(e.target.value)}
-              placeholder="Home airport code"
-              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
-            />
-            <LiquidGlassButton
-              mode="blue"
-              onClick={async () => {
-                await onRegisterAircraft({
-                  registration: reg,
-                  manufacturer: 'Bombardier',
-                  model,
-                  aircraft_category: 'ULTRA',
-                  passenger_capacity: 14,
-                  ownership_type: 'OWNED',
-                  home_base_icao: homeBase,
-                });
-                setShowNewAircraft(false);
-              }}
-            >
-              Save aircraft
-            </LiquidGlassButton>
+          <NeoInset className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <input
+                value={reg}
+                onChange={(e) => setReg(e.target.value.toUpperCase())}
+                placeholder="Tail registration (e.g. 5N-WNG)"
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
+              />
+              <input
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder="Aircraft model (e.g. Global 6500)"
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+              />
+              <input
+                value={homeBase}
+                onChange={(e) => {
+                  setHomeBase(e.target.value.toUpperCase());
+                  setHomeBaseLabel('');
+                }}
+                maxLength={4}
+                placeholder="Home base ICAO (e.g. DNMM)"
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+              <div className={bases.length > 0 ? 'lg:col-span-6' : 'lg:col-span-9'}>
+                <AirportSearchInput
+                  label="Lookup home base airport"
+                  placeholder="Search ICAO, IATA, or airport name..."
+                  onSelect={(airport) => {
+                    setHomeBase(airport.icao_code.slice(0, 4));
+                    setHomeBaseLabel(`${airport.icao_code} — ${airport.name}`);
+                  }}
+                />
+              </div>
+              {bases.length > 0 && (
+                <div className="lg:col-span-3 space-y-1">
+                  <label className="block text-[11px] text-[#9E9CB5]">Or select registered base</label>
+                  <select
+                    value={bases.some((b) => b.data.airport_icao === homeBase) ? homeBase : ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) return;
+                      const found = bases.find((b) => b.data.airport_icao === val)?.data;
+                      setHomeBase(val);
+                      setHomeBaseLabel(found ? `${found.airport_icao} — ${found.airport_name}` : val);
+                    }}
+                    className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+                  >
+                    <option value="">Choose registered base...</option>
+                    {bases.map((b) => (
+                      <option key={b.data.id} value={b.data.airport_icao}>
+                        {b.data.airport_icao} — {b.data.airport_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className="lg:col-span-3 flex items-center justify-end gap-3">
+                {homeBaseLabel && (
+                  <span className="text-[11px] text-sky-300 truncate">{homeBaseLabel}</span>
+                )}
+                <LiquidGlassButton
+                  mode="blue"
+                  disabled={!reg.trim() || !model.trim() || homeBase.trim().length < 3}
+                  onClick={async () => {
+                    await onRegisterAircraft({
+                      registration: reg.trim().toUpperCase(),
+                      manufacturer: 'Bombardier',
+                      model: model.trim(),
+                      aircraft_category: 'ULTRA',
+                      passenger_capacity: 14,
+                      ownership_type: 'OWNED',
+                      home_base_icao: homeBase.trim().toUpperCase(),
+                    });
+                    setReg('');
+                    setModel('');
+                    setHomeBase('');
+                    setHomeBaseLabel('');
+                    setShowNewAircraft(false);
+                  }}
+                >
+                  Save aircraft
+                </LiquidGlassButton>
+              </div>
+            </div>
           </NeoInset>
         )}
 
@@ -214,6 +270,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
           {fleet.map((env) => {
             const ac = env.data;
             const allowMaint = env.permitted_actions.includes('SUBMIT_MAINTENANCE_RELEASE');
+            const matchedBase = bases.find(
+              (b) => b.data.airport_icao.toUpperCase() === ac.home_base_icao.toUpperCase(),
+            )?.data;
             const docsForAircraft = fleetDocuments.filter(
               (d) => d.data.aircraft_id === ac.id || d.data.aircraft_uuid === ac.uuid,
             );
@@ -234,7 +293,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </span>
                         <span className="text-slate-500">·</span>
                         <span className="font-mono-tabular text-xs text-[#B4B2C8]">
-                          Base {ac.home_base_icao} · {ac.passenger_capacity} seats
+                          Base {ac.home_base_icao}
+                          {matchedBase ? ` (${matchedBase.airport_name})` : ''} · {ac.passenger_capacity} seats
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-4 text-xs mt-1.5">
@@ -574,13 +634,23 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
 
           {showNewBase && (
-            <NeoInset className="space-y-2.5">
+            <NeoInset className="space-y-3">
+              <AirportSearchInput
+                label="Search airfield directory"
+                placeholder="Search ICAO, IATA, airport name, or city (min 2 chars)..."
+                onSelect={(airport) => {
+                  setIcao(airport.icao_code.slice(0, 4));
+                  setIata(airport.iata_code || '');
+                  setAirportName(airport.name);
+                  setCountry(airport.country || '');
+                }}
+              />
               <div className="grid grid-cols-3 gap-2">
                 <input
                   value={icao}
-                  onChange={(e) => setIcao(e.target.value)}
+                  onChange={(e) => setIcao(e.target.value.toUpperCase())}
                   maxLength={4}
-                  placeholder="Airport code"
+                  placeholder="ICAO (4 chars)"
                   className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
                 />
                 <input
@@ -594,17 +664,19 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 <input
                   value={country}
                   onChange={(e) => setCountry(e.target.value)}
-                  placeholder="Country"
+                  placeholder="Country (e.g. NG, GB)"
                   className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white flex-1"
                 />
                 <LiquidGlassButton
                   mode="blue"
                   size="xs"
+                  disabled={icao.trim().length !== 4 || !airportName.trim()}
                   onClick={async () => {
                     await onSubmitBase({
-                      airport_icao: icao,
-                      airport_name: airportName,
-                      country,
+                      airport_icao: icao.trim().toUpperCase(),
+                      ...(iata ? { airport_iata: iata } : {}),
+                      airport_name: airportName.trim(),
+                      country: country.trim() || 'International',
                       jurisdiction: 'ICAO',
                       base_type: 'SECONDARY',
                       operational_contact: {
@@ -613,6 +685,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         phone: '+2348000000000',
                       },
                     });
+                    setIcao('');
+                    setIata('');
+                    setAirportName('');
+                    setCountry('');
                     setShowNewBase(false);
                   }}
                 >

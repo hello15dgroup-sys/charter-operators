@@ -178,6 +178,28 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                       {Number(m.disclosed_commercial_amount).toLocaleString()} {m.currency}
                     </span>
                   </div>
+                  {(m.departure_airport_name || m.arrival_airport_name || m.route_classification) && (
+                    <div className="text-[11px] text-[#9E9CB5] flex flex-wrap items-center gap-2">
+                      {(m.departure_airport_name || m.arrival_airport_name) && (
+                        <span>
+                          {m.departure_airport_name || m.departure_airport} →{' '}
+                          {m.arrival_airport_name || m.arrival_airport}
+                        </span>
+                      )}
+                      {m.route_classification && (
+                        <>
+                          {(m.departure_airport_name || m.arrival_airport_name) && <span>·</span>}
+                          <span>
+                            {m.route_classification.jurisdiction_type === 'INTERNATIONAL'
+                              ? `International · Permit required (${m.route_classification.permit_deadline_hours}h)`
+                              : m.route_classification.jurisdiction_type === 'DOMESTIC'
+                              ? 'Domestic sector'
+                              : 'Route jurisdiction pending'}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  )}
                   <p className="text-xs text-[#B4B2C8]">
                     {m.aircraft_category} · {m.passenger_count} passengers · {m.required_capability}
                   </p>

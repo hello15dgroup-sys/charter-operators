@@ -92,7 +92,7 @@ export default function App() {
   const [personas, setPersonas] = useState<SandboxPersona[]>([]);
   const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null);
   const [authDeepLink, setAuthDeepLink] = useState<{
-    mode?: 'paired' | 'login' | 'register' | 'verify' | 'reset' | 'bootstrap';
+    mode?: 'paired' | 'login' | 'register' | 'verify' | 'reset';
     email?: string;
     token?: string;
     accessCode?: string;
@@ -401,17 +401,6 @@ export default function App() {
           </div>
         )}
         <AuthView
-          authConfig={
-            authConfig || {
-              sandbox_enabled: false,
-              needs_bootstrap: false,
-              supabase_configured: false,
-              supabase_connected: false,
-              schema_ready: false,
-              storage_ready: false,
-              mail_configured: false,
-            }
-          }
           initialMode={authDeepLink.mode}
           initialEmail={authDeepLink.email}
           initialToken={authDeepLink.token}

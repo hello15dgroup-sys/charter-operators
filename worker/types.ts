@@ -19,6 +19,7 @@ export interface OccWorkerEnv {
   VITE_SUPABASE_URL?: string;
   VITE_SUPABASE_PUBLISHABLE_KEY?: string;
   DOC_INTELLIGENCE_WORKER_URL?: string;
+  AIRFIELD_WORKER_URL?: string;
   ALLOW_SANDBOX_MODE?: string;
   OCC_SEED_DEMO?: string;
 

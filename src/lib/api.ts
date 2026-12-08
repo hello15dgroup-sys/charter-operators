@@ -1,6 +1,7 @@
 import type {
   ActiveSessionRecord,
   AircraftRecord,
+  AirportLookupItem,
   AuditEvent,
   AuthConfigResponse,
   BrokerAttributionInfo,
@@ -28,6 +29,7 @@ import type {
   PayoutDestination,
   PersonnelRecord,
   ResourceControls,
+  RouteClassification,
   SandboxPersona,
   WalletBalances,
   WithdrawalRequest,
@@ -296,7 +298,9 @@ export const occApi = {
   adminCreateMission: (body: {
     organisation_id: string;
     departure_airport: string;
+    departure_airport_name?: string;
     arrival_airport: string;
+    arrival_airport_name?: string;
     aircraft_category: string;
     passenger_count: number;
     departure_date: string;
@@ -437,9 +441,30 @@ export const occApi = {
     }
     return res.blob();
   },
+  searchAirports: (query: string) =>
+    request<{
+      query: string;
+      source: 'AIRFIELD_WORKER' | 'SUPABASE_AIRPORTS';
+      items: AirportLookupItem[];
+      by_code: Record<string, unknown>;
+    }>(`/airports/search?q=${encodeURIComponent(query)}`),
+  classifyRoute: (body: {
+    legs?: Array<{ departure_airport?: string; arrival_airport?: string }>;
+    departure_airport?: string;
+    destination_airport?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      source: 'AIRFIELD_WORKER' | 'SUPABASE_AIRPORTS';
+      classification: RouteClassification;
+    }>('/airports/classify', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getBases: () => request<Array<ResourceControls<OperatingBase>>>('/bases'),
   submitBase: (body: {
     airport_icao: string;
+    airport_iata?: string;
     airport_name: string;
     country: string;
     jurisdiction: string;

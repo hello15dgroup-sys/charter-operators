@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Building, KeyRound, Lock, Mail, ShieldAlert, UserPlus, Users } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Building, Globe2, KeyRound, Lock, Mail, Plus, ShieldAlert, Trash2, UserPlus, Users } from 'lucide-react';
+import { AirportSearchInput } from '../components/AirportSearchInput';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import {
   AuthoritativeStateText,
@@ -12,8 +13,10 @@ import {
 } from '../lib/plainLanguage';
 import type {
   ActiveSessionRecord,
+  AirportLookupItem,
   ClosureStatusInfo,
   MemberItem,
+  OperatingRegionAirport,
   OperatorRole,
   OrganisationProfile,
 } from '../types/occ';
@@ -53,6 +56,37 @@ const ROLES: OperatorRole[] = [
   'READ_ONLY',
 ];
 
+function deriveOperatingRegions(org: OrganisationProfile): OperatingRegionAirport[] {
+  if (Array.isArray(org.operating_regions) && org.operating_regions.length > 0) {
+    return org.operating_regions.map((r) => ({
+      icao_code: String(r.icao_code || '').trim().toUpperCase(),
+      iata_code: r.iata_code ? String(r.iata_code).trim().toUpperCase() : null,
+      airport_name: String(r.airport_name || '').trim(),
+      city: r.city || null,
+      country: r.country || null,
+    }));
+  }
+  if (Array.isArray(org.operating_jurisdictions) && org.operating_jurisdictions.length > 0) {
+    return org.operating_jurisdictions
+      .map((raw) => String(raw || '').trim())
+      .filter(Boolean)
+      .map((entry) => {
+        const split = entry.split(/\s+[—-]\s+/);
+        if (split.length >= 2) {
+          return {
+            icao_code: split[0].trim().toUpperCase(),
+            airport_name: split.slice(1).join(' — ').trim(),
+          };
+        }
+        return {
+          icao_code: entry.toUpperCase(),
+          airport_name: entry,
+        };
+      });
+  }
+  return [];
+}
+
 export const CompanyView: React.FC<CompanyViewProps> = ({
   organisation,
   currentUserEmail,
@@ -81,6 +115,24 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
   const [businessEmail, setBusinessEmail] = useState(organisation.business_email);
   const [businessPhone, setBusinessPhone] = useState(organisation.business_phone);
   const [aocNumber, setAocNumber] = useState(organisation.aoc_number);
+  const [operatingRegions, setOperatingRegions] = useState<OperatingRegionAirport[]>(() =>
+    deriveOperatingRegions(organisation),
+  );
+  const [showManualRegion, setShowManualRegion] = useState(false);
+  const [manualRegionIcao, setManualRegionIcao] = useState('');
+  const [manualRegionName, setManualRegionName] = useState('');
+  const [manualRegionCountry, setManualRegionCountry] = useState('');
+
+  useEffect(() => {
+    setTradingName(organisation.trading_name);
+    setCountry(organisation.incorporation_country);
+    setRegAddress(organisation.registered_address);
+    setOpsAddress(organisation.operational_address);
+    setBusinessEmail(organisation.business_email);
+    setBusinessPhone(organisation.business_phone);
+    setAocNumber(organisation.aoc_number);
+    setOperatingRegions(deriveOperatingRegions(organisation));
+  }, [organisation]);
 
   const [newLoginEmail, setNewLoginEmail] = useState('');
   const [emailConfirmPassword, setEmailConfirmPassword] = useState('');
@@ -102,6 +154,44 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
   const canCloseAccount = permissions.includes('REQUEST_CLOSURE');
 
   const displayName = getDisplayCompanyName(organisation.legal_name, organisation.trading_name);
+  const savedRegions = deriveOperatingRegions(organisation);
+  const regionsDirty =
+    JSON.stringify(operatingRegions.map((r) => `${r.icao_code}:${r.airport_name}`)) !==
+    JSON.stringify(savedRegions.map((r) => `${r.icao_code}:${r.airport_name}`));
+
+  const handleAddLookupAirport = (airport: AirportLookupItem) => {
+    const icao = airport.icao_code.trim().toUpperCase();
+    if (!icao || operatingRegions.some((r) => r.icao_code === icao)) return;
+    setOperatingRegions((prev) => [
+      ...prev,
+      {
+        icao_code: icao,
+        iata_code: airport.iata_code,
+        airport_name: airport.name,
+        city: airport.city,
+        country: airport.country,
+      },
+    ]);
+  };
+
+  const handleAddManualRegion = () => {
+    const icao = manualRegionIcao.trim().toUpperCase();
+    const name = manualRegionName.trim();
+    if (icao.length < 3 || !name) return;
+    if (operatingRegions.some((r) => r.icao_code === icao)) return;
+    setOperatingRegions((prev) => [
+      ...prev,
+      {
+        icao_code: icao,
+        airport_name: name,
+        country: manualRegionCountry.trim().toUpperCase() || null,
+      },
+    ]);
+    setManualRegionIcao('');
+    setManualRegionName('');
+    setManualRegionCountry('');
+    setShowManualRegion(false);
+  };
 
   return (
     <div className="space-y-6">
@@ -138,6 +228,14 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
             <div className="text-[#9E9CB5]">Authorised representatives</div>
             <div className="text-white mt-0.5">
               {organisation.authorised_representatives.join(', ') || 'Pending'}
+            </div>
+          </div>
+          <div className="md:col-span-3 pt-3 border-t border-white/10">
+            <div className="text-[#9E9CB5]">Region of operation (Airports)</div>
+            <div className="text-white mt-1">
+              {savedRegions.length > 0
+                ? savedRegions.map((r) => `${r.icao_code} — ${r.airport_name}`).join(' · ')
+                : 'Not yet configured'}
             </div>
           </div>
         </NeoInset>
@@ -199,15 +297,146 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-[#9E9CB5]">
-            Business phone:{' '}
-            <input
-              value={businessPhone}
-              onChange={(e) => setBusinessPhone(e.target.value)}
-              disabled={!canEditOrg}
-              className="ml-2 bg-[#09090D] border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white font-mono-tabular disabled:opacity-50"
+        {/* Region of Operation (Identified by Airport ICAO Code + Name) */}
+        <div className="pt-4 border-t border-white/10 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-medium text-white flex items-center gap-2">
+                <Globe2 className="w-3.5 h-3.5 text-sky-300" />
+                <span>Region of Operation (Airports)</span>
+              </h3>
+              <p className="text-[11px] text-[#9E9CB5] mt-0.5">
+                Identify every operating airfield by ICAO code and airport name for dispatch and charter matching.
+              </p>
+            </div>
+            {canEditOrg && (
+              <button
+                type="button"
+                onClick={() => setShowManualRegion((v) => !v)}
+                className="text-[11px] text-sky-300 hover:text-sky-200 transition-colors whitespace-nowrap shrink-0"
+              >
+                {showManualRegion ? 'Hide manual entry' : '+ Enter ICAO manually'}
+              </button>
+            )}
+          </div>
+
+          {canEditOrg && (
+            <AirportSearchInput
+              placeholder="Search airfield by ICAO, IATA, airport name, or city (min 2 chars)..."
+              clearOnSelect
+              excludeIcaoCodes={operatingRegions.map((r) => r.icao_code)}
+              onSelect={handleAddLookupAirport}
             />
+          )}
+
+          {canEditOrg && showManualRegion && (
+            <NeoInset className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-center">
+              <input
+                value={manualRegionIcao}
+                onChange={(e) => setManualRegionIcao(e.target.value.toUpperCase())}
+                maxLength={6}
+                placeholder="ICAO (e.g. DNMM)"
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
+              />
+              <input
+                value={manualRegionName}
+                onChange={(e) => setManualRegionName(e.target.value)}
+                placeholder="Full airport name"
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white sm:col-span-2"
+              />
+              <div className="flex gap-2">
+                <input
+                  value={manualRegionCountry}
+                  onChange={(e) => setManualRegionCountry(e.target.value.toUpperCase())}
+                  maxLength={3}
+                  placeholder="Country"
+                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase w-24"
+                />
+                <LiquidGlassButton
+                  mode="blue"
+                  size="xs"
+                  disabled={manualRegionIcao.trim().length < 3 || !manualRegionName.trim()}
+                  onClick={handleAddManualRegion}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </LiquidGlassButton>
+              </div>
+            </NeoInset>
+          )}
+
+          {operatingRegions.length === 0 ? (
+            <NeoInset className="text-xs text-[#9E9CB5]">
+              No operating airports added yet. Search by ICAO code or airport name above to set your region of operation.
+            </NeoInset>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {operatingRegions.map((region) => {
+                const meta = [
+                  region.iata_code ? `IATA ${region.iata_code}` : null,
+                  region.city,
+                  region.country,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+
+                return (
+                  <div
+                    key={region.icao_code}
+                    className="bg-[#09090D] border border-white/10 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-display-syncopate text-sky-300 shrink-0">
+                          {region.icao_code}
+                        </span>
+                        <span className="text-slate-500">—</span>
+                        <span className="text-white font-medium truncate">
+                          {region.airport_name}
+                        </span>
+                      </div>
+                      {meta && (
+                        <div className="text-[11px] text-[#9E9CB5] font-mono-tabular truncate">
+                          {meta}
+                        </div>
+                      )}
+                    </div>
+                    {canEditOrg && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOperatingRegions((prev) =>
+                            prev.filter((item) => item.icao_code !== region.icao_code),
+                          )
+                        }
+                        aria-label={`Remove ${region.icao_code}`}
+                        className="text-xs text-rose-300 hover:text-rose-200 transition-colors flex items-center gap-1 shrink-0 whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[#9E9CB5]">
+            <div>
+              Business phone:{' '}
+              <input
+                value={businessPhone}
+                onChange={(e) => setBusinessPhone(e.target.value)}
+                disabled={!canEditOrg}
+                className="ml-2 bg-[#09090D] border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white font-mono-tabular disabled:opacity-50"
+              />
+            </div>
+            {regionsDirty && (
+              <span className="text-amber-300">Unsaved airport changes</span>
+            )}
           </div>
           <LiquidGlassButton
             mode={canEditOrg ? 'blue' : 'locked'}
@@ -221,6 +450,10 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
                 business_email: businessEmail,
                 business_phone: businessPhone,
                 aoc_number: aocNumber,
+                operating_regions: operatingRegions,
+                operating_jurisdictions: operatingRegions.map(
+                  (r) => `${r.icao_code} — ${r.airport_name}`,
+                ),
               })
             }
           >

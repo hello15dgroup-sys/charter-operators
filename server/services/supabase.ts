@@ -25,6 +25,15 @@ export function getSupabaseServiceKey(): string {
   ).trim();
 }
 
+export function getSupabasePublicKey(): string {
+  return (
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    'sb_publishable_fmCwwyGOguTjtD7z0CO62Q_6yVE_XDh'
+  ).trim();
+}
+
 export function isSupabaseConfigured(): boolean {
   const url = getSupabaseUrl();
   const key = getSupabaseServiceKey();

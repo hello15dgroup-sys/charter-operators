@@ -30,6 +30,8 @@ import {
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 import {
   isMailerConfigured,
+  notifyOperatorByOrganisation,
+  sendOperatorCommunicationEmail,
   sendPasswordResetEmail,
   sendTeamInvitationEmail,
   sendVerificationEmail,
@@ -40,6 +42,11 @@ import {
   syncExternalAccessCodeEmailChange,
   syncExternalAccessCodeRedemption,
 } from '../services/operatorAccessCodes.ts';
+import {
+  classifyRoute,
+  resolveAirportByCode,
+  searchAirports,
+} from '../services/airfields.ts';
 import { isSupabaseConfigured } from '../services/supabase.ts';
 import {
   aircraftDocumentUploadHandler,
@@ -370,6 +377,7 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     website: '',
     aoc_number: 'PENDING',
     operating_jurisdictions: [],
+    operating_regions: [],
     authorised_representatives: [fullName],
     beneficial_owners_summary: 'Pending OFIC KYC disclosure',
     standing: 'ONBOARDING',
@@ -446,6 +454,30 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     resulting_state: 'ACTIVE_SESSION',
     outcome: 'SUCCESS',
     failure_reason: null,
+  });
+
+  await notifyOperatorByOrganisation({
+    organisationId: orgId,
+    preferredEmails: [email],
+    title: 'Welcome to 15D Wings Operators Command Center',
+    subject: `15D Wings OCC — Operator Workspace Activated (${legalName})`,
+    summaryLines: [
+      `Your airline operator workspace for ${legalName} has been provisioned and activated via access code ${match.record.code}.`,
+      'Complete your AOC compliance profile, operating bases, fleet registrations, and corporate KYC to unlock charter dispatch.',
+    ],
+    details: [
+      { label: 'Organisation', value: legalName },
+      { label: 'Onboarding Email', value: email },
+      { label: 'Access Code', value: match.record.code },
+      { label: 'Standing', value: 'ONBOARDING' },
+    ],
+    ctaLabel: 'Open Command Center',
+    ctaPath: '/',
+    template: 'ONBOARDING_WELCOME',
+    metadata: {
+      organisation_id: orgId,
+      access_code: match.record.code,
+    },
   });
 
   const token = issueSessionToken(userId, orgId, req.headers['user-agent']);
@@ -538,6 +570,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     website: '',
     aoc_number: 'PENDING',
     operating_jurisdictions: [],
+    operating_regions: [],
     authorised_representatives: [fullName],
     beneficial_owners_summary: 'Pending OFIC KYC disclosure',
     standing: 'ONBOARDING',
@@ -929,6 +962,29 @@ operatorRouter.post('/auth/change-email', async (req: AuthenticatedRequest, res)
     failure_reason: null,
   });
 
+  await sendOperatorCommunicationEmail({
+    to: [newEmail, previousEmail],
+    title: 'Sign-In Email Address Updated',
+    subject: '15D Wings OCC — Operator Sign-In Email Updated',
+    greetingName: org?.legal_name || user.full_name,
+    summaryLines: [
+      `The sign-in email for your 15D Wings OCC operator account has been updated from ${previousEmail} to ${newEmail}.`,
+      'If you did not authorise this change, contact 15D Operations Support immediately.',
+    ],
+    details: [
+      { label: 'Previous Email', value: previousEmail },
+      { label: 'New Sign-In Email', value: newEmail },
+      { label: 'Organisation', value: org?.legal_name || 'Operator Workspace' },
+    ],
+    ctaLabel: 'Open Security Settings',
+    ctaPath: '/',
+    template: 'SIGNIN_EMAIL_UPDATED',
+    metadata: {
+      organisation_id: auth.organisationId,
+      user_id: user.id,
+    },
+  });
+
   sendSuccess(
     res,
     200,
@@ -941,7 +997,7 @@ operatorRouter.post('/auth/change-email', async (req: AuthenticatedRequest, res)
   );
 });
 
-operatorRouter.post('/auth/set-password', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   const user = store.users.find((u) => u.id === auth.userId);
   if (!user) {
@@ -992,6 +1048,24 @@ operatorRouter.post('/auth/set-password', (req: AuthenticatedRequest, res) => {
     resulting_state: 'PASSWORD_SET',
     outcome: 'SUCCESS',
     failure_reason: null,
+  });
+
+  await notifyOperatorByOrganisation({
+    organisationId: auth.organisationId,
+    preferredEmails: [user.email],
+    title: 'Operator Password Configured',
+    subject: '15D Wings OCC — Account Password Updated',
+    summaryLines: [
+      `The sign-in password for ${user.email} has been ${hasPasswordConfigured ? 'updated' : 'configured'}.`,
+    ],
+    details: [
+      { label: 'Account', value: user.email },
+      { label: 'Status', value: 'PASSWORD_SET' },
+    ],
+    ctaLabel: 'Open Command Center',
+    ctaPath: '/',
+    template: 'PASSWORD_UPDATED',
+    metadata: { user_id: user.id },
   });
 
   sendSuccess(res, 200, { password_configured: true }, req.requestId);
@@ -1088,7 +1162,40 @@ const patchOrgHandler = (req: AuthenticatedRequest, res: Response) => {
       org[key] = req.body[key].trim();
     }
   }
-  if (Array.isArray(req.body?.operating_jurisdictions)) {
+  if (Array.isArray(req.body?.operating_regions)) {
+    const seenCodes = new Set<string>();
+    const normalizedRegions: Array<{
+      icao_code: string;
+      iata_code?: string | null;
+      airport_name: string;
+      city?: string | null;
+      country?: string | null;
+    }> = [];
+    for (const entry of req.body.operating_regions) {
+      if (!entry || typeof entry !== 'object') continue;
+      const icaoCode = String((entry as Record<string, unknown>).icao_code || '')
+        .trim()
+        .toUpperCase();
+      const airportName = String((entry as Record<string, unknown>).airport_name || '').trim();
+      if (icaoCode.length < 2 || !airportName) continue;
+      if (seenCodes.has(icaoCode)) continue;
+      seenCodes.add(icaoCode);
+      const iataRaw = (entry as Record<string, unknown>).iata_code;
+      const cityRaw = (entry as Record<string, unknown>).city;
+      const countryRaw = (entry as Record<string, unknown>).country;
+      normalizedRegions.push({
+        icao_code: icaoCode,
+        iata_code: iataRaw ? String(iataRaw).trim().toUpperCase() : null,
+        airport_name: airportName,
+        city: cityRaw ? String(cityRaw).trim() : null,
+        country: countryRaw ? String(countryRaw).trim().toUpperCase() : null,
+      });
+    }
+    org.operating_regions = normalizedRegions;
+    org.operating_jurisdictions = normalizedRegions.map(
+      (r) => `${r.icao_code} — ${r.airport_name}`,
+    );
+  } else if (Array.isArray(req.body?.operating_jurisdictions)) {
     org.operating_jurisdictions = req.body.operating_jurisdictions.map(String);
   }
   org.updated_at = new Date().toISOString();
@@ -1114,6 +1221,53 @@ operatorRouter.get('/organisation', getOrgHandler);
 operatorRouter.patch('/organisation', patchOrgHandler);
 operatorRouter.get('/profile', getOrgHandler);
 operatorRouter.patch('/profile', patchOrgHandler);
+
+// Airfields & Region-of-Operation Airport Lookup (Airfield Worker / Supabase public.airports)
+operatorRouter.get('/airports/search', async (req: AuthenticatedRequest, res) => {
+  const q = String(req.query?.q || '').trim();
+  if (q.length < 2) {
+    sendSuccess(
+      res,
+      200,
+      {
+        query: q,
+        source: 'SUPABASE_AIRPORTS',
+        items: [],
+        by_code: {},
+      },
+      req.requestId,
+    );
+    return;
+  }
+
+  try {
+    const result = await searchAirports(q);
+    sendSuccess(res, 200, result, req.requestId);
+  } catch (err) {
+    sendError(
+      res,
+      502,
+      'AIRPORT_LOOKUP_FAILED',
+      err instanceof Error ? err.message : 'Unable to query airport directory.',
+      req.requestId,
+    );
+  }
+});
+
+operatorRouter.post('/airports/classify', async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await classifyRoute(req.body || {});
+    sendSuccess(res, 200, result, req.requestId);
+  } catch (err) {
+    sendError(
+      res,
+      502,
+      'ROUTE_CLASSIFICATION_FAILED',
+      err instanceof Error ? err.message : 'Unable to classify route jurisdiction.',
+      req.requestId,
+    );
+  }
+});
 
 // Organisation Users & Memberships (§18.3)
 const listMembersHandler = (req: AuthenticatedRequest, res: Response) => {
@@ -1526,7 +1680,7 @@ operatorRouter.get('/bases', (req: AuthenticatedRequest, res) => {
   sendSuccess(res, 200, items, req.requestId);
 });
 
-operatorRouter.post('/bases', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/bases', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'MANAGE_BASES')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit bases.', req.requestId);
@@ -1537,14 +1691,28 @@ operatorRouter.post('/bases', (req: AuthenticatedRequest, res) => {
     sendError(res, 400, 'INVALID_ICAO_CODE', 'Valid 4-letter ICAO code is required.', req.requestId);
     return;
   }
+
+  let resolvedName = String(req.body?.airport_name || '').trim();
+  let resolvedIata = String(req.body?.airport_iata || '').trim().toUpperCase();
+  let resolvedCountry = String(req.body?.country || '').trim();
+
+  if (!resolvedName || !resolvedCountry || !resolvedIata) {
+    const matched = await resolveAirportByCode(icao);
+    if (matched) {
+      if (!resolvedName) resolvedName = matched.name;
+      if (!resolvedIata && matched.iata_code) resolvedIata = matched.iata_code;
+      if (!resolvedCountry && matched.country) resolvedCountry = matched.country;
+    }
+  }
+
   const now = new Date().toISOString();
   const base = {
     id: `base_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: auth.organisationId,
     airport_icao: icao,
-    airport_iata: String(req.body?.airport_iata || icao.slice(1, 4)).toUpperCase(),
-    airport_name: String(req.body?.airport_name || `${icao} Airport`),
-    country: String(req.body?.country || 'International'),
+    airport_iata: resolvedIata || icao.slice(1, 4),
+    airport_name: resolvedName || `${icao} Airport`,
+    country: resolvedCountry || 'International',
     jurisdiction: String(req.body?.jurisdiction || 'ICAO'),
     base_type: req.body?.base_type || 'SECONDARY',
     operational_contact: req.body?.operational_contact || {
@@ -1801,7 +1969,7 @@ operatorRouter.get('/missions/engagements', (req: AuthenticatedRequest, res) => 
   sendSuccess(res, 200, items, req.requestId);
 });
 
-operatorRouter.post('/missions/offers/:offer_id/quote', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/missions/offers/:offer_id/quote', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_QUOTE')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit mission quotes.', req.requestId);
@@ -1869,6 +2037,26 @@ operatorRouter.post('/missions/offers/:offer_id/quote', (req: AuthenticatedReque
     failure_reason: null,
   });
 
+  await notifyOperatorByOrganisation({
+    organisationId: auth.organisationId,
+    title: `Mission Quote Submitted: ${msn.mission_reference}`,
+    subject: `15D Wings OCC — Quote v${msn.quotes.length} Submitted (${msn.mission_reference})`,
+    summaryLines: [
+      `Quote v${msn.quotes.length} for mission ${msn.mission_reference} (${msn.departure_airport} → ${msn.arrival_airport}) has been logged with ${ac.registration}.`,
+    ],
+    details: [
+      { label: 'Mission Reference', value: msn.mission_reference },
+      { label: 'Route', value: `${msn.departure_airport} → ${msn.arrival_airport}` },
+      { label: 'Aircraft', value: ac.registration },
+      { label: 'Quoted Amount', value: `${quotedAmount} ${msn.currency}` },
+      { label: 'Submitted By', value: auth.fullName },
+    ],
+    ctaLabel: 'Open Missions Desk',
+    ctaPath: '/',
+    template: 'MISSION_QUOTE_SUBMITTED',
+    metadata: { mission_id: msn.id, mission_reference: msn.mission_reference },
+  });
+
   const body = {
     success: true,
     data: envelopeMission(msn, auth),
@@ -1892,7 +2080,7 @@ operatorRouter.post('/missions/offers/:offer_id/availability', (req: Authenticat
   sendSuccess(res, 200, envelopeMission(msn, auth), req.requestId);
 });
 
-operatorRouter.post('/missions/engagements/:engagement_id/acknowledge', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/missions/engagements/:engagement_id/acknowledge', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'ACKNOWLEDGE_MISSION')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot acknowledge engagements.', req.requestId);
@@ -1954,6 +2142,26 @@ operatorRouter.post('/missions/engagements/:engagement_id/acknowledge', (req: Au
     failure_reason: null,
   });
 
+  await notifyOperatorByOrganisation({
+    organisationId: auth.organisationId,
+    title: `Mission Accepted: ${msn.mission_reference}`,
+    subject: `15D Wings OCC — Mission ${msn.mission_reference} Accepted (${ac.registration})`,
+    summaryLines: [
+      `Engagement for mission ${msn.mission_reference} (${msn.departure_airport} → ${msn.arrival_airport}) has been acknowledged and accepted with ${ac.registration}.`,
+    ],
+    details: [
+      { label: 'Mission Reference', value: msn.mission_reference },
+      { label: 'Route', value: `${msn.departure_airport} → ${msn.arrival_airport}` },
+      { label: 'Assigned Aircraft', value: ac.registration },
+      { label: 'Commercial Rate', value: `${msn.disclosed_commercial_amount} ${msn.currency}` },
+      { label: 'Confirmed By', value: auth.fullName },
+    ],
+    ctaLabel: 'Open Active Mission',
+    ctaPath: '/',
+    template: 'MISSION_ACCEPTED',
+    metadata: { mission_id: msn.id, mission_reference: msn.mission_reference },
+  });
+
   const body = {
     success: true,
     data: envelopeMission(msn, auth),
@@ -1963,7 +2171,7 @@ operatorRouter.post('/missions/engagements/:engagement_id/acknowledge', (req: Au
   res.status(200).json(body);
 });
 
-operatorRouter.post('/missions/engagements/:engagement_id/decline', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/missions/engagements/:engagement_id/decline', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'ACKNOWLEDGE_MISSION')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot decline engagements.', req.requestId);
@@ -2005,6 +2213,25 @@ operatorRouter.post('/missions/engagements/:engagement_id/decline', (req: Authen
     resulting_state: 'DECLINED',
     outcome: 'SUCCESS',
     failure_reason: null,
+  });
+
+  await notifyOperatorByOrganisation({
+    organisationId: auth.organisationId,
+    title: `Mission Offer Declined: ${msn.mission_reference}`,
+    subject: `15D Wings OCC — Mission ${msn.mission_reference} Declined`,
+    summaryLines: [
+      `Mission offer ${msn.mission_reference} (${msn.departure_airport} → ${msn.arrival_airport}) was declined and released back to 15D dispatch rotation.`,
+    ],
+    details: [
+      { label: 'Mission Reference', value: msn.mission_reference },
+      { label: 'Route', value: `${msn.departure_airport} → ${msn.arrival_airport}` },
+      { label: 'Reason Code', value: msn.decline_reason_code },
+      { label: 'Declined By', value: auth.fullName },
+    ],
+    ctaLabel: 'Open Missions Desk',
+    ctaPath: '/',
+    template: 'MISSION_DECLINED',
+    metadata: { mission_id: msn.id, mission_reference: msn.mission_reference },
   });
 
   const body = {
@@ -2108,7 +2335,7 @@ operatorRouter.post('/missions/:mission_reference/execution-events', (req: Authe
   sendSuccess(res, 201, envelopeMission(msn, auth), req.requestId);
 });
 
-operatorRouter.post('/missions/:mission_reference/incidents', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/missions/:mission_reference/incidents', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   const msn = store.missions.find(
     (m) =>
@@ -2136,6 +2363,25 @@ operatorRouter.post('/missions/:mission_reference/incidents', (req: Authenticate
     timestamp: now,
     event: `Incident reported (${inc.incident_type}); Pivot continuity state moved to UNDER_REVIEW.`,
     actor: auth.fullName,
+  });
+  await notifyOperatorByOrganisation({
+    organisationId: auth.organisationId,
+    title: `Mission Incident Alert: ${msn.mission_reference}`,
+    subject: `15D Wings OCC — Mission Incident Reported (${msn.mission_reference})`,
+    summaryLines: [
+      `An operational incident (${inc.incident_type}, severity ${inc.severity}) has been reported on mission ${msn.mission_reference}. Pivot continuity recovery assessment is underway.`,
+    ],
+    details: [
+      { label: 'Mission Reference', value: msn.mission_reference },
+      { label: 'Incident Type', value: inc.incident_type },
+      { label: 'Severity', value: inc.severity },
+      { label: 'Reason', value: inc.reason },
+      { label: 'Reported By', value: auth.fullName },
+    ],
+    ctaLabel: 'Open Pivot Recovery Console',
+    ctaPath: '/',
+    template: 'MISSION_INCIDENT_REPORTED',
+    metadata: { mission_id: msn.id, incident_id: inc.id },
   });
   sendSuccess(res, 201, envelopeMission(msn, auth), req.requestId);
 });
@@ -2519,7 +2765,7 @@ operatorRouter.get('/financial/withdrawals', (req: AuthenticatedRequest, res) =>
   sendSuccess(res, 200, items, req.requestId);
 });
 
-operatorRouter.post('/financial/withdrawals', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/financial/withdrawals', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'REQUEST_WITHDRAWAL')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot request withdrawals.', req.requestId);
@@ -2622,6 +2868,26 @@ operatorRouter.post('/financial/withdrawals', (req: AuthenticatedRequest, res) =
     resulting_state: 'RESERVED',
     outcome: 'SUCCESS',
     failure_reason: null,
+  });
+
+  await notifyOperatorByOrganisation({
+    organisationId: auth.organisationId,
+    title: `Withdrawal Request Reserved (${amountStr} ${dest.currency})`,
+    subject: `15D Wings OCC — Withdrawal Request ${wdId} (${amountStr} ${dest.currency})`,
+    summaryLines: [
+      `Your withdrawal request (${wdId}) for ${amountStr} ${dest.currency} to ${dest.label} (${dest.account_identifier_masked}) has been validated and funds reserved.`,
+    ],
+    details: [
+      { label: 'Withdrawal ID', value: wdId },
+      { label: 'Amount', value: `${amountStr} ${dest.currency}` },
+      { label: 'Destination', value: `${dest.label} (${dest.account_identifier_masked})` },
+      { label: 'Status', value: withdrawal.status },
+      { label: 'Requested By', value: auth.fullName },
+    ],
+    ctaLabel: 'Open Financial Treasury',
+    ctaPath: '/',
+    template: 'WITHDRAWAL_REQUESTED',
+    metadata: { withdrawal_id: wdId },
   });
 
   const body = {
@@ -2787,7 +3053,7 @@ operatorRouter.get('/account/closure-status', (req: AuthenticatedRequest, res) =
   );
 });
 
-operatorRouter.post('/account/closure-requests', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/account/closure-requests', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'REQUEST_CLOSURE')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Only Organisation Owner can request closure.', req.requestId);
@@ -2823,6 +3089,26 @@ operatorRouter.post('/account/closure-requests', (req: AuthenticatedRequest, res
     resulting_state: org.closure_status,
     outcome: 'SUCCESS',
     failure_reason: null,
+  });
+
+  await notifyOperatorByOrganisation({
+    organisationId: org.id,
+    title: 'Operator Account Closure Request Logged',
+    subject: `15D Wings OCC — Account Closure Request (${org.closure_status})`,
+    summaryLines: [
+      `An account closure request for ${org.legal_name} has been submitted with status ${org.closure_status}.`,
+    ],
+    details: [
+      { label: 'Organisation', value: org.legal_name },
+      { label: 'Closure Status', value: org.closure_status },
+      { label: 'Reason', value: org.closure_reason },
+      { label: 'Requested Effective Date', value: org.closure_requested_effective_date },
+      ...(blockers.length > 0 ? [{ label: 'Open Blockers', value: blockers.join('; ') }] : []),
+    ],
+    ctaLabel: 'Open Closure Lifecycle',
+    ctaPath: '/',
+    template: 'ACCOUNT_CLOSURE_REQUESTED',
+    metadata: { organisation_id: org.id, closure_status: org.closure_status },
   });
 
   sendSuccess(

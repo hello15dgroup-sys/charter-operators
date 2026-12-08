@@ -57,6 +57,37 @@ export interface AuthConfigResponse {
   storage_ready: boolean;
 }
 
+export interface OperatingRegionAirport {
+  icao_code: string;
+  iata_code?: string | null;
+  airport_name: string;
+  city?: string | null;
+  country?: string | null;
+}
+
+export interface AirportLookupItem {
+  code: string;
+  icao_code: string;
+  iata_code: string | null;
+  ident: string | null;
+  gps_code: string | null;
+  name: string;
+  city: string | null;
+  country: string | null;
+  lat: number | null;
+  lon: number | null;
+  type: string | null;
+  label: string;
+}
+
+export interface RouteClassification {
+  jurisdiction_type: 'DOMESTIC' | 'INTERNATIONAL' | 'UNKNOWN';
+  permit_required: boolean;
+  permit_deadline_hours: number;
+  detected_countries_count: number;
+  sovereign_countries: string[];
+}
+
 export interface OrganisationProfile {
   id: string;
   uuid?: string;
@@ -71,6 +102,7 @@ export interface OrganisationProfile {
   website: string;
   aoc_number: string;
   operating_jurisdictions: string[];
+  operating_regions?: OperatingRegionAirport[];
   authorised_representatives: string[];
   beneficial_owners_summary: string;
   standing: string;
@@ -442,7 +474,10 @@ export interface MissionEngagement {
   organisation_id: string;
   mission_reference: string;
   departure_airport: string;
+  departure_airport_name?: string;
   arrival_airport: string;
+  arrival_airport_name?: string;
+  route_classification?: RouteClassification;
   aircraft_category: string;
   passenger_count: number;
   departure_date: string;

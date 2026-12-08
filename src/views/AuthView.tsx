@@ -7,18 +7,14 @@ import {
   Lock,
   Mail,
   Plane,
-  ShieldCheck,
-  UserPlus,
 } from 'lucide-react';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import { NeoCard, NeoInset } from '../components/NeumorphicPrimitives';
 import { ApiError, occApi } from '../lib/api';
 import { friendlyAccessCodeError } from '../lib/plainLanguage';
-import type { AuthConfigResponse } from '../types/occ';
 
 interface AuthViewProps {
-  authConfig: AuthConfigResponse;
-  initialMode?: 'paired' | 'login' | 'register' | 'verify' | 'reset' | 'bootstrap';
+  initialMode?: 'paired' | 'login' | 'register' | 'verify' | 'reset';
   initialEmail?: string;
   initialToken?: string;
   initialAccessCode?: string;
@@ -26,23 +22,21 @@ interface AuthViewProps {
 }
 
 export const AuthView: React.FC<AuthViewProps> = ({
-  authConfig,
   initialMode,
   initialEmail = '',
   initialToken = '',
   initialAccessCode = '',
   onAuthenticated,
 }) => {
-  const resolvedDefaultMode: 'paired' | 'login' | 'verify' | 'reset' | 'bootstrap' | 'handoff' =
+  const resolvedDefaultMode: 'paired' | 'login' | 'verify' | 'reset' | 'handoff' =
     initialMode === 'verify' ||
     initialMode === 'reset' ||
-    initialMode === 'bootstrap' ||
     initialMode === 'login'
       ? initialMode
       : 'paired';
 
   const [mode, setMode] = useState<
-    'paired' | 'login' | 'verify' | 'reset' | 'bootstrap' | 'handoff'
+    'paired' | 'login' | 'verify' | 'reset' | 'handoff'
   >(resolvedDefaultMode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,12 +74,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [resetEmail, setResetEmail] = useState('');
   const [resetToken, setResetToken] = useState(initialToken);
   const [newPassword, setNewPassword] = useState('');
-
-  // First-Run Platform Admin Bootstrap (secondary setup option)
-  const [bootName, setBootName] = useState('');
-  const [bootEmail, setBootEmail] = useState('');
-  const [bootPassword, setBootPassword] = useState('');
-  const [bootConfirm, setBootConfirm] = useState('');
 
   useEffect(() => {
     if (initialMode === 'verify' && initialEmail && initialToken) {
@@ -327,33 +315,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   }
 
-  async function handleBootstrap(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setNotice(null);
-    if (bootPassword !== bootConfirm) {
-      setError('Passwords do not match.');
-      return;
-    }
-    if (bootPassword.length < 8) {
-      setError('Please choose a password with at least 8 characters.');
-      return;
-    }
-    setBusy(true);
-    try {
-      await occApi.bootstrapPlatformAdmin({
-        email: bootEmail.trim(),
-        full_name: bootName.trim(),
-        password: bootPassword,
-      });
-      await onAuthenticated();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Setup could not be completed.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <div className="min-h-screen bg-[#09090D] text-[#F8FAFC] flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-xl space-y-5">
@@ -406,21 +367,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   <span>Password Sign In</span>
                 </LiquidGlassButton>
               </div>
-
-              {authConfig.needs_bootstrap && (
-                <LiquidGlassButton
-                  mode={mode === 'bootstrap' ? 'emerald' : 'locked'}
-                  size="xs"
-                  onClick={() => {
-                    setError(null);
-                    setNotice(null);
-                    setMode('bootstrap');
-                  }}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Controller Setup</span>
-                </LiquidGlassButton>
-              )}
             </div>
           )}
 
@@ -850,59 +796,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 </form>
               )}
             </div>
-          )}
-
-          {/* First-Run Platform Admin Bootstrap (secondary button so operator paired login stays front-and-center) */}
-          {mode === 'bootstrap' && authConfig.needs_bootstrap && (
-            <form onSubmit={handleBootstrap} className="space-y-4">
-              <div>
-                <div className="text-xs font-medium text-white">
-                  Claim 15D Platform Controller Account
-                </div>
-                <p className="text-xs text-[#9E9CB5] mt-1">
-                  One-time setup for the 15D Platform team to manage compliance reviews, issue invitation codes, and publish missions.
-                </p>
-              </div>
-              <NeoInset className="space-y-3">
-                <input
-                  required
-                  value={bootName}
-                  onChange={(e) => setBootName(e.target.value)}
-                  placeholder="Controller full name"
-                  className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                />
-                <input
-                  required
-                  type="email"
-                  value={bootEmail}
-                  onChange={(e) => setBootEmail(e.target.value)}
-                  placeholder="Controller email"
-                  className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                />
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <input
-                    required
-                    type="password"
-                    value={bootPassword}
-                    onChange={(e) => setBootPassword(e.target.value)}
-                    placeholder="Password (min 8 chars)"
-                    className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                  />
-                  <input
-                    required
-                    type="password"
-                    value={bootConfirm}
-                    onChange={(e) => setBootConfirm(e.target.value)}
-                    placeholder="Confirm password"
-                    className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                  />
-                </div>
-              </NeoInset>
-              <LiquidGlassButton mode="emerald" type="submit" disabled={busy}>
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>{busy ? 'Creating account...' : 'Create Controller & Continue'}</span>
-              </LiquidGlassButton>
-            </form>
           )}
         </NeoCard>
       </div>

@@ -125,6 +125,22 @@ export const CommandDeckView: React.FC<CommandDeckViewProps> = ({
             <span>·</span>
             <AuthoritativeStateText status={onboarding.organisation_standing} />
           </div>
+          {((organisation.operating_regions && organisation.operating_regions.length > 0) ||
+            organisation.operating_jurisdictions.length > 0) && (
+            <div className="text-[11px] text-[#B4B2C8] pt-0.5">
+              Operating region:{' '}
+              {organisation.operating_regions && organisation.operating_regions.length > 0
+                ? `${organisation.operating_regions
+                    .slice(0, 3)
+                    .map((r) => `${r.icao_code} — ${r.airport_name}`)
+                    .join(' · ')}${
+                    organisation.operating_regions.length > 3
+                      ? ` (+${organisation.operating_regions.length - 3} more)`
+                      : ''
+                  }`
+                : organisation.operating_jurisdictions.slice(0, 3).join(' · ')}
+            </div>
+          )}
         </div>
 
         {/* 2. Current Operator Status (Controlled Glow + Text) */}

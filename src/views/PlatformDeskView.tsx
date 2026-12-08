@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
+import { AirportSearchInput } from '../components/AirportSearchInput';
 import { DocumentIntelligenceCard } from '../components/DocumentIntelligenceCard';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import {
@@ -19,6 +20,7 @@ import {
   NeoInset,
 } from '../components/NeumorphicPrimitives';
 import { occApi } from '../lib/api';
+import type { RouteClassification } from '../types/occ';
 
 interface PlatformDeskViewProps {
   adminEmail: string;
@@ -47,10 +49,13 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
 
   // Publish mission form
   const [msnOrgId, setMsnOrgId] = useState('');
-  const [msnDep, setMsnDep] = useState('DNMM');
-  const [msnArr, setMsnArr] = useState('EGLL');
+  const [msnDep, setMsnDep] = useState('');
+  const [msnDepName, setMsnDepName] = useState('');
+  const [msnArr, setMsnArr] = useState('');
+  const [msnArrName, setMsnArrName] = useState('');
   const [msnAmount, setMsnAmount] = useState('42000');
-  const [msnCurrency, setMsnCurrency] = useState('USD');
+  const [msnCurrency] = useState('USD');
+  const [routeClassification, setRouteClassification] = useState<RouteClassification | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -70,6 +75,35 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    const dep = msnDep.trim().toUpperCase();
+    const arr = msnArr.trim().toUpperCase();
+    if (dep.length < 3 || arr.length < 3) {
+      setRouteClassification(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await occApi.classifyRoute({
+          departure_airport: dep,
+          destination_airport: arr,
+        });
+        if (!cancelled) {
+          setRouteClassification(res.classification);
+        }
+      } catch {
+        if (!cancelled) {
+          setRouteClassification(null);
+        }
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [msnDep, msnArr]);
 
   async function runAdminAction(fn: () => Promise<unknown>, successMsg: string) {
     setError(null);
@@ -450,59 +484,115 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
             </div>
 
             {data.organisations.length > 0 && (
-              <NeoInset className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-center">
-                <select
-                  value={msnOrgId}
-                  onChange={(e) => setMsnOrgId(e.target.value)}
-                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-                >
-                  {data.organisations.map((o) => (
-                    <option key={o.organisation.id} value={o.organisation.id}>
-                      {o.organisation.legal_name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={msnDep}
-                  onChange={(e) => setMsnDep(e.target.value.toUpperCase())}
-                  placeholder="From ICAO"
-                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
-                />
-                <input
-                  value={msnArr}
-                  onChange={(e) => setMsnArr(e.target.value.toUpperCase())}
-                  placeholder="To ICAO"
-                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
-                />
-                <input
-                  value={msnAmount}
-                  onChange={(e) => setMsnAmount(e.target.value)}
-                  placeholder="Offer amount"
-                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular"
-                />
-                <LiquidGlassButton
-                  mode="blue"
-                  onClick={() =>
-                    runAdminAction(
-                      () =>
-                        occApi.adminCreateMission({
-                          organisation_id: msnOrgId,
-                          departure_airport: msnDep,
-                          arrival_airport: msnArr,
-                          aircraft_category: 'HEAVY',
-                          passenger_count: 8,
-                          departure_date: new Date(Date.now() + 3 * 86400_000)
-                            .toISOString()
-                            .slice(0, 10),
-                          disclosed_commercial_amount: msnAmount,
-                          currency: msnCurrency,
-                        }),
-                      `Published charter mission ${msnDep} -> ${msnArr}.`,
-                    )
-                  }
-                >
-                  Publish Mission
-                </LiquidGlassButton>
+              <NeoInset className="space-y-3">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+                  <div className="lg:col-span-3 space-y-1">
+                    <label className="block text-[11px] text-[#9E9CB5]">Target Operator</label>
+                    <select
+                      value={msnOrgId}
+                      onChange={(e) => setMsnOrgId(e.target.value)}
+                      className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+                    >
+                      {data.organisations.map((o) => (
+                        <option key={o.organisation.id} value={o.organisation.id}>
+                          {o.organisation.legal_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="lg:col-span-3">
+                    <AirportSearchInput
+                      label="Departure Airport (ICAO + Name)"
+                      placeholder="Search departure (e.g. DNMM, Lagos)..."
+                      onSelect={(airport) => {
+                        setMsnDep(airport.icao_code);
+                        setMsnDepName(airport.name);
+                      }}
+                    />
+                  </div>
+                  <div className="lg:col-span-3">
+                    <AirportSearchInput
+                      label="Arrival Airport (ICAO + Name)"
+                      placeholder="Search arrival (e.g. EGLL, London)..."
+                      onSelect={(airport) => {
+                        setMsnArr(airport.icao_code);
+                        setMsnArrName(airport.name);
+                      }}
+                    />
+                  </div>
+                  <div className="lg:col-span-1 space-y-1">
+                    <label className="block text-[11px] text-[#9E9CB5]">Amount</label>
+                    <input
+                      value={msnAmount}
+                      onChange={(e) => setMsnAmount(e.target.value)}
+                      placeholder="Amount"
+                      className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular"
+                    />
+                  </div>
+                  <div className="lg:col-span-2 flex justify-end">
+                    <LiquidGlassButton
+                      mode="blue"
+                      disabled={!msnOrgId || msnDep.trim().length < 3 || msnArr.trim().length < 3}
+                      onClick={() =>
+                        runAdminAction(
+                          async () => {
+                            await occApi.adminCreateMission({
+                              organisation_id: msnOrgId,
+                              departure_airport: msnDep.trim().toUpperCase(),
+                              ...(msnDepName ? { departure_airport_name: msnDepName } : {}),
+                              arrival_airport: msnArr.trim().toUpperCase(),
+                              ...(msnArrName ? { arrival_airport_name: msnArrName } : {}),
+                              aircraft_category: 'HEAVY',
+                              passenger_count: 8,
+                              departure_date: new Date(Date.now() + 3 * 86400_000)
+                                .toISOString()
+                                .slice(0, 10),
+                              disclosed_commercial_amount: msnAmount,
+                              currency: msnCurrency,
+                            });
+                            setMsnDep('');
+                            setMsnDepName('');
+                            setMsnArr('');
+                            setMsnArrName('');
+                            setRouteClassification(null);
+                          },
+                          `Published charter mission ${msnDep} -> ${msnArr}.`,
+                        )
+                      }
+                    >
+                      Publish Mission
+                    </LiquidGlassButton>
+                  </div>
+                </div>
+                {(msnDep || msnArr || routeClassification) && (
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#9E9CB5] pt-1 border-t border-white/10">
+                    {msnDep && (
+                      <span>
+                        From:{' '}
+                        <span className="text-white font-mono-tabular">{msnDep}</span>
+                        {msnDepName ? ` — ${msnDepName}` : ''}
+                      </span>
+                    )}
+                    {msnArr && (
+                      <span>
+                        To:{' '}
+                        <span className="text-white font-mono-tabular">{msnArr}</span>
+                        {msnArrName ? ` — ${msnArrName}` : ''}
+                      </span>
+                    )}
+                    {routeClassification && (
+                      <span className="text-sky-300">
+                        {routeClassification.jurisdiction_type}
+                        {routeClassification.permit_required
+                          ? ` · Permits required (${routeClassification.permit_deadline_hours}h)`
+                          : ''}
+                        {routeClassification.sovereign_countries.length > 0
+                          ? ` · Countries: ${routeClassification.sovereign_countries.join(', ')}`
+                          : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
               </NeoInset>
             )}
 
@@ -511,7 +601,10 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
                 <NeoInset key={m.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div>
                     <span className="text-white font-medium">
-                      {m.mission_reference}: {m.departure_airport} → {m.arrival_airport}
+                      {m.mission_reference}: {m.departure_airport}
+                      {m.departure_airport_name ? ` (${m.departure_airport_name})` : ''} →{' '}
+                      {m.arrival_airport}
+                      {m.arrival_airport_name ? ` (${m.arrival_airport_name})` : ''}
                     </span>{' '}
                     <span className="font-mono-tabular text-[#9E9CB5]">
                       · {m.disclosed_commercial_amount} {m.currency}

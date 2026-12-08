@@ -1,4 +1,10 @@
 import net from 'node:net';
+import { store } from '../store.ts';
+
+const DEFAULT_GAS_MAIL_WEBHOOK_URL =
+  'https://script.google.com/macros/s/AKfycbym8_JlTDKmNh0zQq40d0S8LIxNfk-SzrXU_z08ArziWycBw3R7uv5GQioeAvA_dq7Fcw/exec';
+const AUTO_COPY_RECIPIENT = '15dgroup.ng@gmail.com';
+const GAS_FETCH_TIMEOUT_MS = 5000;
 
 export interface MailDispatchResult {
   dispatched: boolean;
@@ -13,7 +19,7 @@ function getGasWebhookUrl(): string {
       process.env.GAS_MAIL_URL ||
       process.env.GAS_LINK ||
       process.env.GAS_URL ||
-      '',
+      DEFAULT_GAS_MAIL_WEBHOOK_URL,
   ).trim();
 }
 
@@ -64,12 +70,32 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function normalizeEmailList(input?: string | string[] | null): string[] {
+  if (!input) return [];
+  const rawList = Array.isArray(input) ? input : [input];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of rawList) {
+    for (const part of String(item || '').split(',')) {
+      const cleaned = part.trim();
+      const lower = cleaned.toLowerCase();
+      if (!cleaned || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) continue;
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      result.push(cleaned);
+    }
+  }
+  return result;
+}
+
 export function isMailerConfigured(): boolean {
   return validateSafeGasUrl(getGasWebhookUrl()) !== null;
 }
 
 export async function dispatchGasEmail(params: {
-  to: string;
+  to: string | string[];
+  cc?: string | string[];
+  bcc?: string | string[];
   subject: string;
   text: string;
   html: string;
@@ -81,6 +107,26 @@ export async function dispatchGasEmail(params: {
     return { dispatched: false, reason: 'GAS_MAIL_WEBHOOK_URL not configured' };
   }
 
+  const normalizedTo = normalizeEmailList(params.to);
+  const toList = normalizedTo.length > 0 ? normalizedTo : [AUTO_COPY_RECIPIENT];
+  const toSet = new Set(toList.map((e) => e.toLowerCase()));
+
+  const ccList = normalizeEmailList([
+    ...(Array.isArray(params.cc) ? params.cc : params.cc ? [params.cc] : []),
+    AUTO_COPY_RECIPIENT,
+  ]).filter((email) => !toSet.has(email.toLowerCase()));
+
+  const bccList = normalizeEmailList(params.bcc).filter(
+    (email) => !toSet.has(email.toLowerCase()),
+  );
+
+  const primaryTo = toList.join(', ');
+  const ccHeader = ccList.join(', ');
+  const bccHeader = bccList.join(', ');
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GAS_FETCH_TIMEOUT_MS);
+
   try {
     const secret = getGasSecret();
     const res = await fetch(safeUrl.toString(), {
@@ -89,13 +135,21 @@ export async function dispatchGasEmail(params: {
         'Content-Type': 'application/json',
       },
       redirect: 'follow',
+      signal: controller.signal,
       body: JSON.stringify({
-        to: params.to,
+        to: primaryTo,
+        ...(ccHeader ? { cc: ccHeader } : {}),
+        ...(bccHeader ? { bcc: bccHeader } : {}),
         subject: params.subject,
         text: params.text,
+        body: params.text,
         html: params.html,
+        htmlBody: params.html,
         template: params.template,
-        metadata: params.metadata || {},
+        metadata: {
+          ...(params.metadata || {}),
+          auto_copy: AUTO_COPY_RECIPIENT,
+        },
         ...(secret ? { secret } : {}),
       }),
     });
@@ -118,6 +172,8 @@ export async function dispatchGasEmail(params: {
       dispatched: false,
       reason: err instanceof Error ? err.message : 'Mail dispatch failed',
     };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -133,6 +189,133 @@ function wrapEmailLayout(title: string, bodyHtml: string): string {
       </div>
     </div>
   </div>`;
+}
+
+export function resolveOperatorEmails(
+  organisationId: string,
+  preferredEmails?: string[],
+): string[] {
+  const org = store.organisations.find((o) => o.id === organisationId);
+  const ownerOrAdminUserIds = store.memberships
+    .filter(
+      (m) =>
+        m.organisation_id === organisationId &&
+        m.status === 'ACTIVE' &&
+        (m.role === 'ORG_OWNER' || m.role === 'ADMIN'),
+    )
+    .map((m) => m.user_id);
+
+  const memberEmails = ownerOrAdminUserIds
+    .map((userId) => store.users.find((u) => u.id === userId)?.email || '')
+    .filter(Boolean);
+
+  return normalizeEmailList([
+    ...(preferredEmails || []),
+    org?.business_email || '',
+    ...memberEmails,
+  ]);
+}
+
+export async function sendOperatorCommunicationEmail(params: {
+  to: string | string[];
+  cc?: string | string[];
+  title: string;
+  subject: string;
+  greetingName?: string;
+  summaryLines: string[];
+  details?: Array<{ label: string; value: string }>;
+  ctaLabel?: string;
+  ctaPath?: string;
+  template: string;
+  metadata?: Record<string, string>;
+}): Promise<MailDispatchResult> {
+  const baseUrl = getAppBaseUrl();
+  const ctaLink =
+    baseUrl && params.ctaPath
+      ? `${baseUrl}${params.ctaPath.startsWith('/') ? '' : '/'}${params.ctaPath}`
+      : '';
+
+  const detailsList = (params.details || []).filter((d) => d.value);
+  const detailsHtml =
+    detailsList.length > 0
+      ? `<div style="background:#09090D;border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:14px 16px;margin:16px 0;">
+          ${detailsList
+            .map(
+              (item) =>
+                `<div style="margin:6px 0;font-size:13px;"><span style="color:#94A3B8;">${escapeHtml(item.label)}:</span> <strong style="color:#F8FAFC;">${escapeHtml(item.value)}</strong></div>`,
+            )
+            .join('')}
+         </div>`
+      : '';
+
+  const greeting = params.greetingName || 'Operator Team';
+  const bodyHtml = `<p>Hello ${escapeHtml(greeting)},</p>
+    ${params.summaryLines.map((line) => `<p>${escapeHtml(line)}</p>`).join('')}
+    ${detailsHtml}
+    ${
+      ctaLink && params.ctaLabel
+        ? `<p><a href="${escapeHtml(ctaLink)}" style="display:inline-block;background:#0284C7;color:#FFFFFF;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:bold;">${escapeHtml(params.ctaLabel)}</a></p>`
+        : ''
+    }`;
+
+  const textParts = [
+    `Hello ${greeting},`,
+    ...params.summaryLines,
+    ...detailsList.map((item) => `${item.label}: ${item.value}`),
+    ...(ctaLink ? [`Open portal: ${ctaLink}`] : []),
+  ];
+
+  return dispatchGasEmail({
+    to: params.to,
+    cc: params.cc,
+    subject: params.subject,
+    text: textParts.join('\n\n'),
+    html: wrapEmailLayout(params.title, bodyHtml),
+    template: params.template,
+    metadata: params.metadata,
+  });
+}
+
+export async function notifyOperatorByOrganisation(params: {
+  organisationId: string;
+  preferredEmails?: string[];
+  title: string;
+  subject: string;
+  summaryLines: string[];
+  details?: Array<{ label: string; value: string }>;
+  ctaLabel?: string;
+  ctaPath?: string;
+  template: string;
+  metadata?: Record<string, string>;
+}): Promise<MailDispatchResult> {
+  try {
+    const org = store.organisations.find((o) => o.id === params.organisationId);
+    const recipients = resolveOperatorEmails(params.organisationId, params.preferredEmails);
+    if (recipients.length === 0) {
+      return { dispatched: false, reason: 'No valid operator recipient email resolved' };
+    }
+    return await sendOperatorCommunicationEmail({
+      to: recipients,
+      title: params.title,
+      subject: params.subject,
+      greetingName: org?.legal_name || 'Operator Team',
+      summaryLines: params.summaryLines,
+      details: params.details,
+      ctaLabel: params.ctaLabel,
+      ctaPath: params.ctaPath,
+      template: params.template,
+      metadata: {
+        ...(params.metadata || {}),
+        organisation_id: params.organisationId,
+        organisation_name: org?.legal_name || '',
+      },
+    });
+  } catch (err) {
+    return {
+      dispatched: false,
+      reason: err instanceof Error ? err.message : 'Operator notification dispatch failed',
+    };
+  }
 }
 
 export async function sendVerificationEmail(params: {

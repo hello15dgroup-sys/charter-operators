@@ -10,10 +10,12 @@ import {
 } from '../auth.ts';
 import {
   isMailerConfigured,
+  notifyOperatorByOrganisation,
   sendAccessCodeInvitationEmail,
 } from '../services/mailer.ts';
 import { getPersistenceDiagnostics } from '../services/persistence.ts';
 import { listSupabaseOperatorAccessCodes } from '../services/operatorAccessCodes.ts';
+import { classifyRoute, resolveAirportByCode } from '../services/airfields.ts';
 import { computeReadinessAndEligibility } from '../stateEngine.ts';
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 
@@ -203,7 +205,7 @@ adminRouter.post('/access-codes/:id/revoke', (req: AuthenticatedRequest, res: Re
   sendSuccess(res, 200, code, req.requestId);
 });
 
-adminRouter.post('/missions', (req: AuthenticatedRequest, res: Response) => {
+adminRouter.post('/missions', async (req: AuthenticatedRequest, res: Response) => {
   const organisationId = String(req.body?.organisation_id || '').trim();
   const departureAirport = String(req.body?.departure_airport || '').trim().toUpperCase();
   const arrivalAirport = String(req.body?.arrival_airport || '').trim().toUpperCase();
@@ -224,6 +226,31 @@ adminRouter.post('/missions', (req: AuthenticatedRequest, res: Response) => {
     return;
   }
 
+  let departureAirportName =
+    typeof req.body?.departure_airport_name === 'string' && req.body.departure_airport_name.trim()
+      ? req.body.departure_airport_name.trim()
+      : undefined;
+  let arrivalAirportName =
+    typeof req.body?.arrival_airport_name === 'string' && req.body.arrival_airport_name.trim()
+      ? req.body.arrival_airport_name.trim()
+      : undefined;
+
+  const [depLookup, arrLookup, routeClassificationRes] = await Promise.all([
+    departureAirportName ? Promise.resolve(null) : resolveAirportByCode(departureAirport),
+    arrivalAirportName ? Promise.resolve(null) : resolveAirportByCode(arrivalAirport),
+    classifyRoute({
+      departure_airport: departureAirport,
+      destination_airport: arrivalAirport,
+    }).catch(() => null),
+  ]);
+
+  if (!departureAirportName && depLookup?.name) {
+    departureAirportName = depLookup.name;
+  }
+  if (!arrivalAirportName && arrLookup?.name) {
+    arrivalAirportName = arrLookup.name;
+  }
+
   const now = new Date().toISOString();
   const missionRef = `15D-FLT-${Math.floor(1000 + Math.random() * 8999)}`;
   const mission = {
@@ -231,7 +258,12 @@ adminRouter.post('/missions', (req: AuthenticatedRequest, res: Response) => {
     organisation_id: org.id,
     mission_reference: missionRef,
     departure_airport: departureAirport,
+    ...(departureAirportName ? { departure_airport_name: departureAirportName } : {}),
     arrival_airport: arrivalAirport,
+    ...(arrivalAirportName ? { arrival_airport_name: arrivalAirportName } : {}),
+    ...(routeClassificationRes?.classification
+      ? { route_classification: routeClassificationRes.classification }
+      : {}),
     aircraft_category: aircraftCategory,
     passenger_count: passengerCount,
     departure_date: departureDate,
@@ -281,10 +313,50 @@ adminRouter.post('/missions', (req: AuthenticatedRequest, res: Response) => {
     created_at: now,
   });
 
+  const depLabel = departureAirportName
+    ? `${departureAirport} (${departureAirportName})`
+    : departureAirport;
+  const arrLabel = arrivalAirportName
+    ? `${arrivalAirport} (${arrivalAirportName})`
+    : arrivalAirport;
+
+  await notifyOperatorByOrganisation({
+    organisationId: org.id,
+    title: `New Mission Opportunity: ${departureAirport} → ${arrivalAirport}`,
+    subject: `15D Wings OCC — Mission Offer ${missionRef} (${departureAirport} → ${arrivalAirport})`,
+    summaryLines: [
+      `A new charter mission opportunity (${missionRef}) has been published to your command center for review and quoting.`,
+    ],
+    details: [
+      { label: 'Mission Reference', value: missionRef },
+      { label: 'Route', value: `${depLabel} → ${arrLabel}` },
+      {
+        label: 'Route Classification',
+        value: routeClassificationRes?.classification
+          ? `${routeClassificationRes.classification.jurisdiction_type}${
+              routeClassificationRes.classification.permit_required ? ' (Permit Required)' : ''
+            }`
+          : '',
+      },
+      { label: 'Departure Date', value: departureDate },
+      { label: 'Aircraft Category', value: aircraftCategory },
+      { label: 'Passengers', value: String(passengerCount) },
+      { label: 'Disclosed Commercial Rate', value: `${commercialAmount} ${currency}` },
+      { label: 'Required Capability', value: requiredCapability },
+    ],
+    ctaLabel: 'Review Mission Offer',
+    ctaPath: '/',
+    template: 'MISSION_OPPORTUNITY_PUBLISHED',
+    metadata: {
+      mission_id: mission.id,
+      mission_reference: missionRef,
+    },
+  });
+
   sendSuccess(res, 201, mission, req.requestId);
 });
 
-adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
+adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) => {
   const action = String(req.body?.action || '').trim().toUpperCase();
   const resourceId = String(req.body?.resource_id || '').trim();
   const note = String(req.body?.note || '').trim();
@@ -329,6 +401,29 @@ adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
       outcome: 'SUCCESS',
       failure_reason: null,
     });
+    await notifyOperatorByOrganisation({
+      organisationId: doc.organisation_id,
+      title:
+        action === 'APPROVE_DOCUMENT'
+          ? 'Compliance Document Verified'
+          : 'Document Requires Resubmission',
+      subject: `15D Wings OCC — ${doc.document_type} ${action === 'APPROVE_DOCUMENT' ? 'Approved' : 'Action Required'}`,
+      summaryLines: [
+        action === 'APPROVE_DOCUMENT'
+          ? `Your compliance document (${doc.document_type}) has been verified by the 15D Aviation Compliance Desk.`
+          : `Your compliance document (${doc.document_type}) requires resubmission before compliance clearance.`,
+      ],
+      details: [
+        { label: 'Document Type', value: doc.document_type },
+        { label: 'Status', value: doc.status },
+        { label: 'Authenticity', value: doc.authenticity_status },
+        { label: 'Reviewer Note', value: doc.rejection_reason || '' },
+      ],
+      ctaLabel: 'Open Compliance Vault',
+      ctaPath: '/',
+      template: 'DOCUMENT_DECISION',
+      metadata: { document_id: doc.id, action },
+    });
     sendSuccess(res, 200, doc, req.requestId);
     return;
   }
@@ -356,6 +451,29 @@ adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
       crew.updated_at = now;
     }
     syncDocumentExpirations(cdoc.organisation_id);
+    await notifyOperatorByOrganisation({
+      organisationId: cdoc.organisation_id,
+      title:
+        action === 'APPROVE_CREW_DOCUMENT'
+          ? 'Crew Credential Verified'
+          : 'Crew Credential Requires Attention',
+      subject: `15D Wings OCC — Crew Document ${action === 'APPROVE_CREW_DOCUMENT' ? 'Approved' : 'Resubmission Required'}`,
+      summaryLines: [
+        action === 'APPROVE_CREW_DOCUMENT'
+          ? `A crew credential (${cdoc.document_type}) has been verified for dispatch readiness.`
+          : `A crew credential (${cdoc.document_type}) requires a valid replacement.`,
+      ],
+      details: [
+        { label: 'Crew Member', value: crew?.full_name || '' },
+        { label: 'Document Type', value: cdoc.document_type },
+        { label: 'Status', value: cdoc.status },
+        { label: 'Reviewer Note', value: cdoc.rejection_reason || '' },
+      ],
+      ctaLabel: 'Open Personnel & Crew',
+      ctaPath: '/',
+      template: 'CREW_DOCUMENT_DECISION',
+      metadata: { crew_document_id: cdoc.id, action },
+    });
     sendSuccess(res, 200, cdoc, req.requestId);
     return;
   }
@@ -369,6 +487,26 @@ adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
     base.status = action === 'VERIFY_BASE' ? 'VERIFIED' : 'REJECTED';
     base.rejection_reason = action === 'REJECT_BASE' ? note || 'Base could not be verified.' : null;
     base.updated_at = now;
+    await notifyOperatorByOrganisation({
+      organisationId: base.organisation_id,
+      title:
+        action === 'VERIFY_BASE' ? 'Operating Base Verified' : 'Operating Base Rejected',
+      subject: `15D Wings OCC — Operating Base ${base.airport_icao} ${base.status}`,
+      summaryLines: [
+        action === 'VERIFY_BASE'
+          ? `Operating base ${base.airport_icao} (${base.airport_name}) has been verified by 15D Operations.`
+          : `Operating base ${base.airport_icao} (${base.airport_name}) was not approved.`,
+      ],
+      details: [
+        { label: 'Airport', value: `${base.airport_icao} — ${base.airport_name}` },
+        { label: 'Status', value: base.status },
+        { label: 'Reason', value: base.rejection_reason || '' },
+      ],
+      ctaLabel: 'View Operating Bases',
+      ctaPath: '/',
+      template: 'OPERATING_BASE_DECISION',
+      metadata: { base_id: base.id, action },
+    });
     sendSuccess(res, 200, base, req.requestId);
     return;
   }
@@ -390,6 +528,24 @@ adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
       ac.reported_defects = note || 'Reported technical defect awaiting maintenance release.';
     }
     ac.updated_at = now;
+    await notifyOperatorByOrganisation({
+      organisationId: ac.organisation_id,
+      title: `Fleet Status Updated: ${ac.registration}`,
+      subject: `15D Wings OCC — Aircraft ${ac.registration} (${action.replace(/_/g, ' ')})`,
+      summaryLines: [
+        `Aircraft ${ac.registration} (${ac.manufacturer} ${ac.model}) status has been updated by 15D Flight Operations.`,
+      ],
+      details: [
+        { label: 'Registration', value: ac.registration },
+        { label: 'Authorisation Status', value: ac.authorisation_status },
+        { label: 'Maintenance Status', value: ac.maintenance_status },
+        { label: 'Reported Defects', value: ac.reported_defects || '' },
+      ],
+      ctaLabel: 'Open Fleet Deck',
+      ctaPath: '/',
+      template: 'AIRCRAFT_STATUS_DECISION',
+      metadata: { aircraft_id: ac.id, action },
+    });
     sendSuccess(res, 200, ac, req.requestId);
     return;
   }
@@ -401,6 +557,24 @@ adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
         ev.status = action === 'APPROVE_MISSION_EVIDENCE' ? 'ACCEPTED' : 'REJECTED';
         ev.reviewer_note = note || `Decision by 15D Desk: ${ev.status}`;
         msn.updated_at = now;
+        await notifyOperatorByOrganisation({
+          organisationId: msn.organisation_id,
+          title: `Mission Evidence ${ev.status}: ${msn.mission_reference}`,
+          subject: `15D Wings OCC — Mission Evidence ${ev.status} (${msn.mission_reference})`,
+          summaryLines: [
+            `Submitted post-flight or assurance evidence for mission ${msn.mission_reference} has been reviewed.`,
+          ],
+          details: [
+            { label: 'Mission Reference', value: msn.mission_reference },
+            { label: 'Evidence Type', value: ev.evidence_type },
+            { label: 'Decision', value: ev.status },
+            ...(ev.reviewer_note ? [{ label: 'Reviewer Note', value: ev.reviewer_note }] : []),
+          ],
+          ctaLabel: 'View Mission',
+          ctaPath: '/',
+          template: 'MISSION_EVIDENCE_DECISION',
+          metadata: { mission_id: msn.id, evidence_id: ev.id, action },
+        });
         sendSuccess(res, 200, ev, req.requestId);
         return;
       }
@@ -428,6 +602,30 @@ adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
       kyc.rejection_reason = note || 'Financial compliance verification was unsuccessful.';
     }
     kyc.updated_at = now;
+    await notifyOperatorByOrganisation({
+      organisationId: kyc.organisation_id,
+      title: `OFIC Corporate KYC Update: ${kyc.status}`,
+      subject: `15D Wings OCC — Corporate KYC ${kyc.status}`,
+      summaryLines: [
+        action === 'APPROVE_KYC'
+          ? 'Your OFIC Corporate KYC verification has been approved. Settlement and withdrawal capabilities are unlocked.'
+          : action === 'REQUEST_KYC_INFO'
+            ? 'Additional information is required to complete your OFIC Corporate KYC review.'
+            : 'Your OFIC Corporate KYC application was not approved.',
+      ],
+      details: [
+        { label: 'Legal Entity', value: kyc.legal_entity_name },
+        { label: 'KYC Status', value: kyc.status },
+        ...(kyc.additional_info_request
+          ? [{ label: 'Requested Information', value: kyc.additional_info_request }]
+          : []),
+        ...(kyc.rejection_reason ? [{ label: 'Reason', value: kyc.rejection_reason }] : []),
+      ],
+      ctaLabel: 'Open Financial Treasury',
+      ctaPath: '/',
+      template: 'OFIC_KYC_DECISION',
+      metadata: { kyc_id: kyc.id, action },
+    });
     sendSuccess(res, 200, kyc, req.requestId);
     return;
   }
@@ -443,6 +641,24 @@ adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
     dva.issued_account_number_masked = `•••• ${Math.floor(1000 + Math.random() * 8999)}`;
     dva.issued_bank_or_network = dva.network || '15D Partner Settlement Bank';
     dva.updated_at = now;
+    await notifyOperatorByOrganisation({
+      organisationId: dva.organisation_id,
+      title: 'Dedicated Virtual Account Issued',
+      subject: `15D Wings OCC — Dedicated Settlement Account Issued (${dva.currency_code})`,
+      summaryLines: [
+        `Your Dedicated Virtual Account (${dva.currency_code}) has been issued and is active for mission settlement.`,
+      ],
+      details: [
+        { label: 'Account Number', value: dva.issued_account_number_masked },
+        { label: 'Bank / Network', value: dva.issued_bank_or_network },
+        { label: 'Currency', value: dva.currency_code },
+        { label: 'Status', value: dva.status },
+      ],
+      ctaLabel: 'Open Financial Treasury',
+      ctaPath: '/',
+      template: 'DVA_ISSUED',
+      metadata: { dva_id: dva.id, action },
+    });
     sendSuccess(res, 200, dva, req.requestId);
     return;
   }
@@ -457,6 +673,26 @@ adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
     dest.verified_at = action === 'VERIFY_DESTINATION' ? now : null;
     dest.rejection_reason = action === 'REJECT_DESTINATION' ? note || 'Account details could not be verified.' : null;
     dest.updated_at = now;
+    await notifyOperatorByOrganisation({
+      organisationId: dest.organisation_id,
+      title: `Payout Destination ${dest.status}`,
+      subject: `15D Wings OCC — Payout Destination ${dest.label} (${dest.status})`,
+      summaryLines: [
+        action === 'VERIFY_DESTINATION'
+          ? `Your payout destination "${dest.label}" (${dest.account_identifier_masked}) has been verified for withdrawals.`
+          : `Your payout destination "${dest.label}" (${dest.account_identifier_masked}) was rejected.`,
+      ],
+      details: [
+        { label: 'Destination', value: `${dest.label} (${dest.account_identifier_masked})` },
+        { label: 'Currency', value: dest.currency },
+        { label: 'Status', value: dest.status },
+        ...(dest.rejection_reason ? [{ label: 'Reason', value: dest.rejection_reason }] : []),
+      ],
+      ctaLabel: 'Manage Payout Destinations',
+      ctaPath: '/',
+      template: 'PAYOUT_DESTINATION_DECISION',
+      metadata: { destination_id: dest.id, action },
+    });
     sendSuccess(res, 200, dest, req.requestId);
     return;
   }
@@ -505,6 +741,24 @@ adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
       description: `Settlement for completed mission ${msn.mission_reference}`,
       created_at: now,
     });
+    await notifyOperatorByOrganisation({
+      organisationId: msn.organisation_id,
+      title: `Mission Settlement Credited: ${msn.mission_reference}`,
+      subject: `15D Wings OCC — Mission ${msn.mission_reference} Settled (${gross.toFixed(2)} ${msn.currency})`,
+      summaryLines: [
+        `Mission ${msn.mission_reference} has been completed and settled. ${gross.toFixed(2)} ${msn.currency} has been credited to your financial ledger.`,
+      ],
+      details: [
+        { label: 'Mission Reference', value: msn.mission_reference },
+        { label: 'Credited Amount', value: `${gross.toFixed(2)} ${msn.currency}` },
+        { label: 'Provider Reference', value: `PROV-${payoutId.toUpperCase()}` },
+        { label: 'Status', value: 'SETTLED' },
+      ],
+      ctaLabel: 'View Financial Ledger',
+      ctaPath: '/',
+      template: 'MISSION_SETTLEMENT_CREDITED',
+      metadata: { mission_id: msn.id, payout_id: payoutId, action },
+    });
     sendSuccess(res, 200, msn, req.requestId);
     return;
   }
@@ -544,6 +798,30 @@ adminRouter.post('/decisions', (req: AuthenticatedRequest, res: Response) => {
       });
     }
     wd.updated_at = now;
+    await notifyOperatorByOrganisation({
+      organisationId: wd.organisation_id,
+      title:
+        action === 'SETTLE_WITHDRAWAL'
+          ? `Withdrawal Settled (${wd.amount} ${wd.currency})`
+          : `Withdrawal Failed (${wd.amount} ${wd.currency})`,
+      subject: `15D Wings OCC — Withdrawal ${wd.id} ${wd.status}`,
+      summaryLines: [
+        action === 'SETTLE_WITHDRAWAL'
+          ? `Your withdrawal request (${wd.id}) for ${wd.amount} ${wd.currency} has been settled.`
+          : `Your withdrawal request (${wd.id}) for ${wd.amount} ${wd.currency} failed to settle.`,
+      ],
+      details: [
+        { label: 'Withdrawal ID', value: wd.id },
+        { label: 'Amount', value: `${wd.amount} ${wd.currency}` },
+        { label: 'Status', value: wd.status },
+        ...(wd.provider_reference ? [{ label: 'Settlement Reference', value: wd.provider_reference }] : []),
+        ...(wd.failure_reason ? [{ label: 'Failure Reason', value: wd.failure_reason }] : []),
+      ],
+      ctaLabel: 'Open Treasury & Payouts',
+      ctaPath: '/',
+      template: 'WITHDRAWAL_DECISION',
+      metadata: { withdrawal_id: wd.id, action },
+    });
     sendSuccess(res, 200, wd, req.requestId);
     return;
   }
