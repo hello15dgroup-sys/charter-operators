@@ -380,8 +380,9 @@ export const occApi = {
     }),
   getSessions: () => request<ActiveSessionRecord[]>('/sessions'),
   revokeSession: (sid: string) => request<{ revoked: boolean }>(`/sessions/${sid}`, { method: 'DELETE' }),
-  enableMfa: () => request<{ mfa_enabled: boolean }>('/security/enable-mfa', { method: 'POST' }),
-  disableMfa: () => request<{ mfa_enabled: boolean }>('/security/disable-mfa', { method: 'POST' }),
+  beginMfaEnrollment: () => request<{ secret: string; otpauth_uri: string }>('/auth/mfa/enroll', { method: 'POST' }),
+  confirmMfaEnrollment: (code: string) => request<{ enabled: boolean; recovery_codes: string[] }>('/auth/mfa/confirm', { method: 'POST', body: JSON.stringify({ code }) }),
+  disableMfa: (code: string) => request<{ mfa_enabled: boolean }>('/security/disable-mfa', { method: 'POST', body: JSON.stringify({ code }) }),
 
   // Onboarding, Documents, Expirations, Bases, Fleet & Personnel (§4–§5 + Document Intelligence)
   getOnboardingStatus: () => request<OnboardingReadiness>('/onboarding/status'),
