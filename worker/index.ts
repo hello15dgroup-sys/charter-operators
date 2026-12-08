@@ -28,6 +28,7 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'GAS_MAIL_WEBHOOK_URL',
     'GAS_MAIL_SECRET',
     'OCC_SESSION_SECRET',
+    'OCC_MFA_ENCRYPTION_KEY',
     'OCC_FILE_SIGNING_SECRET',
     'OCC_ADMIN_API_KEY',
   ];
