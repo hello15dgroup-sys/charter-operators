@@ -336,7 +336,7 @@ operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) =
     match.metadata?.registrationNumber ||
     `PENDING-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
 
-  const claimed = await claimAccessCode(code, userId, orgId, email);
+  const claimed = await claimAccessCode(code, userId, orgId, email, match.record.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
   if (!claimed) {
     sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation code has already been claimed.');
     return;
@@ -538,7 +538,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const now = new Date().toISOString();
   const verifyToken = await createAuthToken(userId, 'EMAIL_VERIFY', { email }, 24 * 60 * 60);
 
-  const claimed = await claimAccessCode(code, userId, orgId, email);
+  const claimed = await claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
   if (!claimed) {
     sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation code has already been claimed.');
     return;
