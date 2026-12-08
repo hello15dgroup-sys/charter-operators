@@ -39,7 +39,7 @@ import {
   sendVerificationEmail,
 } from '../services/mailer.ts';
 import { getPersistenceDiagnostics, persistStoreNow } from '../services/persistence.ts';
-import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, finalizeOperatorAccessCode, requestIp } from '../services/authSecurity.ts';
+import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, finalizeOperatorAccessCode, findExistingAccessCodeClaim, requestIp } from '../services/authSecurity.ts';
 import {
   lookupOperatorAccessCode,
   syncExternalAccessCodeEmailChange,
@@ -299,21 +299,40 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   }
   const accessRecord = match.record;
 
-  if (store.organisations.some((o) => o.registration_number.toLowerCase() === registrationNumber.toLowerCase())) {
+  const pendingClaim = match.pendingClaim;
+  if (store.organisations.some((o) =>
+    o.registration_number.toLowerCase() === registrationNumber.toLowerCase() &&
+    (!pendingClaim || o.id !== pendingClaim.organisationId)
+  )) {
     sendError(res, 409, 'DUPLICATE_CORPORATE_IDENTITY', 'Corporate registration number already exists.');
     return;
   }
   if (store.users.some((u) => u.email.toLowerCase() === email)) {
-    sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'Email address is already registered.');
+    sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'An account already exists for this email. Please use Password Sign In or Forgot Password.');
     return;
   }
 
-  const orgId = `org_${crypto.randomUUID().slice(0, 8)}`;
-  const userId = `usr_${crypto.randomUUID().slice(0, 8)}`;
+  // Reuse the immutable IDs from an earlier same-email claim. Never create a
+  // second organisation/user identity for a single-use invitation.
+  let orgId = pendingClaim?.organisationId || `org_${crypto.randomUUID().slice(0, 8)}`;
+  let userId = pendingClaim?.userId || `usr_${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
-  const claimed = await claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
+  let claimed = Boolean(pendingClaim);
   if (!claimed) {
-    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation code has already been claimed.');
+    claimed = await claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES');
+    if (!claimed) {
+      // Close the race where another identical onboarding request claimed the
+      // code between lookup and claim. Reuse only the same code+email binding.
+      const concurrentClaim = await findExistingAccessCodeClaim(code, email);
+      if (concurrentClaim) {
+        orgId = concurrentClaim.organisation_id;
+        userId = concurrentClaim.user_id;
+        claimed = true;
+      }
+    }
+  }
+  if (!claimed) {
+    sendError(res, 409, 'ACCESS_CODE_ALREADY_REDEEMED', 'This invitation has already been claimed by another onboarding attempt.');
     return;
   }
   accessRecord.status = 'REDEEMED';
@@ -322,7 +341,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   accessRecord.organisation_id = orgId;
   await syncExternalAccessCodeRedemption(accessRecord, orgId, email);
 
-  store.organisations.push({
+  if (!store.organisations.some((item) => item.id === orgId)) store.organisations.push({
     id: orgId,
     uuid: crypto.randomUUID(),
     legal_name: legalName,
@@ -369,7 +388,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     created_at: now,
   });
 
-  store.memberships.push({
+  if (!store.memberships.some((item) => item.user_id === userId && item.organisation_id === orgId)) store.memberships.push({
     id: `mem_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: orgId,
     user_id: userId,
@@ -379,7 +398,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     created_at: now,
   });
 
-  store.kycApplications.push({
+  if (!store.kycApplications.some((item) => item.organisation_id === orgId)) store.kycApplications.push({
     id: `kyc_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: orgId,
     provider_code: 'OFIC_SUMSUB_CORP',
@@ -415,10 +434,12 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     failure_reason: null,
   });
 
-  // Retire the one-time invitation only after the password hash and user record exist.
+  // First persist the complete account and organisation. Only after that
+  // durable checkpoint may the one-time invitation be permanently retired.
+  await persistStoreNow();
   const invitationRetired = await finalizeOperatorAccessCode(userId, email);
   if (!invitationRetired) {
-    sendError(res, 503, 'INVITATION_RETIREMENT_FAILED', 'The invitation could not be securely retired. Contact 15D Operations.');
+    sendError(res, 503, 'INVITATION_RETIREMENT_FAILED', 'Your account was created, but the invitation could not yet be retired. Sign in or contact 15D Operations.');
     return;
   }
   store.accessCodes.splice(0, store.accessCodes.length, ...store.accessCodes.filter((item) => item.code.toUpperCase() !== code.toUpperCase()));

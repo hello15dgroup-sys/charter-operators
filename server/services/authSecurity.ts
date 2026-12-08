@@ -92,6 +92,41 @@ export async function claimAccessCode(
 }
 
 
+export interface ExistingAccessCodeClaim {
+  user_id: string;
+  organisation_id: string;
+  email: string;
+}
+
+/**
+ * Finds a previously committed claim for the same secret invitation and email.
+ * This is used only to resume an interrupted onboarding transaction; it never
+ * permits a different email or a different invitation to inherit the claim.
+ */
+export async function findExistingAccessCodeClaim(
+  code: string,
+  email: string,
+): Promise<ExistingAccessCodeClaim | null> {
+  const client = clientOrThrow();
+  const codeHash = await sha256Hex(code.trim().toUpperCase());
+  const normalizedEmail = email.trim().toLowerCase();
+  const { data, error } = await client
+    .from('occ_access_code_claims')
+    .select('user_id, organisation_id, email')
+    .eq('code_hash', codeHash)
+    .eq('email', normalizedEmail)
+    .order('claimed_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error('Could not verify the existing invitation claim.');
+  if (!data?.user_id || !data?.organisation_id) return null;
+  return {
+    user_id: String(data.user_id),
+    organisation_id: String(data.organisation_id),
+    email: String(data.email || '').toLowerCase(),
+  };
+}
+
 /**
  * Permanently retires the invitation after the operator has established a password.
  * The database keeps only the SHA-256 claim fingerprint and redemption metadata.
