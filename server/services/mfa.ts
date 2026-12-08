@@ -1,0 +1,89 @@
+import { getSupabaseAdmin } from './supabase.ts';
+import { generateTotpSecret, sha256Hex, totpOtpAuthUri, verifyTotp } from './workerCrypto.ts';
+
+const encoder = new TextEncoder();
+function decodeKey(raw: string): Uint8Array {
+  const value = raw.trim();
+  if (/^[a-f0-9]{64}$/i.test(value)) return Uint8Array.from(value.match(/.{2}/g)!, x => parseInt(x,16));
+  const normalized=value.replace(/-/g,'+').replace(/_/g,'/');
+  const binary=atob(normalized+'='.repeat((4-normalized.length%4)%4));
+  const bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
+  if(bytes.length!==32) throw new Error('OCC_MFA_ENCRYPTION_KEY must be 32 bytes (64 hex characters or base64url).');
+  return bytes;
+}
+async function encryptSecret(secret:string):Promise<string>{
+  const raw=decodeKey(process.env.OCC_MFA_ENCRYPTION_KEY||'');
+  const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,encoder.encode(secret));
+  const all=new Uint8Array(iv.length+cipher.byteLength); all.set(iv); all.set(new Uint8Array(cipher),iv.length);
+  let binary=''; for(const b of all) binary+=String.fromCharCode(b);
+  return btoa(binary);
+}
+async function decryptSecret(value:string):Promise<string>{
+  const raw=decodeKey(process.env.OCC_MFA_ENCRYPTION_KEY||'');
+  const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
+  const binary=atob(value); const all=Uint8Array.from(binary,c=>c.charCodeAt(0));
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:all.slice(0,12)},key,all.slice(12));
+  return new TextDecoder().decode(plain);
+}
+function getClient(){
+  const client=getSupabaseAdmin();
+  if(!client) throw new Error('Supabase service-role connection is required for MFA.');
+  return client;
+}
+export async function getMfaEnabled(userId:string):Promise<boolean>{
+  const {data,error}=await getClient().from('occ_auth_credentials').select('mfa_enabled').eq('user_id',userId).maybeSingle();
+  if(error) throw new Error('MFA status lookup failed: '+error.message);
+  return Boolean(data?.mfa_enabled);
+}
+export async function beginMfaEnrollment(userId:string,email:string){
+  const client=getClient();
+  const {data,error}=await client.from('occ_auth_credentials').select('mfa_enabled').eq('user_id',userId).maybeSingle();
+  if(error) throw new Error(error.message);
+  if(data?.mfa_enabled) throw new Error('MFA is already enabled. Verify the current factor before replacing it.');
+  const secret=generateTotpSecret();
+  const encrypted=await encryptSecret(secret);
+  const {error:upsertError}=await client.from('occ_auth_credentials').upsert({
+    user_id:userId,mfa_pending_secret_ciphertext:encrypted,updated_at:new Date().toISOString()
+  },{onConflict:'user_id'});
+  if(upsertError) throw new Error('Could not save MFA enrollment: '+upsertError.message);
+  return {secret,otpauth_uri:totpOtpAuthUri(secret,email)};
+}
+export async function confirmMfaEnrollment(userId:string,code:string){
+  const client=getClient();
+  const {data,error}=await client.from('occ_auth_credentials').select('mfa_pending_secret_ciphertext').eq('user_id',userId).maybeSingle();
+  if(error||!data?.mfa_pending_secret_ciphertext) throw new Error('No pending MFA enrollment was found.');
+  const secret=await decryptSecret(data.mfa_pending_secret_ciphertext);
+  if(!await verifyTotp(secret,code)) throw new Error('Authenticator code is invalid or expired.');
+  const recoveryCodes=Array.from({length:10},()=> {
+    const bytes=crypto.getRandomValues(new Uint8Array(10));
+    return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('').toUpperCase();
+  });
+  const hashes=await Promise.all(recoveryCodes.map(sha256Hex));
+  const {error:updateError}=await client.from('occ_auth_credentials').update({
+    mfa_enabled:true,mfa_secret_ciphertext:data.mfa_pending_secret_ciphertext,
+    mfa_pending_secret_ciphertext:null,mfa_enrolled_at:new Date().toISOString(),
+    recovery_code_hashes:hashes,last_totp_counter:Math.floor(Date.now()/30000),
+    updated_at:new Date().toISOString()
+  }).eq('user_id',userId).eq('mfa_enabled',false);
+  if(updateError) throw new Error('Could not activate MFA: '+updateError.message);
+  return {enabled:true,recovery_codes:recoveryCodes};
+}
+export async function verifyMfaCode(userId:string,code:string):Promise<boolean>{
+  const client=getClient();
+  const {data,error}=await client.from('occ_auth_credentials')
+    .select('mfa_enabled,mfa_secret_ciphertext,recovery_code_hashes,last_totp_counter')
+    .eq('user_id',userId).maybeSingle();
+  if(error) throw new Error('MFA verification lookup failed: '+error.message);
+  if(!data?.mfa_enabled) return false;
+  const recoveryHashes=(data.recovery_code_hashes||[]) as string[];
+  const recoveryHash=await sha256Hex(code.trim().toUpperCase());
+  if(recoveryHashes.includes(recoveryHash)){
+    const {data:consumed,error:consumeError}=await client.rpc('occ_consume_recovery_code',{p_user_id:userId,p_code_hash:recoveryHash});
+    if(consumeError) throw new Error('Recovery code validation failed.');
+    return consumed===true;
+  }
+  const secret=await decryptSecret(data.mfa_secret_ciphertext);
+  return verifyTotp(secret,code);
+}
