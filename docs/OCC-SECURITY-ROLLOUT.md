@@ -38,7 +38,7 @@ Do not leave the old relay deployment active if it accepts requests with an abse
 - Passwords are stored as PBKDF2-SHA-256 hashes using 310,000 iterations and a per-password random salt.
 - Password recovery and email verification tokens are random, hashed at rest, expire, and are consumed once.
 - Email changes remain pending until the new address confirms its code; existing sessions are revoked after the identity change.
-- Access-code redemption is claimed atomically in Postgres; redeemed invitation codes cannot be used as a returning-user login credential.
+- Access-code redemption updates the upstream `operator_access_codes` row and inserts the OCC claim ledger in one Postgres transaction; redeemed invitation codes cannot be used as a returning-user login credential.
 - Password login, registration, verification, recovery and MFA have persistent database-backed throttling/lockout.
 - Sessions are signed and also stored in `occ_auth_sessions`; every protected request checks session revocation/expiry and current database membership.
 
@@ -55,7 +55,7 @@ The additive migrations create the OCC core schema and protected auth/MFA/mail t
 ## Still required before production
 
 - Complete an end-to-end test against a disposable OCC operator account: registration, email verification, password login, TOTP challenge, recovery code, logout, refresh, password reset and email change.
-- Run a concurrent redemption test against the actual external `operator_access_codes` source. The OCC claim ledger prevents duplicate local claims; the upstream source's status update still needs verification.
+- Run a concurrent end-to-end redemption test against the actual external `operator_access_codes` source. The upstream row update and OCC claim ledger are now atomic in one Postgres function; verify the application path and mail/onboarding flow with a disposable invitation.
 - Add QR enrollment and explicit recovery-code acknowledgement/download UI. The current setup works with authenticator apps using the manual TOTP secret and one-time recovery codes.
 - Configure the Cloudflare secrets and GAS Script Property, deploy the updated GAS script, and run a test-recipient email delivery check. No live email has been sent by this work.
 - Review the remaining non-authentication OCC business-state snapshot writes for cross-isolate transactional consistency before calling the entire dashboard multi-instance safe.
