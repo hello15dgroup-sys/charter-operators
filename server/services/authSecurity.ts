@@ -73,3 +73,13 @@ export function requestIp(req: { headers: Record<string, unknown> }): string {
   const raw = req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || '';
   return String(raw).split(',')[0].trim().slice(0, 64) || 'unknown';
 }
+
+export async function claimAccessCode(code: string, userId: string, organisationId: string, email: string): Promise<boolean> {
+  const client = clientOrThrow();
+  const codeHash = await sha256Hex(code.trim().toUpperCase());
+  const { data, error } = await client.rpc('occ_claim_access_code', {
+    p_code_hash: codeHash, p_user_id: userId, p_organisation_id: organisationId, p_email: email,
+  });
+  if (error) throw new Error('Access-code redemption authority is unavailable.');
+  return data === true;
+}
