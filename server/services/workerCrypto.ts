@@ -99,13 +99,17 @@ async function totpAt(secret:string, counter:number):Promise<string>{
   const binary=((mac[offset]&127)<<24)|(mac[offset+1]<<16)|(mac[offset+2]<<8)|mac[offset+3];
   return String(binary%1_000_000).padStart(6,'0');
 }
-export async function verifyTotp(secret:string,code:string,now=Date.now(),window=1):Promise<boolean>{
-  if(!/^\d{6}$/.test(code)) return false;
+export async function verifyTotpCounter(secret:string,code:string,now=Date.now(),window=1):Promise<number|null>{
+  if(!/^\\d{6}$/.test(code)) return null;
   const counter=Math.floor(now/30000);
   for(let drift=-window;drift<=window;drift++){
-    if(await totpAt(secret,counter+drift)===code) return true;
+    const candidate=counter+drift;
+    if(candidate>=0 && await totpAt(secret,candidate)===code) return candidate;
   }
-  return false;
+  return null;
+}
+export async function verifyTotp(secret:string,code:string,now=Date.now(),window=1):Promise<boolean>{
+  return (await verifyTotpCounter(secret,code,now,window)) !== null;
 }
 export function totpOtpAuthUri(secret:string,email:string,issuer='15D Wings OCC'):string{
   const label=encodeURIComponent(issuer+':'+email);
