@@ -176,6 +176,8 @@ operatorRouter.get('/auth/access-codes/preview', (req, res) => {
 operatorRouter.post('/access-codes/validate', async (req: AuthenticatedRequest, res) => {
   const code = String(req.body?.access_code || req.body?.code || '').trim();
   const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
+  const limit = await enforceAuthRateLimit('access_code_validate',email || 'anonymous',requestIp(req),10,900,900);
+  if (!limit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many invitation validation attempts. Try again later.',undefined,{retry_after_seconds:limit.retryAfterSeconds}); return; }
   const match = await lookupOperatorAccessCode(code, email || undefined);
 
   if (!match.matched || !match.record) {
@@ -255,6 +257,8 @@ operatorRouter.post('/auth/access-code/redeem', async (req: AuthenticatedRequest
 operatorRouter.post('/auth/code-login', async (req: AuthenticatedRequest, res) => {
   const email = String(req.body?.email || req.body?.mail || '').trim().toLowerCase();
   const code = String(req.body?.access_code || req.body?.code || '').trim();
+  const loginLimit = await enforceAuthRateLimit('access_code_login',email || 'anonymous',requestIp(req),6,900,900);
+  if (!loginLimit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many invitation sign-in attempts. Try again later.',undefined,{retry_after_seconds:loginLimit.retryAfterSeconds}); return; }
 
   if (!email || !code) {
     sendError(
@@ -698,6 +702,8 @@ operatorRouter.post('/auth/verify-email', async (req, res) => {
 
 operatorRouter.post('/auth/resend-verification', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
+  const limit = await enforceAuthRateLimit('resend_verification',email,requestIp(req),3,1800,1800);
+  if (!limit.allowed) { sendSuccess(res,200,{sent:true,mail_dispatched:false}); return; }
   const user = store.users.find((u) => u.email === email && !u.email_verified);
   if (!user) {
     sendSuccess(res, 200, { sent: true, mail_dispatched: false });
