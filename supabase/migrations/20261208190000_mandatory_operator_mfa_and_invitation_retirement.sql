@@ -27,11 +27,11 @@ begin
   -- Hash comparison means the raw code is never passed back into this function.
   delete from public.operator_access_codes
    where encode(extensions.digest(upper(trim(access_code)), 'sha256'), 'hex') = v_code_hash
-     and lower(email) = lower(trim(p_email));
+;
 
   delete from public.access_codes
    where encode(extensions.digest(upper(trim(code)), 'sha256'), 'hex') = v_code_hash
-     and lower(assigned_email) = lower(trim(p_email));
+;
 
   return true;
 end;
