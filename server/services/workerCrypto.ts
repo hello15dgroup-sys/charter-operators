@@ -100,7 +100,7 @@ async function totpAt(secret:string, counter:number):Promise<string>{
   return String(binary%1_000_000).padStart(6,'0');
 }
 export async function verifyTotpCounter(secret:string,code:string,now=Date.now(),window=1):Promise<number|null>{
-  if(!/^\\d{6}$/.test(code)) return null;
+  if(!/^\d{6}$/.test(code)) return null;
   const counter=Math.floor(now/30000);
   for(let drift=-window;drift<=window;drift++){
     const candidate=counter+drift;
