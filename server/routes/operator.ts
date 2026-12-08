@@ -48,7 +48,7 @@ import {
   searchAirports,
 } from '../services/airfields.ts';
 import { isSupabaseConfigured } from '../services/supabase.ts';
-import { beginMfaEnrollment, confirmMfaEnrollment, getMfaEnabled, verifyMfaCode } from '../services/mfa.ts';
+import { beginMfaEnrollment, confirmMfaEnrollment, disableMfa, getMfaEnabled, verifyMfaCode } from '../services/mfa.ts';
 import {
   aircraftDocumentUploadHandler,
   analyzeCentralEndpointHandler,
@@ -1489,40 +1489,28 @@ operatorRouter.delete('/sessions/:session_id', (req: AuthenticatedRequest, res) 
   sendSuccess(res, 200, { revoked: true, session_id: sess.sid }, req.requestId);
 });
 
-operatorRouter.get('/security/status', (req: AuthenticatedRequest, res) => {
+operatorRouter.get('/security/status', async (req: AuthenticatedRequest, res) => {
   const user = store.users.find((u) => u.id === req.auth!.userId)!;
-  sendSuccess(
-    res,
-    200,
-    { mfa_enabled: user.mfa_enabled, email_verified: user.email_verified },
-    req.requestId,
-  );
-});
-
-operatorRouter.post('/security/enable-mfa', (req: AuthenticatedRequest, res) => {
-  const user = store.users.find((u) => u.id === req.auth!.userId)!;
-  user.mfa_enabled = true;
-  sendSuccess(res, 200, { mfa_enabled: true }, req.requestId);
-});
-
-operatorRouter.post('/security/disable-mfa', (req: AuthenticatedRequest, res) => {
-  const user = store.users.find((u) => u.id === req.auth!.userId)!;
-  user.mfa_enabled = false;
-  sendSuccess(res, 200, { mfa_enabled: false }, req.requestId);
-});
-
-operatorRouter.post('/security/change-password', (req: AuthenticatedRequest, res) => {
-  const user = store.users.find((u) => u.id === req.auth!.userId)!;
-  const currentPassword = String(req.body?.current_password || '');
-  const newPassword = String(req.body?.new_password || '');
-  if (!verifyPassword(currentPassword, user.password_hash) || newPassword.length < 8) {
-    sendError(res, 400, 'INVALID_PASSWORD_CHANGE', 'Current password invalid or new password under 8 characters.', req.requestId);
-    return;
+  try {
+    const enabled = await getMfaEnabled(user.id);
+    sendSuccess(res, 200, { mfa_enabled: enabled, email_verified: user.email_verified }, req.requestId);
+  } catch (err) {
+    sendError(res, 503, 'MFA_STATUS_UNAVAILABLE', err instanceof Error ? err.message : 'MFA status unavailable.', req.requestId);
   }
-  user.password_hash = hashPassword(newPassword);
-  sendSuccess(res, 200, { password_updated: true }, req.requestId);
 });
 
+operatorRouter.post('/security/enable-mfa', (_req: AuthenticatedRequest, res) => {
+  sendError(res, 410, 'MFA_ENROLLMENT_FLOW_REQUIRED', 'Use /auth/mfa/enroll followed by /auth/mfa/confirm. MFA cannot be enabled by toggling a flag.');
+});
+
+operatorRouter.post('/security/disable-mfa', async (req: AuthenticatedRequest, res) => {
+  try {
+    await disableMfa(req.auth!.userId, String(req.body?.code || ''));
+    sendSuccess(res, 200, { mfa_enabled: false }, req.requestId);
+  } catch (err) {
+    sendError(res, 400, 'MFA_DISABLE_FAILED', err instanceof Error ? err.message : 'MFA disable failed.', req.requestId);
+  }
+});
 // ============================================================================
 // 3. ONBOARDING, DOCUMENTS, VERIFICATION, BASES, FLEET, PERSONNEL (§4–§5)
 // ============================================================================
