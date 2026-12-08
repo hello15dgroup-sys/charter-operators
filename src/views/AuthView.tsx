@@ -653,7 +653,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     inputMode="numeric"
                     autoComplete="one-time-code"
                     value={loginMfaCode}
-                    onChange={(e) => setLoginMfaCode(e.target.value.replace(/\\D/g, '').slice(0, 10))}
+                    onChange={(e) => setLoginMfaCode(e.target.value.replace(/\D/g, '').slice(0, 10))}
                     placeholder="Authenticator code or recovery code"
                     className="w-full bg-[#09090D] border border-sky-400/30 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono-tabular"
                   />
