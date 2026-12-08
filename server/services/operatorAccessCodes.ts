@@ -408,32 +408,6 @@ export async function lookupOperatorAccessCode(
       }
     }
 
-    if (pendingClaim) {
-      const mirroredRecord: AccessCodeRecord = {
-        id: `ac_claim_${idInfo ? idInfo.value.slice(0, 12) : crypto.randomUUID().slice(0, 8)}`,
-        code: canonicalCode,
-        operator_category: 'AIRCRAFT_OPERATOR',
-        status: 'REDEEMED',
-        intended_email: expectedEmail || cleanEmail,
-        intended_operator_name: operatorName,
-        issuing_authority_ref: 'ONBOARDING_RECOVERY',
-        broker_id: null,
-        expires_at: expiresAt,
-        redeemed_at: pickString(matchedRow, ['redeemed_at']) || new Date().toISOString(),
-        redeemed_by_email: cleanEmail,
-        organisation_id: pendingClaim.organisation_id,
-        source: 'SUPABASE_OPERATOR_ACCESS_CODES',
-        external_row_id: idInfo?.value || null,
-      };
-      store.accessCodes.unshift(mirroredRecord);
-      return {
-        matched: true,
-        record: mirroredRecord,
-        pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
-        metadata: { operatorName, fullName, companyName: operatorName, registrationNumber, phone, originalEmail: expectedEmail || cleanEmail },
-      };
-    }
-
     if (isRowMarkedUsedExternally(matchedRow) && !existingRedeemed) {
       // Only block if it wasn't simply pre-issued without an OCC workspace yet
       // Check if an existing user with expectedEmail already exists in OCC
