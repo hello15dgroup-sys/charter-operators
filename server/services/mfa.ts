@@ -62,13 +62,14 @@ export async function confirmMfaEnrollment(userId:string,code:string){
     return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('').toUpperCase();
   });
   const hashes=await Promise.all(recoveryCodes.map(sha256Hex));
-  const {error:updateError}=await client.from('occ_auth_credentials').update({
+  const {data:activated,error:updateError}=await client.from('occ_auth_credentials').update({
     mfa_enabled:true,mfa_secret_ciphertext:data.mfa_pending_secret_ciphertext,
     mfa_pending_secret_ciphertext:null,mfa_enrolled_at:new Date().toISOString(),
     recovery_code_hashes:hashes,last_totp_counter:counter,
     updated_at:new Date().toISOString()
-  }).eq('user_id',userId).eq('mfa_enabled',false);
+  }).eq('user_id',userId).eq('mfa_enabled',false).select('user_id').maybeSingle();
   if(updateError) throw new Error('Could not activate MFA: '+updateError.message);
+  if(!activated) throw new Error('MFA enrollment was changed concurrently. Start enrollment again.');
   return {enabled:true,recovery_codes:recoveryCodes};
 }
 export async function verifyMfaCode(userId:string,code:string):Promise<boolean>{
