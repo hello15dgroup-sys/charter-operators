@@ -153,7 +153,7 @@ async function requestAdmin<T>(path: string, options: RequestInit = {}): Promise
 export const occApi = {
   // Real Production Auth, Access Code Registration & Recovery
   getAuthConfig: () => request<AuthConfigResponse>('/auth/config'),
-  login: async (email: string, password: string) => {
+  login: async (email: string, password: string, mfa_code?: string) => {
     const res = await request<{
       token: string;
       user: {
@@ -166,7 +166,7 @@ export const occApi = {
       };
     }>('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, ...(mfa_code ? { mfa_code } : {}) }),
     });
     setAuthToken(res.token);
     return res;
