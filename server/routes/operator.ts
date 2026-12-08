@@ -346,6 +346,10 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   let orgId = pendingClaim?.organisationId || `org_${crypto.randomUUID().slice(0, 8)}`;
   let userId = pendingClaim?.userId || `usr_${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
+  // Complete expensive credential derivation before reserving the one-time code.
+  registrationStage = 'password_hash';
+  const passwordHash = await registrationStep('password_hash', () => hashPassword(password));
+
   let claimed = Boolean(pendingClaim);
   if (!claimed) {
     registrationStage = 'claim_access_code';
@@ -402,23 +406,32 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     updated_at: now,
   });
 
-  store.users.push({
+  const userRecord = {
     id: userId,
     email,
     first_name: firstName || fullName.split(' ')[0] || 'Operator',
     last_name: lastName || fullName.split(' ').slice(1).join(' ') || 'User',
     full_name: fullName,
     phone,
-    password_hash: await registrationStep('password_hash', () => hashPassword(password)),
+    password_hash: passwordHash,
     password_configured: true,
     onboarding_email: email,
-    auth_source: 'ACCESS_CODE',
+    auth_source: 'ACCESS_CODE' as const,
     email_verified: true,
     email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: false,
     created_at: now,
-  });
+  };
+  const existingUserById = store.users.find((item) => item.id === userId);
+  if (existingUserById) {
+    if (existingUserById.email.toLowerCase() !== email) {
+      throw new Error('Recovered OCC operator identity is bound to a different email.');
+    }
+    Object.assign(existingUserById, userRecord);
+  } else {
+    store.users.push(userRecord);
+  }
 
   if (!store.memberships.some((item) => item.user_id === userId && item.organisation_id === orgId)) store.memberships.push({
     id: `mem_${crypto.randomUUID().slice(0, 6)}`,
