@@ -69,7 +69,7 @@ function doPost(e) {
 
     var idempotency = String(body.idempotency_key || body.request_id || '');
     var idempotencyKey = idempotency
-      ? 'OCC_MAIL_' + Utilities.base64EncodeWebSafe(
+      ? 'OCC_MAIL_' + Date.now() + '_' + Utilities.base64EncodeWebSafe(
           Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, idempotency)
         ).slice(0, 40)
       : '';
@@ -78,13 +78,30 @@ function doPost(e) {
       if (previous) return jsonResponse({ ok: true, duplicate: true, message_id: previous });
     }
 
+    var recipientCount = to.split(',').filter(Boolean).length +
+      (cc ? cc.split(',').filter(Boolean).length : 0) +
+      (bcc ? bcc.split(',').filter(Boolean).length : 0);
+    if (MailApp.getRemainingDailyQuota() < recipientCount) {
+      return jsonResponse({ ok: false, error: 'MAIL_QUOTA_EXHAUSTED' });
+    }
+
     var messageId = Utilities.getUuid();
     MailApp.sendEmail({
       to: to, cc: cc, bcc: bcc, subject: subject,
       body: textBody || 'This message requires an HTML-capable email client.',
       htmlBody: htmlBody, name: '15D Wings Operations Control'
     });
-    if (idempotencyKey) props.setProperty(idempotencyKey, messageId);
+    if (idempotencyKey) {
+      props.setProperty(idempotencyKey, messageId);
+      var allProps = props.getProperties();
+      var keys = Object.keys(allProps).filter(function(k) { return k.indexOf('OCC_MAIL_') === 0; });
+      if (keys.length > 1000) {
+        keys.sort(function(a, b) {
+          return Number(a.split('_')[2] || 0) - Number(b.split('_')[2] || 0);
+        });
+        keys.slice(0, keys.length - 800).forEach(function(k) { props.deleteProperty(k); });
+      }
+    }
     return jsonResponse({
       ok: true, message_id: messageId, accepted: true,
       accepted_at: new Date().toISOString(), template: String(body.template || 'CUSTOM')
