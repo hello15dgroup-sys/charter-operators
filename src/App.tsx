@@ -263,8 +263,6 @@ export default function App() {
     (async () => {
       try {
         const params = new URLSearchParams(window.location.search);
-        const verifyEmail = params.get('verify_email') || '';
-        const verifyToken = params.get('token') || '';
         const resetToken = params.get('reset_token') || '';
         const invitedCode = params.get('access_code') || params.get('code') || '';
         const invitedEmail = params.get('email') || params.get('mail') || '';
