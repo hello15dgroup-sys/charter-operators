@@ -1320,7 +1320,7 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
     return;
   }
   let user = store.users.find((u) => u.email === email);
-  const setupToken = `RST-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  let setupToken: string | null = null;
   if (!user) {
     user = {
       id: `usr_${crypto.randomUUID().slice(0, 8)}`,
@@ -1330,13 +1330,16 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
       full_name: fullName,
       phone: '',
       password_hash: await hashPassword(crypto.randomBytes(16).toString('hex')),
+      password_configured: false,
+      auth_source: 'INVITED',
       email_verified: true,
       email_verify_token: null,
-      password_reset_token: setupToken,
+      password_reset_token: null,
       mfa_enabled: false,
       created_at: new Date().toISOString(),
     };
     store.users.push(user);
+    setupToken = await createAuthToken(user.id,'PASSWORD_RESET',{invitation:true,organisation_id:auth.organisationId},24*60*60);
   }
   const existing = store.memberships.find(
     (m) => m.organisation_id === auth.organisationId && m.user_id === user.id && m.status !== 'REVOKED',
@@ -1357,14 +1360,19 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
   store.memberships.push(membership);
 
   const org = store.organisations.find((o) => o.id === auth.organisationId);
-  await sendTeamInvitationEmail({
-    to: email,
-    fullName,
-    organisationName: org?.legal_name || '15D Wings Operator',
-    role,
-    invitedBy: auth.fullName,
-    resetToken: user.password_reset_token || setupToken,
-  });
+  if (setupToken) {
+    await sendTeamInvitationEmail({
+      to: email, fullName, organisationName: org?.legal_name || '15D Wings Operator',
+      role, invitedBy: auth.fullName, resetToken: setupToken,
+    });
+  } else {
+    await sendOperatorCommunicationEmail({
+      to:email,title:'You have been added to a 15D Wings operator workspace',
+      subject:'15D Wings OCC — Workspace Access Granted',greetingName:fullName,
+      summaryLines:[`${auth.fullName} added you to ${org?.legal_name || 'an operator workspace'} as ${role}. Sign in with your existing account credentials.`],
+      template:'TEAM_MEMBER_ADDED',metadata:{user_id:user.id,organisation_id:auth.organisationId},
+    });
+  }
 
   createAuditEvent({
     request_id: req.requestId!,
