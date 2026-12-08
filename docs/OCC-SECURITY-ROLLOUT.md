@@ -16,6 +16,22 @@ The MFA encryption secret accepts a 32-byte key represented as 64 hex characters
 
 Also set `GAS_MAIL_WEBHOOK_URL` to the deployed Apps Script Web App URL. Existing aliases are retained for compatibility, but use the canonical variable.
 
+## Cloudflare deployment
+
+The earlier deployment log did not show `SUPABASE_SERVICE_ROLE_KEY`, `OCC_SESSION_SECRET`, `OCC_MFA_ENCRYPTION_KEY`, `GAS_MAIL_SECRET` or `GAS_MAIL_WEBHOOK_URL` among the Worker bindings. Add them as Cloudflare Worker secrets before deploying this branch. Production startup now fails closed when durable Supabase persistence is unavailable; it will not silently use an ephemeral Worker filesystem.
+
+Set the existing Supabase service-role key from your trusted secret manager:
+
+```sh
+printf %s "$SUPABASE_SERVICE_ROLE_KEY" | npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+openssl rand -base64 48 | tr -d '\\n' | npx wrangler secret put OCC_SESSION_SECRET
+openssl rand -hex 32 | npx wrangler secret put OCC_MFA_ENCRYPTION_KEY
+openssl rand -base64 48 | tr -d '\\n' | npx wrangler secret put GAS_MAIL_SECRET
+printf %s "$GAS_MAIL_WEBHOOK_URL" | npx wrangler secret put GAS_MAIL_WEBHOOK_URL
+```
+
+The GAS secret must be copied into the Apps Script Script Property through its protected settings UI; do not put the secret in the repository.
+
 ## GAS deployment
 
 1. Open the Apps Script project that currently owns the OCC mail relay.
@@ -26,6 +42,15 @@ Also set `GAS_MAIL_WEBHOOK_URL` to the deployed Apps Script Web App URL. Existin
 6. Send a test message only to an internal test mailbox and confirm the JSON response has `ok: true` and a `message_id`.
 
 Do not leave the old relay deployment active if it accepts requests with an absent secret.
+
+## Authentication controls
+
+- Passwords are stored as PBKDF2-SHA-256 hashes using 310,000 iterations and a per-password random salt.
+- Password recovery and email verification tokens are random, hashed at rest, expire, and are consumed once.
+- Email changes remain pending until the new address confirms its code; existing sessions are revoked after the identity change.
+- Access-code redemption is claimed atomically in Postgres; redeemed invitation codes cannot be used as a returning-user login credential.
+- Password login, registration, verification, recovery and MFA have persistent database-backed throttling/lockout.
+- Sessions are signed and also stored in `occ_auth_sessions`; every protected request checks session revocation/expiry and current database membership.
 
 ## Authenticator enrollment
 
