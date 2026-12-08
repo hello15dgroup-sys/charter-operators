@@ -30,10 +30,19 @@ import type {
   WithdrawalRequest,
 } from './types.ts';
 
+// Fixed, precomputed scrypt hashes for non-production demo personas. This avoids
+// generating cryptographic randomness during Worker module initialization.
+const DEMO_PASSWORD_HASHES: Record<string, string> = {
+  'Meridian-Demo-Key-2026!': '6d6572696469616e2d6f776e65722d64656d6f:f6bf9b02be4614e0a71f58138ce8c7ccd9a3999647adbc7580ab70f1fdaee3952c9a908577cf7af7a55b20e816c967c2d3ab1f30e3d1b45d05667baf35c84ad6',
+  'Meridian-Treasury-2026!': '6d6572696469616e2d66696e616e63652d64656d6f:ddb01b703a49b314feb8307d9476770e100e9b177744a278c87b5fd0d8cd858246585aabc3f1ebc2a7532271c9d00c1b199ff196427b1458bda8c99803683a3d',
+  'Meridian-Compliance-2026!': '6d6572696469616e2d636f6d706c69616e63652d64656d6f:7aba2915a0d7efa4e78f845b15c58b31632fb0048c2f5924f45a635bf04845c58dc72e6bab4efc36591627e4543533d29333b140da822b6daa6abf4d56747e86',
+  'Helios-Demo-Key-2026!': '68656c696f732d6f776e65722d64656d6f:d4c763f6165674b6008cc7737fb0c53473e39aaef42c0c0da30ce9502b304dddc038307ae9b1fc823376de2099c19c727acca40646aa06b03a208e0044112975',
+};
+
 function scryptSeed(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  const hash = DEMO_PASSWORD_HASHES[password];
+  if (!hash) throw new Error('Missing precomputed demo password hash.');
+  return hash;
 }
 
 const plusDays = (days: number) => new Date(Date.now() + days * 86400_000).toISOString();
