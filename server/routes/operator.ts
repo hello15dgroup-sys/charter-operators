@@ -503,7 +503,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
       res,
       400,
       'INVALID_REGISTRATION_INPUT',
-      'Access code, email, full name, and password (min 8 chars) are required.',
+      'Access code, email, full name, and password (min 12 chars) are required.',
     );
     return;
   }
@@ -1056,6 +1056,7 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
 
   user.password_hash = await hashPassword(newPassword);
   user.password_configured = true;
+  await persistStoreNow();
 
   createAuditEvent({
     request_id: req.requestId!,
@@ -1367,6 +1368,7 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
     created_at: new Date().toISOString(),
   };
   store.memberships.push(membership);
+  await persistStoreNow();
 
   const org = store.organisations.find((o) => o.id === auth.organisationId);
   if (setupToken) {
