@@ -473,12 +473,16 @@ export async function initPersistence(): Promise<void> {
       );
     } catch (err) {
       persistenceStatus.lastError = err instanceof Error ? err.message : 'Supabase init error';
+      console.error('[15D OCC] Supabase persistence initialisation error:', persistenceStatus.lastError);
     }
   }
 
   // Local snapshots are development-only. Cloudflare Workers do not provide durable local storage.
   if (process.env.NODE_ENV === 'production') {
-    throw new Error('OCC production startup blocked: durable Supabase state is unavailable.');
+    const detail = persistenceStatus.lastError
+      ? ` Supabase detail: ${persistenceStatus.lastError}`
+      : '';
+    throw new Error('OCC production startup blocked: durable Supabase state is unavailable.' + detail);
   }
   try {
     const raw = await fs.readFile(LOCAL_FALLBACK_SNAPSHOT, 'utf8');
