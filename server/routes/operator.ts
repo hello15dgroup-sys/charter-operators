@@ -145,7 +145,7 @@ function isSandboxEnabled(): boolean {
   return process.env.ALLOW_SANDBOX_MODE === 'true';
 }
 
-operatorRouter.get('/auth/config', (_req, res) => {
+export function getOperatorAuthConfig(_req: unknown, res: Response): void {
   const diag = getPersistenceDiagnostics();
   sendSuccess(res, 200, {
     needs_bootstrap: !store.users.some((u) => u.is_platform_admin),
@@ -156,7 +156,9 @@ operatorRouter.get('/auth/config', (_req, res) => {
     schema_ready: diag.schemaReady,
     storage_ready: diag.storageReady,
   });
-});
+}
+
+operatorRouter.get('/auth/config', getOperatorAuthConfig);
 
 operatorRouter.get('/auth/access-codes/preview', (req, res) => {
   if (!isSandboxEnabled()) {

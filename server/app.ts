@@ -5,7 +5,7 @@ import {
   analyzeCentralEndpointHandler,
   handleRequiredSingleFileUpload,
 } from './routes/documents.ts';
-import { operatorRouter } from './routes/operator.ts';
+import { getOperatorAuthConfig, operatorRouter } from './routes/operator.ts';
 import { schedulePersist } from './services/persistence.ts';
 
 export interface CreateOccAppOptions {
@@ -54,6 +54,10 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
 
   // 15D Platform Control Desk API (for Access Codes, Approvals, Missions & Settlement)
   app.use('/v1/admin', adminRouter);
+
+  // Shared public runtime configuration endpoint. Both OCC hostnames serve this same Worker.
+  // Keep this response aligned with /v1/operator/auth/config; it contains readiness flags only.
+  app.get('/api/config', getOperatorAuthConfig);
 
   // Controlled Airline Operator API
   app.use('/v1/operator', operatorRouter);
