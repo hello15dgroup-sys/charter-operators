@@ -13,7 +13,7 @@ import {
   notifyOperatorByOrganisation,
   sendAccessCodeInvitationEmail,
 } from '../services/mailer.ts';
-import { getPersistenceDiagnostics } from '../services/persistence.ts';
+import { getPersistenceDiagnostics, persistStoreNow } from '../services/persistence.ts';
 import { listSupabaseOperatorAccessCodes } from '../services/operatorAccessCodes.ts';
 import { classifyRoute, resolveAirportByCode } from '../services/airfields.ts';
 import { computeReadinessAndEligibility } from '../stateEngine.ts';
@@ -71,6 +71,7 @@ adminRouter.post('/bootstrap', async (req, res) => {
     created_at: now,
   });
 
+  await persistStoreNow();
   const token = await issueSessionToken(userId, '__PLATFORM__', req.headers['user-agent']);
   sendSuccess(res, 201, {
     token,
