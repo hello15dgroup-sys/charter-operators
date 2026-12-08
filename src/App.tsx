@@ -620,10 +620,21 @@ export default function App() {
               onChangeLoginEmail={async (payload) => {
                 await runAction(
                   () => occApi.changeEmail(payload),
-                  'Login Email Updated',
-                  `Your sign-in email is now ${payload.new_email.trim().toLowerCase()}.`,
-                  'emerald',
+                  'Confirmation Sent',
+                  `A confirmation code has been sent to ${payload.new_email.trim().toLowerCase()}. Your current sign-in email remains active until you confirm.`,
+                  'blue',
                 );
+              }}
+              onConfirmLoginEmailChange={async (token) => {
+                try {
+                  const result = await occApi.confirmEmailChange(token);
+                  setAuthToken(null);
+                  setMe(null);
+                  showToast('Email Updated', `Sign-in email changed to ${result.email}. Please sign in again.`, 'emerald');
+                } catch (err) {
+                  showToast('Email Confirmation Failed', err instanceof Error ? err.message : 'The confirmation code could not be verified.', 'crimson');
+                  throw err;
+                }
               }}
               onSetPassword={async (payload) => {
                 await runAction(
