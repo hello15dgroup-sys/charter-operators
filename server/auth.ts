@@ -2,7 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { OperatorRole, Permission } from './types.ts';
 import { store } from './store.ts';
 import { getSupabaseAdmin } from './services/supabase.ts';
-import { randomToken, sha256Hex, signSessionPayload, verifySessionPayload, hashPassword as hashPasswordWeb, verifyPassword as verifyPasswordWeb } from './services/workerCrypto.ts';
+import { sha256Hex, signSessionPayload, verifySessionPayload, hashPassword as hashPasswordWeb, verifyPassword as verifyPasswordWeb } from './services/workerCrypto.ts';
 
 export const ROLE_PERMISSIONS: Record<OperatorRole, Permission[]> = {
   ORG_OWNER: [
@@ -137,6 +137,11 @@ export async function issueSessionToken(userId: string, organisationId: string, 
       expires_at: new Date(exp).toISOString(), user_agent: String(userAgent || 'OCC Web Client').slice(0, 500),
     });
     if (error) throw new Error('Could not persist OCC session: ' + error.message);
+    store.sessions.unshift({
+      sid, user_id: userId, organisation_id: organisationId,
+      user_agent: String(userAgent || 'OCC Web Client'),
+      created_at: new Date().toISOString(), expires_at: new Date(exp).toISOString(), revoked: false,
+    });
   } else if (process.env.NODE_ENV === 'production') {
     throw new Error('OCC session storage is unavailable. Configure SUPABASE_SERVICE_ROLE_KEY.');
   } else {
