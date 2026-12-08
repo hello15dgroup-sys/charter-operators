@@ -38,12 +38,12 @@ adminRouter.post('/bootstrap', async (req, res) => {
   const fullName = String(req.body?.full_name || '').trim();
   const password = String(req.body?.password || '');
 
-  if (!email || !fullName || password.length < 8) {
+  if (!email || !fullName || password.length < 12) {
     sendError(
       res,
       400,
       'INVALID_BOOTSTRAP_INPUT',
-      'Valid email, full name, and password (min 8 characters) are required.',
+      'Valid email, full name, and password (min 12 characters) are required.',
     );
     return;
   }
