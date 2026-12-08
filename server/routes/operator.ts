@@ -808,7 +808,7 @@ operatorRouter.post('/auth/forgot-password', async (req, res) => {
 operatorRouter.post('/auth/reset-password', async (req, res) => {
   const token = String(req.body?.reset_token || '').trim();
   const newPassword = String(req.body?.new_password || '');
-  const limit = await enforceAuthRateLimit('password_reset', token.slice(0, 12), requestIp(req), 5, 1800, 1800);
+  const limit = await enforceAuthRateLimit('password_reset', 'ip', requestIp(req), 5, 1800, 1800);
   if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many password-reset attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
   const consumed = await consumeAuthToken(token, 'PASSWORD_RESET');
   const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
@@ -820,6 +820,7 @@ operatorRouter.post('/auth/reset-password', async (req, res) => {
   user.password_reset_token = null;
   user.email_verified = true;
   await persistStoreNow();
+  await revokeAllUserSessions(user.id);
   sendSuccess(res, 200, { password_reset: true });
 });
 
