@@ -343,8 +343,7 @@ export const occApi = {
       user_id: string;
       organisation_id: string;
       email: string;
-      mail_dispatched?: boolean;
-      verification_token_preview?: string;
+      verification_required: false;
       account_status: string;
     }>('/auth/register', {
       method: 'POST',
