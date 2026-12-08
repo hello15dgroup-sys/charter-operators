@@ -652,12 +652,23 @@ export default function App() {
                 );
               }}
               onToggleMfa={async (enable) => {
-                await runAction(
-                  () => (enable ? occApi.enableMfa() : occApi.disableMfa()),
-                  enable ? 'Two-Step Sign-In Enabled' : 'Two-Step Sign-In Disabled',
-                  'Your sign-in security preferences have been updated.',
-                  enable ? 'emerald' : 'amber',
-                );
+                if (enable) {
+                  try {
+                    const enrollment = await occApi.beginMfaEnrollment();
+                    window.alert('Add a new account in Google Authenticator, Microsoft Authenticator or another TOTP app. Enter this setup key:\\n\\n' + enrollment.secret + '\\n\\nIssuer: 15D Wings OCC');
+                    const code = window.prompt('Enter the six-digit code displayed by your authenticator app to finish setup.');
+                    if (!code) return;
+                    const result = await occApi.confirmMfaEnrollment(code.trim());
+                    window.alert('MFA is now enabled. Save these one-time recovery codes somewhere secure. Each code can only be used once:\\n\\n' + result.recovery_codes.join('\\n'));
+                    await runAction(async () => ({ mfa_enabled: true }), 'Authenticator Enabled', 'Two-step sign-in is now active for this account.', 'emerald');
+                  } catch (err) {
+                    notify(err instanceof Error ? err.message : 'Could not enable authenticator MFA.', 'crimson');
+                  }
+                  return;
+                }
+                const code = window.prompt('Enter a current authenticator code or an unused recovery code to disable MFA.');
+                if (!code) return;
+                await runAction(() => occApi.disableMfa(code.trim()), 'Two-Step Sign-In Disabled', 'Authenticator protection has been removed after verification.', 'amber');
               }}
               onRevokeSession={async (sid) => {
                 await runAction(
