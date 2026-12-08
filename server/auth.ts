@@ -98,7 +98,7 @@ export async function issueSessionToken(userId: string, organisationId: string, 
     if (!user) throw new Error('Cannot issue a session for an unknown OCC user.');
     const { error: userError } = await client.from('operator_users').upsert({
       id: user.id, email: user.email, full_name: user.full_name, password_hash: user.password_hash,
-      email_verified: Boolean(user.email_verified), mfa_enabled: Boolean(user.mfa_enabled),
+      email_verified: Boolean(user.email_verified),
       is_platform_admin: Boolean(user.is_platform_admin), account_status: 'ACTIVE',
       payload: {
         first_name: user.first_name, last_name: user.last_name, phone: user.phone,
