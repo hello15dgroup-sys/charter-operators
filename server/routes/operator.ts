@@ -2527,6 +2527,10 @@ operatorRouter.get('/financial/kyc/requirements', (req: AuthenticatedRequest, re
   );
 });
 
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'No verified corporate KYC provider adapter is configured. The application has not been submitted.', req.requestId);
+    return;
+  }
 operatorRouter.post('/financial/kyc/applications', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
@@ -2545,6 +2549,10 @@ operatorRouter.post('/financial/kyc/applications', (req: AuthenticatedRequest, r
   sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
 });
 
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'Corporate KYC is unavailable until a provider adapter is configured.', req.requestId);
+    return;
+  }
 operatorRouter.post('/financial/kyc/applications/:id/parties', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
@@ -2587,6 +2595,10 @@ operatorRouter.post('/financial/kyc/applications/:id/parties', (req: Authenticat
   sendSuccess(res, 201, envelopeKyc(kyc, auth), req.requestId);
 });
 
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'KYC_EVIDENCE_STORAGE_NOT_CONFIGURED', 'Private KYC evidence storage is not configured. No evidence reference was recorded.', req.requestId);
+    return;
+  }
 operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
@@ -2608,6 +2620,10 @@ operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: Authentica
   sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
 });
 
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'No verified corporate KYC provider adapter is configured. The application remains unsubmitted.', req.requestId);
+    return;
+  }
 operatorRouter.post('/financial/kyc/applications/:id/submit', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
@@ -2657,6 +2673,10 @@ operatorRouter.post('/financial/kyc/applications/:id/submit', (req: Authenticate
   res.status(200).json(body);
 });
 
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'Provider compliance refresh is unavailable until a verified provider adapter is configured.', req.requestId);
+    return;
+  }
 operatorRouter.post('/financial/compliance/refresh', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
@@ -2700,6 +2720,10 @@ operatorRouter.get('/financial/dvas/applications', (req: AuthenticatedRequest, r
   sendSuccess(res, 200, items, req.requestId);
 });
 
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'DVA_PROVIDER_NOT_CONFIGURED', 'No external virtual-account provider is configured. No DVA application was created.', req.requestId);
+    return;
+  }
 operatorRouter.post('/financial/dvas/applications', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'APPLY_FINANCIAL_ACCOUNT')) {
@@ -2765,6 +2789,10 @@ operatorRouter.get('/financial/destinations', (req: AuthenticatedRequest, res) =
   sendSuccess(res, 200, items, req.requestId);
 });
 
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'PAYOUT_DESTINATION_STORAGE_NOT_CONFIGURED', 'Secure provider-backed payout destination registration is not available. No bank or wallet details were stored.', req.requestId);
+    return;
+  }
 operatorRouter.post('/financial/destinations', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) {
@@ -2803,6 +2831,10 @@ operatorRouter.post('/financial/destinations', (req: AuthenticatedRequest, res) 
   sendSuccess(res, 201, envelopeDestination(dest, auth), req.requestId);
 });
 
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'PAYOUT_DESTINATION_VERIFICATION_NOT_CONFIGURED', 'No provider verification adapter is configured. The destination was not marked verified.', req.requestId);
+    return;
+  }
 operatorRouter.post('/financial/destinations/:id/verify', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) {
@@ -2856,6 +2888,10 @@ operatorRouter.get('/financial/withdrawals', (req: AuthenticatedRequest, res) =>
   sendSuccess(res, 200, items, req.requestId);
 });
 
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'WITHDRAWAL_WORKFLOW_NOT_DEPLOYED', 'Dedicated database-backed withdrawal reservation and approval are not deployed. No funds were reserved or moved.', req.requestId);
+    return;
+  }
 operatorRouter.post('/financial/withdrawals', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'REQUEST_WITHDRAWAL')) {
