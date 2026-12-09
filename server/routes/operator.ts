@@ -298,8 +298,8 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const lastName = String(req.body?.last_name || '').trim();
   const fullName = String(req.body?.full_name || `${firstName} ${lastName}`.trim()).trim();
   const phone = String(req.body?.phone || '');
-  const legalName = String(req.body?.legal_name || `${fullName} Aviation Ltd`).trim();
-  const registrationNumber = String(req.body?.registration_number || `RC-${Math.floor(1000000 + Math.random() * 8999999)}`).trim();
+  const requestedLegalName = String(req.body?.legal_name || '').trim();
+  const requestedRegistrationNumber = String(req.body?.registration_number || '').trim();
 
   if (!code || !email || !fullName || password.length < 12) {
     sendError(
@@ -380,9 +380,9 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   if (!store.organisations.some((item) => item.id === orgId)) store.organisations.push({
     id: orgId,
     uuid: crypto.randomUUID(),
-    legal_name: legalName,
+    legal_name: requestedLegalName || 'Pending legal entity details',
     trading_name: legalName,
-    registration_number: registrationNumber,
+    registration_number: requestedRegistrationNumber || `PENDING-${orgId}`,
     incorporation_country: 'PENDING',
     registered_address: 'Pending Profile Completion',
     operational_address: 'Pending Profile Completion',
@@ -417,7 +417,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     password_configured: true,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE' as const,
-    email_verified: true,
+    email_verified: false,
     email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: false,
@@ -443,27 +443,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     created_at: now,
   });
 
-  if (!store.kycApplications.some((item) => item.organisation_id === orgId)) store.kycApplications.push({
-    id: `kyc_${crypto.randomUUID().slice(0, 6)}`,
-    organisation_id: orgId,
-    provider_code: 'OFIC_SUMSUB_CORP',
-    provider_name: 'Sumsub Corporate KYB',
-    status: 'NOT_STARTED',
-    jurisdiction_code: 'NG',
-    legal_entity_name: legalName,
-    registration_number: registrationNumber,
-    application_purpose: 'OPERATOR_DVA',
-    parties: [],
-    source_of_funds: '',
-    evidence_refs: [],
-    provider_reference: null,
-    additional_info_request: null,
-    rejection_reason: null,
-    submitted_at: null,
-    decided_at: null,
-    expires_at: null,
-    updated_at: now,
-  });
+  // Corporate KYC is an independent workflow. Registration does not create or submit a KYC application.
 
   createAuditEvent({
     request_id: 'req_reg',
@@ -474,15 +454,31 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     resource_id: orgId,
     event_type: 'OPERATOR_REGISTERED_WITH_ACCESS_CODE',
     previous_state: 'UNREGISTERED',
-    resulting_state: 'PASSWORD_SET_MFA_PENDING',
+    resulting_state: 'EMAIL_VERIFICATION_PENDING',
     outcome: 'SUCCESS',
     failure_reason: null,
   });
 
-  // First persist the complete account and organisation. Only after that
-  // durable checkpoint may the one-time invitation be permanently retired.
+  // The claim row is the serialization lock for this one-time registration.
+  // This RPC writes identity, organisation, owner membership and credentials
+  // in one PostgreSQL transaction before the invitation can be retired.
   registrationStage = 'persist_account';
-  await registrationStep('persist_account', () => persistStoreNow());
+  const registrationClient = getSupabaseAdmin();
+  if (!registrationClient) throw new Error('Durable registration storage is unavailable.');
+  const registrationOrg = store.organisations.find((item) => item.id === orgId);
+  const registrationUser = store.users.find((item) => item.id === userId);
+  const registrationMembership = store.memberships.find((item) => item.user_id === userId && item.organisation_id === orgId);
+  if (!registrationOrg || !registrationUser || !registrationMembership) {
+    throw new Error('Registration identity could not be assembled completely.');
+  }
+  const { error: registrationError } = await registrationClient.rpc('occ_complete_operator_registration', {
+    p_user: registrationUser,
+    p_organisation: registrationOrg,
+    p_membership: registrationMembership,
+    p_email: email,
+  });
+  if (registrationError) throw new Error('Atomic operator registration failed: ' + registrationError.message);
+  await registrationStep('persist_account_snapshot', () => persistStoreNow());
   registrationStage = 'retire_invitation';
   const invitationRetired = await registrationStep('retire_invitation', () => finalizeOperatorAccessCode(userId, email));
   if (!invitationRetired) {
@@ -492,14 +488,25 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   store.accessCodes.splice(0, store.accessCodes.length, ...store.accessCodes.filter((item) => item.code.toUpperCase() !== code.toUpperCase()));
   registrationStage = 'persist_retired_invitation';
   await registrationStep('persist_retired_invitation', () => persistStoreNow());
+  registrationStage = 'create_email_verification';
+  const verificationToken = await registrationStep('create_email_verification', () =>
+    createAuthToken(userId, 'EMAIL_VERIFY', { email }, 24 * 60 * 60));
+  const verificationMail = await registrationStep('send_email_verification', () =>
+    sendVerificationEmail({
+      to: email,
+      fullName,
+      organisationName: registrationOrg.legal_name,
+      verificationToken,
+    }));
   const body = {
     success: true,
     data: {
       user_id: userId,
       organisation_id: orgId,
       email,
-      verification_required: false,
-      account_status: 'PASSWORD_SET_MFA_PENDING',
+      verification_required: true,
+      email_dispatched: verificationMail.dispatched,
+      account_status: 'EMAIL_VERIFICATION_PENDING',
     },
     meta: { request_id: 'req_reg', timestamp: now },
   };
@@ -585,9 +592,51 @@ operatorRouter.post('/auth/login', async (req, res) => {
   const password = String(req.body?.password || '');
   const limit = await enforceAuthRateLimit('password_login', email, requestIp(req), 8, 900, 900);
   if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many sign-in attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
-  const user = store.users.find((u) => u.email === email);
+  const authClient = getSupabaseAdmin();
+  let user = store.users.find((u) => u.email === email);
+  if (authClient) {
+    const { data: dbUser, error: dbUserError } = await authClient
+      .from('operator_users')
+      .select('id,email,full_name,password_hash,email_verified,is_platform_admin,account_status,payload')
+      .eq('email', email)
+      .maybeSingle();
+    if (dbUserError) throw new Error('Durable operator identity lookup failed.');
+    if (dbUser) {
+      const profile = (dbUser.payload || {}) as Record<string, unknown>;
+      const durableUser = {
+        id: String(dbUser.id), email: String(dbUser.email), full_name: String(dbUser.full_name),
+        first_name: String(profile.first_name || String(dbUser.full_name).split(' ')[0] || ''),
+        last_name: String(profile.last_name || ''),
+        phone: String(profile.phone || ''), password_hash: String(dbUser.password_hash || ''),
+        password_configured: true, onboarding_email: String(profile.onboarding_email || dbUser.email),
+        auth_source: String(profile.auth_source || 'PASSWORD') as any,
+        email_verified: Boolean(dbUser.email_verified), email_verify_token: null, password_reset_token: null,
+        mfa_enabled: Boolean(dbUser.mfa_enabled), is_platform_admin: Boolean(dbUser.is_platform_admin),
+        created_at: String(profile.created_at || new Date().toISOString()),
+      };
+      const index = store.users.findIndex((item) => item.id === durableUser.id);
+      if (index >= 0) store.users[index] = durableUser as any;
+      else store.users.push(durableUser as any);
+      user = durableUser as any;
+      const { data: dbMemberships, error: membershipError } = await authClient
+        .from('organisation_memberships')
+        .select('id,user_id,organisation_id,role,status,created_at')
+        .eq('user_id', durableUser.id).eq('status', 'ACTIVE');
+      if (membershipError) throw new Error('Durable operator membership lookup failed.');
+      for (const membership of dbMemberships || []) {
+        const index = store.memberships.findIndex((item) => item.id === membership.id);
+        const normalized = { id: membership.id, user_id: membership.user_id, organisation_id: membership.organisation_id, role: membership.role, status: membership.status, invited_by: null, created_at: membership.created_at };
+        if (index >= 0) store.memberships[index] = normalized as any;
+        else store.memberships.push(normalized as any);
+      }
+    }
+  }
   if (!user || !await verifyPassword(password, user.password_hash)) {
     sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
+    return;
+  }
+  if (!user.email_verified) {
+    sendError(res, 403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify your email address before signing in. Use Resend Verification if needed.');
     return;
   }
   const mfaEnabled = await getMfaEnabled(user.id);
