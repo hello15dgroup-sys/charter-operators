@@ -1627,7 +1627,20 @@ operatorRouter.post('/documents', (req: AuthenticatedRequest, res) => {
 
   const now = new Date().toISOString();
   const id = `doc_${crypto.randomUUID().slice(0, 8)}`;
-  const fileName = String(req.body?.file_name || 'uploaded_certificate.pdf');
+  const fileName = String(req.body?.file_name || '').trim();
+  const documentType = String(req.body?.document_type || '').trim();
+  const title = String(req.body?.title || '').trim();
+  const issuingAuthority = String(req.body?.issuing_authority || '').trim();
+  const issuerCountry = String(req.body?.issuer_country || '').trim().toUpperCase();
+  const documentNumber = String(req.body?.document_number || '').trim();
+  const issuedAt = String(req.body?.issued_at || '').trim();
+  const expiresAt = String(req.body?.expires_at || '').trim();
+  if (!fileName || !documentType || !title || !issuingAuthority || !/^[A-Z]{2}$/.test(issuerCountry)
+      || !documentNumber || !/^\\d{4}-\\d{2}-\\d{2}$/.test(issuedAt)
+      || !/^\\d{4}-\\d{2}-\\d{2}$/.test(expiresAt) || expiresAt < issuedAt) {
+    sendError(res, 400, 'INVALID_DOCUMENT_METADATA', 'File name, document type, title, issuing authority, issuer country, document number, issue date and expiry date are required and must be valid.', req.requestId);
+    return;
+  }
   const aircraftId = req.body?.aircraft_id ? String(req.body.aircraft_id) : null;
   const ac = aircraftId
     ? store.aircraft.find((a) => a.id === aircraftId && a.organisation_id === auth.organisationId)
@@ -1640,13 +1653,13 @@ operatorRouter.post('/documents', (req: AuthenticatedRequest, res) => {
     scope: isFleet ? 'fleet' : 'operator',
     stakeholder_type: isFleet ? 'fleet' : 'operator',
     stakeholder_id: ac?.uuid || auth.organisationId,
-    document_type: req.body?.document_type || 'AIR_OPERATOR_CERTIFICATE',
-    title: String(req.body?.title || 'Aviation Certificate'),
-    issuing_authority: String(req.body?.issuing_authority || 'Civil Aviation Authority'),
-    issuer_country: String(req.body?.issuer_country || 'NG'),
-    document_number: String(req.body?.document_number || `DOC-${id.toUpperCase()}`),
-    issued_at: String(req.body?.issued_at || now.slice(0, 10)),
-    expires_at: String(req.body?.expires_at || '2027-12-31'),
+    document_type: documentType,
+    title,
+    issuing_authority: issuingAuthority,
+    issuer_country: issuerCountry,
+    document_number: documentNumber,
+    issued_at: issuedAt,
+    expires_at: expiresAt,
     aircraft_id: ac?.id || null,
     aircraft_uuid: ac?.uuid || null,
     status: 'SUBMITTED',
@@ -2545,18 +2558,28 @@ operatorRouter.post('/financial/kyc/applications/:id/parties', (req: Authenticat
     sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
     return;
   }
+  const partyType = String(req.body?.party_type || '');
+  const dateOfBirth = String(req.body?.date_of_birth || '');
+  const nationalityCode = String(req.body?.nationality_code || '').toUpperCase();
+  const residenceCountryCode = String(req.body?.residence_country_code || '').toUpperCase();
+  const ownershipPercentage = Number(req.body?.ownership_percentage);
+  const controlBasis = String(req.body?.control_basis || '').trim();
   const party = {
     id: `pty_${crypto.randomUUID().slice(0, 6)}`,
-    party_type: req.body?.party_type || 'BENEFICIAL_OWNER',
+    party_type: partyType,
     full_name: String(req.body?.full_name || '').trim(),
-    date_of_birth: String(req.body?.date_of_birth || '1980-01-01'),
-    nationality_code: String(req.body?.nationality_code || 'NG').toUpperCase(),
-    residence_country_code: String(req.body?.residence_country_code || 'NG').toUpperCase(),
-    ownership_percentage: Number(req.body?.ownership_percentage || 25),
-    control_basis: String(req.body?.control_basis || 'DIRECT_OWNERSHIP'),
+    date_of_birth: dateOfBirth,
+    nationality_code: nationalityCode,
+    residence_country_code: residenceCountryCode,
+    ownership_percentage: ownershipPercentage,
+    control_basis: controlBasis,
   };
-  if (!party.full_name) {
-    sendError(res, 400, 'INVALID_PARTY_NAME', 'Party full name is required.', req.requestId);
+  if (!['DIRECTOR','BENEFICIAL_OWNER','AUTHORISED_REPRESENTATIVE','SIGNATORY'].includes(partyType)
+      || !party.full_name || !/^\\d{4}-\\d{2}-\\d{2}$/.test(dateOfBirth)
+      || !/^[A-Z]{2}$/.test(nationalityCode) || !/^[A-Z]{2}$/.test(residenceCountryCode)
+      || !Number.isFinite(ownershipPercentage) || ownershipPercentage < 0 || ownershipPercentage > 100
+      || !controlBasis) {
+    sendError(res, 400, 'INVALID_KYC_PARTY', 'Party type, full name, date of birth, nationality, residence country, ownership percentage and control basis must be supplied accurately.', req.requestId);
     return;
   }
   kyc.parties.push(party);
@@ -2577,7 +2600,9 @@ operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: Authentica
     sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
     return;
   }
-  kyc.evidence_refs.push(String(req.body?.evidence_name || 'UBO_Evidence.pdf'));
+  const evidenceReference = String(req.body?.evidence_ref || '').trim();
+  if (!evidenceReference) { sendError(res, 400, 'KYC_EVIDENCE_REFERENCE_REQUIRED', 'Provide a durable private-storage evidence reference.'); return; }
+  kyc.evidence_refs.push(evidenceReference);
   if (kyc.status === 'NOT_STARTED') kyc.status = 'DRAFT';
   kyc.updated_at = new Date().toISOString();
   sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
