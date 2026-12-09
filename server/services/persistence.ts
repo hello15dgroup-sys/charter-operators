@@ -46,7 +46,6 @@ interface SerializedOccState {
 }
 
 const referenceDocumentRequirements = structuredClone(store.documentRequirements);
-const referenceFinancialProducts = structuredClone(store.financialProducts);
 
 let persistenceStatus = {
   supabaseConfigured: false,
@@ -95,7 +94,7 @@ export function clearDemoEntitiesForProduction(): void {
   store.processedWebhookEvents = new Set<string>();
   store.internalContexts = {};
   store.documentRequirements = structuredClone(referenceDocumentRequirements);
-  store.financialProducts = structuredClone(referenceFinancialProducts);
+  store.financialProducts = [];
 }
 
 function serializeStore(): SerializedOccState {
