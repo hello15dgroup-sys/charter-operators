@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [security/cloudflare-auth-mfa-mail]
+    branches: [security/cloudflare-auth-mfa-mail, fix/operator-registration-durability]
 
 permissions:
   contents: read

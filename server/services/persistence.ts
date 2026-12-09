@@ -46,7 +46,6 @@ interface SerializedOccState {
 }
 
 const referenceDocumentRequirements = structuredClone(store.documentRequirements);
-const referenceFinancialProducts = structuredClone(store.financialProducts);
 
 let persistenceStatus = {
   supabaseConfigured: false,
@@ -95,7 +94,7 @@ export function clearDemoEntitiesForProduction(): void {
   store.processedWebhookEvents = new Set<string>();
   store.internalContexts = {};
   store.documentRequirements = structuredClone(referenceDocumentRequirements);
-  store.financialProducts = structuredClone(referenceFinancialProducts);
+  store.financialProducts = [];
 }
 
 function serializeStore(): SerializedOccState {
@@ -163,10 +162,7 @@ function hydrateStore(data: Partial<SerializedOccState>): void {
   store.integrityEvents = Array.isArray(data.integrityEvents) ? data.integrityEvents : [];
   store.integrityDisputes = Array.isArray(data.integrityDisputes) ? data.integrityDisputes : [];
   store.kycApplications = Array.isArray(data.kycApplications) ? data.kycApplications : [];
-  store.financialProducts =
-    Array.isArray(data.financialProducts) && data.financialProducts.length > 0
-      ? data.financialProducts
-      : structuredClone(referenceFinancialProducts);
+  store.financialProducts = Array.isArray(data.financialProducts) ? data.financialProducts : [];
   store.financialAccounts = Array.isArray(data.financialAccounts) ? data.financialAccounts : [];
   store.payoutDestinations = Array.isArray(data.payoutDestinations) ? data.payoutDestinations : [];
   store.missions = Array.isArray(data.missions) ? data.missions : [];
@@ -189,9 +185,14 @@ async function syncNormalizedTables(): Promise<void> {
   const client = getSupabaseAdmin();
   if (!client || !persistenceStatus.schemaReady) return;
 
+  const checkedUpsert = async (table: string, rows: unknown[]) => {
+    const { error } = await client.from(table as any).upsert(rows as any);
+    if (error) throw new Error(`OCC normalized persistence failed for ${table}: ${error.message}`);
+  };
+
   try {
     if (store.organisations.length > 0) {
-      await client.from('organisations').upsert(
+      await checkedUpsert('organisations',
         store.organisations.map((o) => ({
           id: o.id,
           uuid: o.uuid,
@@ -210,7 +211,7 @@ async function syncNormalizedTables(): Promise<void> {
     }
 
     if (store.users.length > 0) {
-      await client.from('operator_users').upsert(
+      await checkedUpsert('operator_users',
         store.users.map((u) => ({
           id: u.id,
           email: u.email,
@@ -223,6 +224,9 @@ async function syncNormalizedTables(): Promise<void> {
             first_name: u.first_name,
             last_name: u.last_name,
             phone: u.phone,
+            onboarding_email: u.onboarding_email,
+            auth_source: u.auth_source,
+            password_configured: u.password_configured,
             created_at: u.created_at,
           },
           created_at: u.created_at,
@@ -231,7 +235,7 @@ async function syncNormalizedTables(): Promise<void> {
     }
 
     if (store.memberships.length > 0) {
-      await client.from('organisation_memberships').upsert(
+      await checkedUpsert('organisation_memberships',
         store.memberships.map((m) => ({
           id: m.id,
           user_id: m.user_id,
@@ -248,7 +252,7 @@ async function syncNormalizedTables(): Promise<void> {
 
 
     if (store.documents.length > 0) {
-      await client.from('operator_documents').upsert(
+      await checkedUpsert('operator_document_records',
         store.documents.map((d) => ({
           id: d.id,
           organisation_id: d.organisation_id,
@@ -257,14 +261,20 @@ async function syncNormalizedTables(): Promise<void> {
           stakeholder_id: d.stakeholder_id,
           document_type: d.document_type,
           title: d.title,
+          issuing_authority: d.issuing_authority,
+          issuer_country: d.issuer_country,
           document_number: d.document_number,
+          issued_at: d.issued_at,
           expires_at: d.expires_at,
           aircraft_id: d.aircraft_id,
-          aircraft_uuid: d.aircraft_uuid,
+          aircraft_uuid: d.aircraft_uuid || null,
           status: d.status,
           authenticity_status: d.authenticity_status,
           current_version: d.current_version,
+          rejection_reason: d.rejection_reason,
           latest_event_id: d.latest_event_id || null,
+          latest_intelligence: d.latest_intelligence || null,
+          versions: d.versions || [],
           payload: d,
           updated_at: d.updated_at,
         })),
@@ -272,7 +282,7 @@ async function syncNormalizedTables(): Promise<void> {
     }
 
     if (store.crewDocuments.length > 0) {
-      await client.from('crew_documents').upsert(
+      await checkedUpsert('crew_documents',
         store.crewDocuments.map((c) => ({
           id: c.id,
           organisation_id: c.organisation_id,
@@ -293,34 +303,58 @@ async function syncNormalizedTables(): Promise<void> {
     }
 
     if (store.documentIntelligenceEvents.length > 0) {
-      await client.from('document_intelligence_events').upsert(
+      await checkedUpsert('document_intelligence_events',
         store.documentIntelligenceEvents.slice(0, 200).map((e) => ({
+          id: e.event_id,
           event_id: e.event_id,
-          operator_id: e.operator_id,
+          idempotency_key: e.idempotency_key,
+          request_id: e.request_id,
           scope: e.scope,
           stakeholder_type: e.stakeholder_type,
           stakeholder_id: e.stakeholder_id,
-          target_record_id: e.target_record_id,
-          declared_doc_type: e.declared_doc_type,
-          extracted_doc_type: e.extracted_doc_type,
+          operator_id: e.operator_id,
+          mission_id: e.mission_id,
+          fleet_id: e.fleet_id,
+          workflow: e.workflow,
+          doc_type: e.declared_doc_type,
+          original_filename: e.original_filename,
+          mime_type: e.mime_type,
+          size_bytes: e.file_size,
+          storage_provider: 'cloudflare-r2',
+          storage_key: e.r2_storage_key,
+          extraction_provider: e.extraction_provider,
+          extraction_model: e.extraction_model,
+          extraction_status: e.extraction_status,
+          extracted_document_type: e.extracted_doc_type,
+          extracted_document_subtype: null,
+          is_document: null,
+          is_expected_document_type: null,
+          is_aviation_document: null,
+          extraction_confidence: e.extraction_confidence,
+          extracted_language: null,
+          raw_text: e.raw_ocr_text,
+          freeform_description: null,
+          structured_data: e.structured_extraction || {},
+          visual_observations: [],
+          unreadable_or_uncertain: [],
           validation_decision: e.validation_decision,
           authenticity_status: e.authenticity_status,
+          field_matches: e.field_matches,
+          validation_reasons: e.validation_reasons,
+          validation_note: null,
+          verification_result: {},
+          entered_details: {},
+          validation_context: {},
+          raw_api_response: null,
           persistence_status: e.persistence_status,
-          r2_storage_key: e.r2_storage_key,
-          payload: {
-            extraction_status: e.extraction_status,
-            structured_extraction: e.structured_extraction,
-            field_matches: e.field_matches,
-            validation_reasons: e.validation_reasons,
-            created_at: e.created_at,
-          },
           created_at: e.created_at,
+          updated_at: e.created_at,
         })),
       );
     }
 
     if (store.aircraft.length > 0) {
-      await client.from('aircraft').upsert(
+      await checkedUpsert('aircraft',
         store.aircraft.map((a) => ({
           id: a.id,
           uuid: a.uuid,
@@ -335,21 +369,80 @@ async function syncNormalizedTables(): Promise<void> {
       );
     }
 
-    if (store.missions.length > 0) {
-      await client.from('missions').upsert(
-        store.missions.map((m) => ({
-          id: m.id,
-          organisation_id: m.organisation_id,
-          mission_reference: m.mission_reference,
-          status: m.status,
-          assigned_aircraft_id: m.assigned_aircraft_id,
-          payload: m,
-          updated_at: m.updated_at,
+    if (store.bases.length > 0) {
+      await checkedUpsert('operating_bases',
+        store.bases.map((base) => ({
+          id: base.id,
+          organisation_id: base.organisation_id,
+          airport_icao: base.airport_icao,
+          airport_name: base.airport_name,
+          country: base.country,
+          status: base.status,
+          payload: base,
+          updated_at: base.updated_at,
         })),
       );
     }
-  } catch {
-    // Atomic snapshot already preserves all data even if normalized tables aren't migrated yet
+
+    if (store.operatorAircraftAuthorizations.length > 0) {
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      const durableAuthorizations = store.operatorAircraftAuthorizations.filter((a) => uuidPattern.test(a.id) && uuidPattern.test(a.aircraft_uuid));
+      if (durableAuthorizations.length > 0) {
+        await checkedUpsert('operator_aircraft_authorizations',
+          durableAuthorizations.map((a) => ({
+            id: a.id,
+            operator_id: a.operator_id,
+            aircraft_id: a.aircraft_uuid,
+            authority_type: a.authority_type,
+            authority_reference: null,
+            verification_status: a.status,
+            verified_by: null,
+            verified_at: null,
+            valid_from: a.valid_from,
+            valid_until: a.valid_until || null,
+            updated_at: new Date().toISOString(),
+          })),
+        );
+      }
+    }
+
+    if (store.personnel.length > 0) {
+      await checkedUpsert('operator_personnel',
+        store.personnel.map((person) => ({
+          id: person.id,
+          organisation_id: person.organisation_id,
+          full_name: person.full_name,
+          role: person.role,
+          licence_number: person.licence_number,
+          issuing_authority: person.issuing_authority,
+          qualifications: person.qualifications,
+          medical_valid_until: person.medical_valid_until,
+          status: person.status,
+          documents: person.documents,
+          payload: person,
+          updated_at: person.updated_at,
+        })),
+      );
+    }
+
+    if (store.missions.length > 0) {
+      await checkedUpsert('operator_mission_engagements',
+        store.missions.map((mission) => ({
+          id: mission.id,
+          organisation_id: mission.organisation_id,
+          mission_reference: mission.mission_reference,
+          status: mission.status,
+          payload: mission,
+          updated_at: mission.updated_at,
+        })),
+      );
+    }
+
+  } catch (error) {
+    // A snapshot is not a substitute for the normalized identity and authorisation
+    // records used by login and request guards. Fail closed so callers cannot
+    // retire invitations or report successful persistence while those writes fail.
+    throw error;
   }
 }
 
@@ -414,7 +507,7 @@ export function schedulePersist(): void {
 }
 
 export async function initPersistence(): Promise<void> {
-  const seedDemo = process.env.OCC_SEED_DEMO === 'true';
+  const seedDemo = process.env.NODE_ENV !== 'production' && process.env.OCC_SEED_DEMO === 'true';
   persistenceStatus.supabaseConfigured = isSupabaseConfigured();
 
   const client = getSupabaseAdmin();
@@ -439,6 +532,12 @@ export async function initPersistence(): Promise<void> {
 
         if (data?.payload) {
           hydrateStore(data.payload as Partial<SerializedOccState>);
+          // The legacy snapshot contains illustrative provider products that are
+          // not configured in the live financial-provider registry. Never expose
+          // demo catalog entries as bookable production financial products.
+          if (process.env.NODE_ENV === 'production' && !seedDemo) {
+            store.financialProducts = [];
+          }
           console.log('[15D OCC] Hydrated live state from Supabase.');
           return;
         }

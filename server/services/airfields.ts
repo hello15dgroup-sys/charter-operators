@@ -363,17 +363,13 @@ export async function resolveAirportByCode(code: string): Promise<AirportLookupI
   if (normalized.length < 2) return null;
   try {
     const result = await searchAirports(normalized);
-    return (
-      result.items.find(
-        (item) =>
-          item.icao_code === normalized ||
-          item.iata_code === normalized ||
-          item.ident === normalized ||
-          item.code === normalized,
-      ) ||
-      result.items[0] ||
-      null
-    );
+    return result.items.find(
+      (item) =>
+        item.icao_code === normalized ||
+        item.iata_code === normalized ||
+        item.ident === normalized ||
+        item.code === normalized,
+    ) || null;
   } catch {
     return null;
   }

@@ -39,7 +39,7 @@ import {
   sendVerificationEmail,
 } from '../services/mailer.ts';
 import { getPersistenceDiagnostics, persistStoreNow } from '../services/persistence.ts';
-import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, finalizeOperatorAccessCode, findExistingAccessCodeClaim, requestIp } from '../services/authSecurity.ts';
+import { claimAccessCode, consumeAuthToken, consumeEmailVerificationToken, createAuthToken, enforceAuthRateLimit, finalizeOperatorAccessCode, findExistingAccessCodeClaim, requestIp } from '../services/authSecurity.ts';
 import {
   lookupOperatorAccessCode,
   syncExternalAccessCodeEmailChange,
@@ -95,6 +95,88 @@ async function registrationStep<T>(stage: string, operation: () => Promise<T>): 
   } finally {
     if (timeoutHandle) clearTimeout(timeoutHandle);
   }
+}
+
+async function loadOperatorUserFromDurableStore(
+  selector: { id: string } | { email: string },
+): Promise<(typeof store.users)[number] | undefined> {
+  const client = getSupabaseAdmin();
+  if (!client) {
+    if (process.env.NODE_ENV === 'production') throw new Error('Durable operator identity storage is unavailable.');
+    return 'id' in selector
+      ? store.users.find((user) => user.id === selector.id)
+      : store.users.find((user) => user.email.toLowerCase() === selector.email.toLowerCase());
+  }
+
+  let query = client.from('operator_users')
+    .select('id,email,full_name,password_hash,email_verified,mfa_enabled,is_platform_admin,account_status,payload');
+  query = 'id' in selector ? query.eq('id', selector.id) : query.eq('email', selector.email.toLowerCase());
+  const { data, error } = await query.maybeSingle();
+  if (error) throw new Error('Durable operator identity lookup failed: ' + error.message);
+  if (!data) return undefined;
+
+  const profile = (data.payload || {}) as Record<string, unknown>;
+  const user = {
+    id: String(data.id),
+    email: String(data.email).toLowerCase(),
+    full_name: String(data.full_name),
+    first_name: String(profile.first_name || String(data.full_name).split(' ')[0] || ''),
+    last_name: String(profile.last_name || ''),
+    phone: String(profile.phone || ''),
+    password_hash: String(data.password_hash || ''),
+    password_configured: profile.password_configured !== false,
+    onboarding_email: String(profile.onboarding_email || data.email),
+    auth_source: String(profile.auth_source || 'PASSWORD') as any,
+    email_verified: Boolean(data.email_verified),
+    email_verify_token: null,
+    password_reset_token: null,
+    mfa_enabled: Boolean(data.mfa_enabled),
+    account_status: String(data.account_status || 'ACTIVE'),
+    is_platform_admin: Boolean(data.is_platform_admin),
+    created_at: String(profile.created_at || new Date().toISOString()),
+  } as (typeof store.users)[number];
+
+  const userIndex = store.users.findIndex((item) => item.id === user.id);
+  if (userIndex >= 0) store.users[userIndex] = user;
+  else store.users.push(user);
+
+  const { data: memberships, error: membershipError } = await client
+    .from('organisation_memberships')
+    .select('id,user_id,organisation_id,role,status,created_at')
+    .eq('user_id', user.id);
+  if (membershipError) throw new Error('Durable operator membership lookup failed: ' + membershipError.message);
+
+  for (const membership of memberships || []) {
+    const normalized = {
+      id: String(membership.id),
+      user_id: String(membership.user_id),
+      organisation_id: String(membership.organisation_id),
+      role: membership.role,
+      status: membership.status,
+      invited_by: null,
+      created_at: String(membership.created_at),
+    } as (typeof store.memberships)[number];
+    const index = store.memberships.findIndex((item) => item.id === normalized.id);
+    if (index >= 0) store.memberships[index] = normalized;
+    else store.memberships.push(normalized);
+  }
+
+  const organisationIds = [...new Set((memberships || []).map((membership) => String(membership.organisation_id)))];
+  if (organisationIds.length) {
+    const { data: organisations, error: organisationError } = await client
+      .from('organisations')
+      .select('id,payload')
+      .in('id', organisationIds);
+    if (organisationError) throw new Error('Durable operator organisation lookup failed: ' + organisationError.message);
+    for (const row of organisations || []) {
+      const organisation = row.payload as (typeof store.organisations)[number] | null;
+      if (!organisation) continue;
+      const index = store.organisations.findIndex((item) => item.id === row.id);
+      if (index >= 0) store.organisations[index] = organisation;
+      else store.organisations.push(organisation);
+    }
+  }
+  return user;
 }
 
 export const operatorRouter = Router();
@@ -298,8 +380,8 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const lastName = String(req.body?.last_name || '').trim();
   const fullName = String(req.body?.full_name || `${firstName} ${lastName}`.trim()).trim();
   const phone = String(req.body?.phone || '');
-  const legalName = String(req.body?.legal_name || `${fullName} Aviation Ltd`).trim();
-  const registrationNumber = String(req.body?.registration_number || `RC-${Math.floor(1000000 + Math.random() * 8999999)}`).trim();
+  const requestedLegalName = String(req.body?.legal_name || '').trim();
+  const requestedRegistrationNumber = String(req.body?.registration_number || '').trim();
 
   if (!code || !email || !fullName || password.length < 12) {
     sendError(
@@ -329,14 +411,19 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const accessRecord = match.record;
 
   const pendingClaim = match.pendingClaim;
-  if (store.organisations.some((o) =>
-    o.registration_number.toLowerCase() === registrationNumber.toLowerCase() &&
+  if (requestedRegistrationNumber && store.organisations.some((o) =>
+    o.registration_number.toLowerCase() === requestedRegistrationNumber.toLowerCase() &&
     (!pendingClaim || o.id !== pendingClaim.organisationId)
   )) {
     sendError(res, 409, 'DUPLICATE_CORPORATE_IDENTITY', 'Corporate registration number already exists.');
     return;
   }
-  if (store.users.some((u) => u.email.toLowerCase() === email)) {
+  const identityClient = getSupabaseAdmin();
+  if (!identityClient) throw new Error('Durable registration identity storage is unavailable.');
+  const { data: existingIdentity, error: identityLookupError } = await identityClient
+    .from('operator_users').select('id').eq('email', email).maybeSingle();
+  if (identityLookupError) throw new Error('Could not verify whether this email is already registered.');
+  if (existingIdentity) {
     sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'An account already exists for this email. Please use Password Sign In or Forgot Password.');
     return;
   }
@@ -380,9 +467,9 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   if (!store.organisations.some((item) => item.id === orgId)) store.organisations.push({
     id: orgId,
     uuid: crypto.randomUUID(),
-    legal_name: legalName,
-    trading_name: legalName,
-    registration_number: registrationNumber,
+    legal_name: requestedLegalName || 'Pending legal entity details',
+    trading_name: requestedLegalName || 'Pending legal entity details',
+    registration_number: requestedRegistrationNumber || `PENDING-${orgId}`,
     incorporation_country: 'PENDING',
     registered_address: 'Pending Profile Completion',
     operational_address: 'Pending Profile Completion',
@@ -417,7 +504,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     password_configured: true,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE' as const,
-    email_verified: true,
+    email_verified: false,
     email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: false,
@@ -443,27 +530,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     created_at: now,
   });
 
-  if (!store.kycApplications.some((item) => item.organisation_id === orgId)) store.kycApplications.push({
-    id: `kyc_${crypto.randomUUID().slice(0, 6)}`,
-    organisation_id: orgId,
-    provider_code: 'OFIC_SUMSUB_CORP',
-    provider_name: 'Sumsub Corporate KYB',
-    status: 'NOT_STARTED',
-    jurisdiction_code: 'NG',
-    legal_entity_name: legalName,
-    registration_number: registrationNumber,
-    application_purpose: 'OPERATOR_DVA',
-    parties: [],
-    source_of_funds: '',
-    evidence_refs: [],
-    provider_reference: null,
-    additional_info_request: null,
-    rejection_reason: null,
-    submitted_at: null,
-    decided_at: null,
-    expires_at: null,
-    updated_at: now,
-  });
+  // Corporate KYC is an independent workflow. Registration does not create or submit a KYC application.
 
   createAuditEvent({
     request_id: 'req_reg',
@@ -474,15 +541,31 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     resource_id: orgId,
     event_type: 'OPERATOR_REGISTERED_WITH_ACCESS_CODE',
     previous_state: 'UNREGISTERED',
-    resulting_state: 'PASSWORD_SET_MFA_PENDING',
+    resulting_state: 'EMAIL_VERIFICATION_PENDING',
     outcome: 'SUCCESS',
     failure_reason: null,
   });
 
-  // First persist the complete account and organisation. Only after that
-  // durable checkpoint may the one-time invitation be permanently retired.
+  // The claim row is the serialization lock for this one-time registration.
+  // This RPC writes identity, organisation, owner membership and credentials
+  // in one PostgreSQL transaction before the invitation can be retired.
   registrationStage = 'persist_account';
-  await registrationStep('persist_account', () => persistStoreNow());
+  const registrationClient = getSupabaseAdmin();
+  if (!registrationClient) throw new Error('Durable registration storage is unavailable.');
+  const registrationOrg = store.organisations.find((item) => item.id === orgId);
+  const registrationUser = store.users.find((item) => item.id === userId);
+  const registrationMembership = store.memberships.find((item) => item.user_id === userId && item.organisation_id === orgId);
+  if (!registrationOrg || !registrationUser || !registrationMembership) {
+    throw new Error('Registration identity could not be assembled completely.');
+  }
+  const { error: registrationError } = await registrationClient.rpc('occ_complete_operator_registration', {
+    p_user: registrationUser,
+    p_organisation: registrationOrg,
+    p_membership: registrationMembership,
+    p_email: email,
+  });
+  if (registrationError) throw new Error('Atomic operator registration failed: ' + registrationError.message);
+  await registrationStep('persist_account_snapshot', () => persistStoreNow());
   registrationStage = 'retire_invitation';
   const invitationRetired = await registrationStep('retire_invitation', () => finalizeOperatorAccessCode(userId, email));
   if (!invitationRetired) {
@@ -492,14 +575,25 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   store.accessCodes.splice(0, store.accessCodes.length, ...store.accessCodes.filter((item) => item.code.toUpperCase() !== code.toUpperCase()));
   registrationStage = 'persist_retired_invitation';
   await registrationStep('persist_retired_invitation', () => persistStoreNow());
+  registrationStage = 'create_email_verification';
+  const verificationToken = await registrationStep('create_email_verification', () =>
+    createAuthToken(userId, 'EMAIL_VERIFY', { email }, 24 * 60 * 60));
+  const verificationMail = await registrationStep('send_email_verification', () =>
+    sendVerificationEmail({
+      to: email,
+      fullName,
+      organisationName: registrationOrg.legal_name,
+      verificationToken,
+    }));
   const body = {
     success: true,
     data: {
       user_id: userId,
       organisation_id: orgId,
       email,
-      verification_required: false,
-      account_status: 'PASSWORD_SET_MFA_PENDING',
+      verification_required: true,
+      email_dispatched: verificationMail.dispatched,
+      account_status: 'EMAIL_VERIFICATION_PENDING',
     },
     meta: { request_id: 'req_reg', timestamp: now },
   };
@@ -526,8 +620,8 @@ operatorRouter.post('/auth/verify-email', async (req, res) => {
   const token = String(req.body?.verification_token || req.body?.token || '').trim();
   const limit = await enforceAuthRateLimit('email_verify', email, requestIp(req), 8, 1800, 1800);
   if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many verification attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
-  const consumed = await consumeAuthToken(token, 'EMAIL_VERIFY');
-  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
+  const consumed = await consumeEmailVerificationToken(token, email);
+  const user = consumed ? await loadOperatorUserFromDurableStore({ id: consumed.user_id }) : undefined;
   if (!user || !token || (email && user.email.toLowerCase() !== email)) {
     sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Verification token is invalid or expired.');
     return;
@@ -556,7 +650,8 @@ operatorRouter.post('/auth/resend-verification', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const limit = await enforceAuthRateLimit('resend_verification',email,requestIp(req),3,1800,1800);
   if (!limit.allowed) { sendSuccess(res,200,{sent:true,mail_dispatched:false}); return; }
-  const user = store.users.find((u) => u.email === email && !u.email_verified);
+  const user = await loadOperatorUserFromDurableStore({ email });
+  if (user?.email_verified) { sendSuccess(res, 200, { sent: true, mail_dispatched: false }); return; }
   if (!user) {
     sendSuccess(res, 200, { sent: true, mail_dispatched: false });
     return;
@@ -585,9 +680,17 @@ operatorRouter.post('/auth/login', async (req, res) => {
   const password = String(req.body?.password || '');
   const limit = await enforceAuthRateLimit('password_login', email, requestIp(req), 8, 900, 900);
   if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many sign-in attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
-  const user = store.users.find((u) => u.email === email);
+  const user = await loadOperatorUserFromDurableStore({ email });
   if (!user || !await verifyPassword(password, user.password_hash)) {
     sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
+    return;
+  }
+  if (!user.email_verified) {
+    sendError(res, 403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify your email address before signing in. Use Resend Verification if needed.');
+    return;
+  }
+  if ((user as any).account_status !== 'ACTIVE') {
+    sendError(res, 403, 'ACCOUNT_NOT_ACTIVE', 'This operator account is not active. Contact 15D Operations.');
     return;
   }
   const mfaEnabled = await getMfaEnabled(user.id);
@@ -657,7 +760,7 @@ operatorRouter.post('/auth/forgot-password', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const limit = await enforceAuthRateLimit('password_recovery', email, requestIp(req), 5, 3600, 3600);
   if (!limit.allowed) { sendSuccess(res, 200, { message: 'If the account exists, recovery instructions have been sent to your email.' }); return; }
-  const user = store.users.find((u) => u.email === email);
+  const user = await loadOperatorUserFromDurableStore({ email });
   let mailDispatched = false;
   if (user) {
     const resetToken = await createAuthToken(user.id, 'PASSWORD_RESET', {}, 30 * 60);
@@ -682,7 +785,7 @@ operatorRouter.post('/auth/reset-password', async (req, res) => {
   if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many password-reset attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
   if (newPassword.length < 12) { sendError(res,400,'INVALID_RESET_REQUEST','Password must be at least 12 characters.'); return; }
   const consumed = await consumeAuthToken(token, 'PASSWORD_RESET');
-  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
+  const user = consumed ? await loadOperatorUserFromDurableStore({ id: consumed.user_id }) : undefined;
   if (!user || !token || newPassword.length < 12) {
     sendError(res, 400, 'INVALID_RESET_REQUEST', 'Invalid reset token or password too short.');
     return;
@@ -691,7 +794,12 @@ operatorRouter.post('/auth/reset-password', async (req, res) => {
   user.password_configured = true;
   user.auth_source = 'PASSWORD';
   user.password_reset_token = null;
-  user.email_verified = true;
+  const authClient = getSupabaseAdmin();
+  if (!authClient) throw new Error('Durable authentication storage is unavailable.');
+  const { error: credentialError } = await authClient.from('occ_auth_credentials')
+    .update({ password_hash: user.password_hash, updated_at: new Date().toISOString() })
+    .eq('user_id', user.id);
+  if (credentialError) throw new Error('Could not update durable password credentials.');
   await persistStoreNow();
   await revokeAllUserSessions(user.id);
   sendSuccess(res, 200, { password_reset: true });
@@ -1399,7 +1507,8 @@ operatorRouter.post('/security/disable-mfa', async (req: AuthenticatedRequest, r
     const limit = await enforceAuthRateLimit('mfa_disable',req.auth!.userId,requestIp(req),5,900,900);
     if (!limit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many MFA disable attempts. Try again later.',req.requestId,{retry_after_seconds:limit.retryAfterSeconds}); return; }
     await disableMfa(req.auth!.userId, String(req.body?.code || ''));
-    sendSuccess(res, 200, { mfa_enabled: false }, req.requestId);
+    await revokeAllUserSessions(req.auth!.userId);
+    sendSuccess(res, 200, { mfa_enabled: false, reauthentication_required: true }, req.requestId);
   } catch (err) {
     sendError(res, 400, 'MFA_DISABLE_FAILED', err instanceof Error ? err.message : 'MFA disable failed.', req.requestId);
   }
@@ -1518,7 +1627,20 @@ operatorRouter.post('/documents', (req: AuthenticatedRequest, res) => {
 
   const now = new Date().toISOString();
   const id = `doc_${crypto.randomUUID().slice(0, 8)}`;
-  const fileName = String(req.body?.file_name || 'uploaded_certificate.pdf');
+  const fileName = String(req.body?.file_name || '').trim();
+  const documentType = String(req.body?.document_type || '').trim();
+  const title = String(req.body?.title || '').trim();
+  const issuingAuthority = String(req.body?.issuing_authority || '').trim();
+  const issuerCountry = String(req.body?.issuer_country || '').trim().toUpperCase();
+  const documentNumber = String(req.body?.document_number || '').trim();
+  const issuedAt = String(req.body?.issued_at || '').trim();
+  const expiresAt = String(req.body?.expires_at || '').trim();
+  if (!fileName || !documentType || !title || !issuingAuthority || !/^[A-Z]{2}$/.test(issuerCountry)
+      || !documentNumber || !/^\\d{4}-\\d{2}-\\d{2}$/.test(issuedAt)
+      || !/^\\d{4}-\\d{2}-\\d{2}$/.test(expiresAt) || expiresAt < issuedAt) {
+    sendError(res, 400, 'INVALID_DOCUMENT_METADATA', 'File name, document type, title, issuing authority, issuer country, document number, issue date and expiry date are required and must be valid.', req.requestId);
+    return;
+  }
   const aircraftId = req.body?.aircraft_id ? String(req.body.aircraft_id) : null;
   const ac = aircraftId
     ? store.aircraft.find((a) => a.id === aircraftId && a.organisation_id === auth.organisationId)
@@ -1531,13 +1653,13 @@ operatorRouter.post('/documents', (req: AuthenticatedRequest, res) => {
     scope: isFleet ? 'fleet' : 'operator',
     stakeholder_type: isFleet ? 'fleet' : 'operator',
     stakeholder_id: ac?.uuid || auth.organisationId,
-    document_type: req.body?.document_type || 'AIR_OPERATOR_CERTIFICATE',
-    title: String(req.body?.title || 'Aviation Certificate'),
-    issuing_authority: String(req.body?.issuing_authority || 'Civil Aviation Authority'),
-    issuer_country: String(req.body?.issuer_country || 'NG'),
-    document_number: String(req.body?.document_number || `DOC-${id.toUpperCase()}`),
-    issued_at: String(req.body?.issued_at || now.slice(0, 10)),
-    expires_at: String(req.body?.expires_at || '2027-12-31'),
+    document_type: documentType as OperatorDocument['document_type'],
+    title,
+    issuing_authority: issuingAuthority,
+    issuer_country: issuerCountry,
+    document_number: documentNumber,
+    issued_at: issuedAt,
+    expires_at: expiresAt,
     aircraft_id: ac?.id || null,
     aircraft_uuid: ac?.uuid || null,
     status: 'SUBMITTED',
@@ -1609,22 +1731,26 @@ operatorRouter.post('/bases', async (req: AuthenticatedRequest, res) => {
     return;
   }
   const icao = String(req.body?.airport_icao || '').trim().toUpperCase();
-  if (icao.length !== 4) {
-    sendError(res, 400, 'INVALID_ICAO_CODE', 'Valid 4-letter ICAO code is required.', req.requestId);
+  const baseType = String(req.body?.base_type || '');
+  const contact = req.body?.operational_contact || {};
+  if (!/^[A-Z]{4}$/.test(icao) || !['PRIMARY', 'SECONDARY', 'TECH_STOP'].includes(baseType)) {
+    sendError(res, 400, 'INVALID_BASE_INPUT', 'A valid ICAO code and base type are required.', req.requestId);
     return;
   }
 
-  let resolvedName = String(req.body?.airport_name || '').trim();
-  let resolvedIata = String(req.body?.airport_iata || '').trim().toUpperCase();
-  let resolvedCountry = String(req.body?.country || '').trim();
-
-  if (!resolvedName || !resolvedCountry || !resolvedIata) {
-    const matched = await resolveAirportByCode(icao);
-    if (matched) {
-      if (!resolvedName) resolvedName = matched.name;
-      if (!resolvedIata && matched.iata_code) resolvedIata = matched.iata_code;
-      if (!resolvedCountry && matched.country) resolvedCountry = matched.country;
-    }
+  const matched = await resolveAirportByCode(icao);
+  if (!matched || !matched.name || !matched.country) {
+    sendError(res, 422, 'AIRPORT_NOT_IN_REFERENCE_DATA', 'Airport name and country could not be verified against the airport directory. No base was created.', req.requestId);
+    return;
+  }
+  const operationalContact = {
+    name: String(contact.name || auth.fullName).trim(),
+    email: String(contact.email || auth.email).trim().toLowerCase(),
+    phone: String(contact.phone || '').trim(),
+  };
+  if (!operationalContact.name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(operationalContact.email) || !operationalContact.phone) {
+    sendError(res, 400, 'INVALID_BASE_CONTACT', 'A valid operational contact name, email and phone number are required.', req.requestId);
+    return;
   }
 
   const now = new Date().toISOString();
@@ -1632,16 +1758,12 @@ operatorRouter.post('/bases', async (req: AuthenticatedRequest, res) => {
     id: `base_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: auth.organisationId,
     airport_icao: icao,
-    airport_iata: resolvedIata || icao.slice(1, 4),
-    airport_name: resolvedName || `${icao} Airport`,
-    country: resolvedCountry || 'International',
-    jurisdiction: String(req.body?.jurisdiction || 'ICAO'),
-    base_type: req.body?.base_type || 'SECONDARY',
-    operational_contact: req.body?.operational_contact || {
-      name: auth.fullName,
-      email: auth.email,
-      phone: '',
-    },
+    airport_iata: String(matched.iata_code || ''),
+    airport_name: String(matched.name),
+    country: String(matched.country),
+    jurisdiction: String(req.body?.jurisdiction || matched.country),
+    base_type: baseType as 'PRIMARY' | 'SECONDARY' | 'TECH_STOP',
+    operational_contact: operationalContact,
     effective_from: now.slice(0, 10),
     status: 'SUBMITTED' as const,
     documents: [],
@@ -1661,55 +1783,85 @@ operatorRouter.get('/fleet', (req: AuthenticatedRequest, res) => {
   sendSuccess(res, 200, items, req.requestId);
 });
 
-operatorRouter.post('/fleet/aircraft', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/fleet/aircraft', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'MANAGE_FLEET')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot register aircraft.', req.requestId);
     return;
   }
   const reg = String(req.body?.registration || '').trim().toUpperCase();
-  if (!reg) {
-    sendError(res, 400, 'INVALID_REGISTRATION', 'Aircraft registration is required.', req.requestId);
+  const manufacturer = String(req.body?.manufacturer || '').trim();
+  const model = String(req.body?.model || '').trim();
+  const category = String(req.body?.aircraft_category || '');
+  const manufacturingYear = Number(req.body?.manufacturing_year);
+  const serialNumber = String(req.body?.serial_number || '').trim();
+  const passengerCapacity = Number(req.body?.passenger_capacity);
+  const ownershipType = String(req.body?.ownership_type || '');
+  const homeBaseId = String(req.body?.home_base_id || '').trim();
+  const allowedCategories = ['ULTRA', 'HEAVY', 'SUPER_MIDSIZE', 'AIRLINER'];
+  const allowedOwnership = ['OWNED', 'DRY_LEASE', 'ACMI_MANAGED'];
+  if (!reg || !manufacturer || !model || !allowedCategories.includes(category)
+      || !Number.isInteger(manufacturingYear) || manufacturingYear < 1900 || manufacturingYear > new Date().getUTCFullYear()
+      || !serialNumber || !Number.isInteger(passengerCapacity) || passengerCapacity < 1
+      || !allowedOwnership.includes(ownershipType) || !homeBaseId) {
+    sendError(res, 400, 'INVALID_AIRCRAFT_INPUT', 'Registration, manufacturer, model, category, valid manufacturing year, serial number, passenger capacity, ownership type and home base are required.', req.requestId);
     return;
   }
+  const homeBase = store.bases.find((base) => base.id === homeBaseId && base.organisation_id === auth.organisationId);
+  if (!homeBase) {
+    sendError(res, 422, 'AIRCRAFT_HOME_BASE_INVALID', 'Select an operating base belonging to this organisation.', req.requestId);
+    return;
+  }
+  const client = getSupabaseAdmin();
+  if (!client) throw new Error('Durable fleet storage is unavailable.');
+  const { data: duplicate, error: duplicateError } = await client.from('aircraft')
+    .select('id,organisation_id').eq('registration', reg).maybeSingle();
+  if (duplicateError) {
+    sendError(res, 503, 'AIRCRAFT_REGISTRY_UNAVAILABLE', 'Aircraft registration could not be checked safely.', req.requestId);
+    return;
+  }
+  if (duplicate || store.aircraft.some((aircraft) => aircraft.registration.toUpperCase() === reg)) {
+    sendError(res, 409, 'AIRCRAFT_REGISTRATION_EXISTS', 'This aircraft registration is already recorded.', req.requestId);
+    return;
+  }
+
   const now = new Date().toISOString();
   const acId = `ac_${crypto.randomUUID().slice(0, 6)}`;
   const acUuid = crypto.randomUUID();
-  const ownershipType = (req.body?.ownership_type || 'OWNED') as 'OWNED' | 'DRY_LEASE' | 'ACMI_MANAGED';
   const ac = {
     id: acId,
     uuid: acUuid,
     organisation_id: auth.organisationId,
     registration: reg,
-    manufacturer: String(req.body?.manufacturer || 'Bombardier'),
-    model: String(req.body?.model || 'Global 6500'),
-    aircraft_category: req.body?.aircraft_category || 'ULTRA',
-    manufacturing_year: Number(req.body?.manufacturing_year || 2022),
-    serial_number: String(req.body?.serial_number || `SN-${Math.floor(1000 + Math.random() * 8999)}`),
-    passenger_capacity: Number(req.body?.passenger_capacity || 14),
-    ownership_type: ownershipType,
-    home_base_id: String(req.body?.home_base_id || ''),
-    home_base_icao: String(req.body?.home_base_icao || 'DNMM').toUpperCase(),
+    manufacturer,
+    model,
+    aircraft_category: category as 'ULTRA' | 'HEAVY' | 'SUPER_MIDSIZE' | 'AIRLINER',
+    manufacturing_year: manufacturingYear,
+    serial_number: serialNumber,
+    passenger_capacity: passengerCapacity,
+    ownership_type: ownershipType as 'OWNED' | 'DRY_LEASE' | 'ACMI_MANAGED',
+    home_base_id: homeBase.id,
+    home_base_icao: homeBase.airport_icao,
     authorisation_status: 'PENDING' as const,
-    authorisation_reason: 'Submit CoA, Registration, Insurance, and Radio Licence for authorisation.',
+    authorisation_reason: 'Awaiting independent operator authority and document review.',
     maintenance_status: 'UNKNOWN' as const,
     maintenance_release_ref: null,
-    next_inspection_due: now.slice(0, 10),
-    reported_defects: 'Initial Part-145 maintenance release required.',
+    next_inspection_due: '',
+    reported_defects: null,
     documents: [],
     updated_at: now,
   };
   store.aircraft.push(ac);
   store.operatorAircraftAuthorizations.push({
-    id: `auth_${crypto.randomUUID().slice(0, 8)}`,
+    id: crypto.randomUUID(),
     operator_id: auth.organisationId,
     aircraft_uuid: acUuid,
     aircraft_id: acId,
     registration: reg,
-    authority_type: ownershipType,
-    status: 'ACTIVE',
+    authority_type: ownershipType as 'OWNED' | 'DRY_LEASE' | 'ACMI_MANAGED',
+    status: 'PENDING',
     valid_from: now,
-    valid_until: new Date(Date.now() + 365 * 86400_000).toISOString(),
+    valid_until: '',
     revoked_at: null,
   });
   sendSuccess(res, 201, envelopeAircraft(ac, auth), req.requestId);
@@ -1765,19 +1917,24 @@ operatorRouter.post('/personnel', (req: AuthenticatedRequest, res) => {
   }
   const fullName = String(req.body?.full_name || '').trim();
   const licenceNumber = String(req.body?.licence_number || '').trim();
-  if (!fullName || !licenceNumber) {
-    sendError(res, 400, 'INVALID_PERSONNEL_INPUT', 'Full name and licence number are required.', req.requestId);
+  const role = String(req.body?.role || '');
+  const issuingAuthority = String(req.body?.issuing_authority || '').trim();
+  const qualifications = Array.isArray(req.body?.qualifications) ? req.body.qualifications.map((value: unknown) => String(value).trim()).filter(Boolean) : [];
+  const medicalValidUntil = String(req.body?.medical_valid_until || '').trim();
+  const allowedRoles = ['PIC_CAPTAIN', 'FIRST_OFFICER', 'DISPATCHER', 'CERTIFYING_ENGINEER', 'CABIN_SAFETY'];
+  if (!fullName || !licenceNumber || !allowedRoles.includes(role) || !issuingAuthority || qualifications.length === 0 || !/^\d{4}-\d{2}-\d{2}$/.test(medicalValidUntil)) {
+    sendError(res, 400, 'INVALID_PERSONNEL_INPUT', 'Full name, licence number, role, issuing authority, qualifications and medical validity date are required.', req.requestId);
     return;
   }
   const person = {
     id: `prs_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: auth.organisationId,
     full_name: fullName,
-    role: req.body?.role || 'PIC_CAPTAIN',
+    role: role as 'PIC_CAPTAIN' | 'FIRST_OFFICER' | 'DISPATCHER' | 'CERTIFYING_ENGINEER' | 'CABIN_SAFETY',
     licence_number: licenceNumber,
-    issuing_authority: String(req.body?.issuing_authority || 'NCAA'),
-    qualifications: Array.isArray(req.body?.qualifications) ? req.body.qualifications.map(String) : ['Type Rated'],
-    medical_valid_until: String(req.body?.medical_valid_until || '2027-09-30'),
+    issuing_authority: issuingAuthority,
+    qualifications,
+    medical_valid_until: medicalValidUntil,
     status: 'SUBMITTED' as const,
     documents: [],
     updated_at: new Date().toISOString(),
@@ -2371,6 +2528,10 @@ operatorRouter.get('/financial/kyc/requirements', (req: AuthenticatedRequest, re
 });
 
 operatorRouter.post('/financial/kyc/applications', (req: AuthenticatedRequest, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'No verified corporate KYC provider adapter is configured. The application has not been submitted.', req.requestId);
+    return;
+  }
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot create KYC applications.', req.requestId);
@@ -2389,6 +2550,10 @@ operatorRouter.post('/financial/kyc/applications', (req: AuthenticatedRequest, r
 });
 
 operatorRouter.post('/financial/kyc/applications/:id/parties', (req: AuthenticatedRequest, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'Corporate KYC is unavailable until a provider adapter is configured.', req.requestId);
+    return;
+  }
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot modify KYC parties.', req.requestId);
@@ -2401,18 +2566,28 @@ operatorRouter.post('/financial/kyc/applications/:id/parties', (req: Authenticat
     sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
     return;
   }
+  const partyType = String(req.body?.party_type || '');
+  const dateOfBirth = String(req.body?.date_of_birth || '');
+  const nationalityCode = String(req.body?.nationality_code || '').toUpperCase();
+  const residenceCountryCode = String(req.body?.residence_country_code || '').toUpperCase();
+  const ownershipPercentage = Number(req.body?.ownership_percentage);
+  const controlBasis = String(req.body?.control_basis || '').trim();
   const party = {
     id: `pty_${crypto.randomUUID().slice(0, 6)}`,
-    party_type: req.body?.party_type || 'BENEFICIAL_OWNER',
+    party_type: partyType as 'DIRECTOR' | 'BENEFICIAL_OWNER' | 'AUTHORISED_REPRESENTATIVE' | 'SIGNATORY',
     full_name: String(req.body?.full_name || '').trim(),
-    date_of_birth: String(req.body?.date_of_birth || '1980-01-01'),
-    nationality_code: String(req.body?.nationality_code || 'NG').toUpperCase(),
-    residence_country_code: String(req.body?.residence_country_code || 'NG').toUpperCase(),
-    ownership_percentage: Number(req.body?.ownership_percentage || 25),
-    control_basis: String(req.body?.control_basis || 'DIRECT_OWNERSHIP'),
+    date_of_birth: dateOfBirth,
+    nationality_code: nationalityCode,
+    residence_country_code: residenceCountryCode,
+    ownership_percentage: ownershipPercentage,
+    control_basis: controlBasis,
   };
-  if (!party.full_name) {
-    sendError(res, 400, 'INVALID_PARTY_NAME', 'Party full name is required.', req.requestId);
+  if (!['DIRECTOR','BENEFICIAL_OWNER','AUTHORISED_REPRESENTATIVE','SIGNATORY'].includes(partyType)
+      || !party.full_name || !/^\\d{4}-\\d{2}-\\d{2}$/.test(dateOfBirth)
+      || !/^[A-Z]{2}$/.test(nationalityCode) || !/^[A-Z]{2}$/.test(residenceCountryCode)
+      || !Number.isFinite(ownershipPercentage) || ownershipPercentage < 0 || ownershipPercentage > 100
+      || !controlBasis) {
+    sendError(res, 400, 'INVALID_KYC_PARTY', 'Party type, full name, date of birth, nationality, residence country, ownership percentage and control basis must be supplied accurately.', req.requestId);
     return;
   }
   kyc.parties.push(party);
@@ -2421,6 +2596,10 @@ operatorRouter.post('/financial/kyc/applications/:id/parties', (req: Authenticat
 });
 
 operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: AuthenticatedRequest, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'KYC_EVIDENCE_STORAGE_NOT_CONFIGURED', 'Private KYC evidence storage is not configured. No evidence reference was recorded.', req.requestId);
+    return;
+  }
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC evidence.', req.requestId);
@@ -2433,13 +2612,19 @@ operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: Authentica
     sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
     return;
   }
-  kyc.evidence_refs.push(String(req.body?.evidence_name || 'UBO_Evidence.pdf'));
+  const evidenceReference = String(req.body?.evidence_ref || '').trim();
+  if (!evidenceReference) { sendError(res, 400, 'KYC_EVIDENCE_REFERENCE_REQUIRED', 'Provide a durable private-storage evidence reference.'); return; }
+  kyc.evidence_refs.push(evidenceReference);
   if (kyc.status === 'NOT_STARTED') kyc.status = 'DRAFT';
   kyc.updated_at = new Date().toISOString();
   sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
 });
 
 operatorRouter.post('/financial/kyc/applications/:id/submit', (req: AuthenticatedRequest, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'No verified corporate KYC provider adapter is configured. The application remains unsubmitted.', req.requestId);
+    return;
+  }
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC.', req.requestId);
@@ -2489,6 +2674,10 @@ operatorRouter.post('/financial/kyc/applications/:id/submit', (req: Authenticate
 });
 
 operatorRouter.post('/financial/compliance/refresh', (req: AuthenticatedRequest, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'Provider compliance refresh is unavailable until a verified provider adapter is configured.', req.requestId);
+    return;
+  }
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot trigger compliance refresh.', req.requestId);
@@ -2532,6 +2721,10 @@ operatorRouter.get('/financial/dvas/applications', (req: AuthenticatedRequest, r
 });
 
 operatorRouter.post('/financial/dvas/applications', (req: AuthenticatedRequest, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'DVA_PROVIDER_NOT_CONFIGURED', 'No external virtual-account provider is configured. No DVA application was created.', req.requestId);
+    return;
+  }
   const auth = req.auth!;
   if (!hasPermission(auth, 'APPLY_FINANCIAL_ACCOUNT')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot apply for DVA accounts.', req.requestId);
@@ -2597,6 +2790,10 @@ operatorRouter.get('/financial/destinations', (req: AuthenticatedRequest, res) =
 });
 
 operatorRouter.post('/financial/destinations', (req: AuthenticatedRequest, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'PAYOUT_DESTINATION_STORAGE_NOT_CONFIGURED', 'Secure provider-backed payout destination registration is not available. No bank or wallet details were stored.', req.requestId);
+    return;
+  }
   const auth = req.auth!;
   if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot register payout destinations.', req.requestId);
@@ -2635,6 +2832,10 @@ operatorRouter.post('/financial/destinations', (req: AuthenticatedRequest, res) 
 });
 
 operatorRouter.post('/financial/destinations/:id/verify', (req: AuthenticatedRequest, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'PAYOUT_DESTINATION_VERIFICATION_NOT_CONFIGURED', 'No provider verification adapter is configured. The destination was not marked verified.', req.requestId);
+    return;
+  }
   const auth = req.auth!;
   if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot verify destinations.', req.requestId);
@@ -2688,6 +2889,10 @@ operatorRouter.get('/financial/withdrawals', (req: AuthenticatedRequest, res) =>
 });
 
 operatorRouter.post('/financial/withdrawals', async (req: AuthenticatedRequest, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'WITHDRAWAL_WORKFLOW_NOT_DEPLOYED', 'Dedicated database-backed withdrawal reservation and approval are not deployed. No funds were reserved or moved.', req.requestId);
+    return;
+  }
   const auth = req.auth!;
   if (!hasPermission(auth, 'REQUEST_WITHDRAWAL')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot request withdrawals.', req.requestId);
