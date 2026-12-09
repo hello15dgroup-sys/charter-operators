@@ -424,7 +424,7 @@ export function schedulePersist(): void {
 }
 
 export async function initPersistence(): Promise<void> {
-  const seedDemo = process.env.OCC_SEED_DEMO === 'true';
+  const seedDemo = process.env.NODE_ENV !== 'production' && process.env.OCC_SEED_DEMO === 'true';
   persistenceStatus.supabaseConfigured = isSupabaseConfigured();
 
   const client = getSupabaseAdmin();
