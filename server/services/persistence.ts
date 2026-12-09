@@ -189,9 +189,14 @@ async function syncNormalizedTables(): Promise<void> {
   const client = getSupabaseAdmin();
   if (!client || !persistenceStatus.schemaReady) return;
 
+  const checkedUpsert = async (table: string, rows: unknown[]) => {
+    const { error } = await client.from(table as any).upsert(rows as any);
+    if (error) throw new Error(`OCC normalized persistence failed for ${table}: ${error.message}`);
+  };
+
   try {
     if (store.organisations.length > 0) {
-      await client.from('organisations').upsert(
+      await checkedUpsert('organisations',
         store.organisations.map((o) => ({
           id: o.id,
           uuid: o.uuid,
@@ -210,7 +215,7 @@ async function syncNormalizedTables(): Promise<void> {
     }
 
     if (store.users.length > 0) {
-      await client.from('operator_users').upsert(
+      await checkedUpsert('operator_users',
         store.users.map((u) => ({
           id: u.id,
           email: u.email,
@@ -231,7 +236,7 @@ async function syncNormalizedTables(): Promise<void> {
     }
 
     if (store.memberships.length > 0) {
-      await client.from('organisation_memberships').upsert(
+      await checkedUpsert('organisation_memberships',
         store.memberships.map((m) => ({
           id: m.id,
           user_id: m.user_id,
@@ -248,7 +253,7 @@ async function syncNormalizedTables(): Promise<void> {
 
 
     if (store.documents.length > 0) {
-      await client.from('operator_documents').upsert(
+      await checkedUpsert('operator_documents',
         store.documents.map((d) => ({
           id: d.id,
           organisation_id: d.organisation_id,
@@ -272,7 +277,7 @@ async function syncNormalizedTables(): Promise<void> {
     }
 
     if (store.crewDocuments.length > 0) {
-      await client.from('crew_documents').upsert(
+      await checkedUpsert('crew_documents',
         store.crewDocuments.map((c) => ({
           id: c.id,
           organisation_id: c.organisation_id,
@@ -293,7 +298,7 @@ async function syncNormalizedTables(): Promise<void> {
     }
 
     if (store.documentIntelligenceEvents.length > 0) {
-      await client.from('document_intelligence_events').upsert(
+      await checkedUpsert('document_intelligence_events',
         store.documentIntelligenceEvents.slice(0, 200).map((e) => ({
           event_id: e.event_id,
           operator_id: e.operator_id,
@@ -320,7 +325,7 @@ async function syncNormalizedTables(): Promise<void> {
     }
 
     if (store.aircraft.length > 0) {
-      await client.from('aircraft').upsert(
+      await checkedUpsert('aircraft',
         store.aircraft.map((a) => ({
           id: a.id,
           uuid: a.uuid,
@@ -336,7 +341,7 @@ async function syncNormalizedTables(): Promise<void> {
     }
 
     if (store.missions.length > 0) {
-      await client.from('missions').upsert(
+      await checkedUpsert('missions',
         store.missions.map((m) => ({
           id: m.id,
           organisation_id: m.organisation_id,
@@ -348,8 +353,11 @@ async function syncNormalizedTables(): Promise<void> {
         })),
       );
     }
-  } catch {
-    // Atomic snapshot already preserves all data even if normalized tables aren't migrated yet
+  } catch (error) {
+    // A snapshot is not a substitute for the normalized identity and authorisation
+    // records used by login and request guards. Fail closed so callers cannot
+    // retire invitations or report successful persistence while those writes fail.
+    throw error;
   }
 }
 
