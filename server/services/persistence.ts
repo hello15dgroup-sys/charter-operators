@@ -224,7 +224,6 @@ async function syncNormalizedTables(): Promise<void> {
           email_verified: u.email_verified,
           mfa_enabled: u.mfa_enabled,
           is_platform_admin: Boolean(u.is_platform_admin),
-          account_status: u.email_verified ? 'ACTIVE' : 'EMAIL_VERIFICATION_PENDING',
           payload: {
             first_name: u.first_name,
             last_name: u.last_name,
