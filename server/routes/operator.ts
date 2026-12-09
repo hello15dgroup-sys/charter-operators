@@ -39,7 +39,7 @@ import {
   sendVerificationEmail,
 } from '../services/mailer.ts';
 import { getPersistenceDiagnostics, persistStoreNow } from '../services/persistence.ts';
-import { claimAccessCode, consumeAuthToken, createAuthToken, enforceAuthRateLimit, finalizeOperatorAccessCode, findExistingAccessCodeClaim, requestIp } from '../services/authSecurity.ts';
+import { claimAccessCode, consumeAuthToken, consumeEmailVerificationToken, createAuthToken, enforceAuthRateLimit, finalizeOperatorAccessCode, findExistingAccessCodeClaim, requestIp } from '../services/authSecurity.ts';
 import {
   lookupOperatorAccessCode,
   syncExternalAccessCodeEmailChange,
@@ -620,21 +620,13 @@ operatorRouter.post('/auth/verify-email', async (req, res) => {
   const token = String(req.body?.verification_token || req.body?.token || '').trim();
   const limit = await enforceAuthRateLimit('email_verify', email, requestIp(req), 8, 1800, 1800);
   if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many verification attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
-  const consumed = await consumeAuthToken(token, 'EMAIL_VERIFY');
+  const consumed = await consumeEmailVerificationToken(token, email);
   const user = consumed ? await loadOperatorUserFromDurableStore({ id: consumed.user_id }) : undefined;
   if (!user || !token || (email && user.email.toLowerCase() !== email)) {
     sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Verification token is invalid or expired.');
     return;
   }
 
-  const authClient = getSupabaseAdmin();
-  if (!authClient) { sendError(res, 503, 'AUTHENTICATION_STORAGE_UNAVAILABLE', 'Email verification storage is unavailable.'); return; }
-  const { data: activated, error: activationError } = await authClient.rpc('occ_activate_operator_email', {
-    p_user_id: user.id,
-  });
-  if (activationError || activated !== true) {
-    sendError(res, 503, 'EMAIL_ACTIVATION_FAILED', 'Email verification could not be committed safely. Please retry.'); return;
-  }
   user.email_verified = true;
   user.email_verify_token = null;
   await persistStoreNow();
