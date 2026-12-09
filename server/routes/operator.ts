@@ -74,13 +74,13 @@ import type {
   PivotRecoveryState,
 } from '../types.ts';
 
-async function registrationStep<T>(stage: string, operation: () => Promise<T>): Promise<T> {
+async function registrationStep<T>(stage: string, operation: () => Promise<T>, timeoutMs = 12000): Promise<T> {
   const startedAt = Date.now();
   console.info('[15D OCC] Registration stage started.', { stage });
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<never>((_, reject) => {
-      timeoutHandle = setTimeout(() => reject(new Error(`Registration stage timed out: ${stage}`)), 10000);
+      timeoutHandle = setTimeout(() => reject(new Error(`Registration stage timed out: ${stage}`)), timeoutMs);
     });
     const result = await Promise.race([operation(), timeout]);
     console.info('[15D OCC] Registration stage completed.', { stage, durationMs: Date.now() - startedAt });
@@ -611,7 +611,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
       fullName,
       organisationName: registrationOrg.legal_name,
       verificationToken,
-    }));
+    }), 25000);
   const body = {
     success: true,
     data: {

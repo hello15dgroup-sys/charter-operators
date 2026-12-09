@@ -522,14 +522,16 @@ export async function initPersistence(): Promise<void> {
   }
   if (client) {
     try {
-      const storageOk = await ensurePrivateStorageBucket();
+      const [storageOk, snapshotRes] = await Promise.all([
+        ensurePrivateStorageBucket(),
+        client
+          .from('occ_state_snapshots')
+          .select('payload')
+          .eq('id', 'primary')
+          .maybeSingle(),
+      ]);
       persistenceStatus.storageReady = storageOk;
-
-      const { data, error } = await client
-        .from('occ_state_snapshots')
-        .select('payload')
-        .eq('id', 'primary')
-        .maybeSingle();
+      const { data, error } = snapshotRes;
 
       if (!error) {
         persistenceStatus.supabaseConnected = true;

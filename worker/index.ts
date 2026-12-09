@@ -40,8 +40,11 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
 
   for (const key of keys) {
     const value = cfEnv[key];
-    if (typeof value === 'string' && value.length > 0) {
-      process.env[key] = value;
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) {
+        process.env[key] = trimmed;
+      }
     }
   }
 }

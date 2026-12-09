@@ -198,17 +198,26 @@ export async function dispatchGasEmail(params: {
       return { dispatched: false, reason };
     }
     const responseText = await res.text().catch(() => '');
-    let parsed: { ok?: boolean; error?: string; detail?: string; message_id?: string };
+    let parsed: { ok?: boolean; error?: string; detail?: string; message_id?: string; result?: string };
     try {
-      parsed = JSON.parse(responseText) as { ok?: boolean; error?: string; detail?: string; message_id?: string };
+      parsed = JSON.parse(responseText) as { ok?: boolean; error?: string; detail?: string; message_id?: string; result?: string };
     } catch {
       const reason = `GAS relay returned a non-JSON acknowledgement (HTTP ${res.status})`;
       console.error('[15D OCC] GAS mail dispatch non-JSON response.', { template: params.template, status: res.status });
       return { dispatched: false, reason };
     }
     if (parsed?.ok !== true || typeof parsed.message_id !== 'string' || !parsed.message_id) {
-      const detail = parsed?.detail ? `: ${parsed.detail}` : '';
-      const reason = `${parsed?.error || 'GAS relay did not confirm message acceptance'}${detail}`;
+      let reason: string;
+      if (parsed?.error === 'UNAUTHORIZED') {
+        reason = 'GAS_MAIL_SECRET does not match the GAS_MAIL_SECRET configured in Apps Script.';
+      } else if (parsed?.error === 'RELAY_NOT_CONFIGURED') {
+        reason = 'GAS_MAIL_SECRET is not set in Apps Script Script Properties.';
+      } else if (parsed?.result === 'error' || parsed?.result === 'success') {
+        reason = 'GAS_MAIL_WEBHOOK_URL is pointing to a legacy Apps Script deployment. Update it to the new /exec URL.';
+      } else {
+        const detail = parsed?.detail ? `: ${parsed.detail}` : '';
+        reason = `${parsed?.error || 'GAS relay did not confirm message acceptance'}${detail}`;
+      }
       console.error('[15D OCC] GAS mail dispatch rejected.', { template: params.template, reason: reason.slice(0, 200) });
       return { dispatched: false, reason };
     }
