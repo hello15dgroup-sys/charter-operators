@@ -354,7 +354,8 @@ export const occApi = {
       user_id: string;
       organisation_id: string;
       email: string;
-      verification_required: false;
+      verification_required: boolean;
+      email_dispatched?: boolean;
       account_status: string;
     }>('/auth/register', {
       method: 'POST',
@@ -363,10 +364,16 @@ export const occApi = {
     });
   },
   verifyEmail: async (email: string, verification_token: string) => {
-    const res = await request<{ token: string; organisation_id: string; role: string }>(
-      '/auth/verify-email',
-      { method: 'POST', body: JSON.stringify({ email, verification_token }) },
-    );
+    const res = await request<{
+      status?: string;
+      token: string;
+      organisation_id: string;
+      role: string;
+      mfa_enrollment_required?: boolean;
+    }>('/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ email, verification_token }),
+    });
     setAuthToken(res.token);
     return res;
   },

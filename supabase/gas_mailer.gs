@@ -22,6 +22,14 @@ function validRecipients(value) {
   var list = String(value || '').split(',').map(function(v) { return v.trim(); }).filter(Boolean);
   return list.length > 0 && list.every(function(v) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v); });
 }
+function doGet() {
+  var secret = PropertiesService.getScriptProperties().getProperty('GAS_MAIL_SECRET') || '';
+  return jsonResponse({
+    ok: true,
+    service: '15d-occ-gas-mailer',
+    secret_configured: secret.length >= 32
+  });
+}
 function doPost(e) {
   var lock = LockService.getScriptLock();
   var locked = false;
@@ -42,7 +50,9 @@ function doPost(e) {
       return jsonResponse({ ok: false, error: 'INVALID_OR_EXPIRED_AUTH' });
     }
     var canonical = String(timestamp) + '.' + nonce + '.' + JSON.stringify(body);
-    var expected = hexBytes(Utilities.computeHmacSha256Signature(canonical, secret));
+    var expected = hexBytes(
+      Utilities.computeHmacSha256Signature(canonical, secret, Utilities.Charset.UTF_8)
+    );
     if (!constantTimeEqual(signature.toLowerCase(), expected.toLowerCase())) {
       return jsonResponse({ ok: false, error: 'UNAUTHORIZED' });
     }
@@ -70,7 +80,7 @@ function doPost(e) {
     var idempotency = String(body.idempotency_key || body.request_id || '');
     var idempotencyKey = idempotency
       ? 'OCC_MAIL_' + Utilities.base64EncodeWebSafe(
-          Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, idempotency)
+          Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, idempotency, Utilities.Charset.UTF_8)
         ).slice(0, 40)
       : '';
     if (idempotencyKey) {
@@ -86,11 +96,16 @@ function doPost(e) {
     }
 
     var messageId = Utilities.getUuid();
-    MailApp.sendEmail({
-      to: to, cc: cc, bcc: bcc, subject: subject,
+    var mailOptions = {
+      to: to,
+      subject: subject,
       body: textBody || 'This message requires an HTML-capable email client.',
-      htmlBody: htmlBody, name: '15D Wings Operations Control'
-    });
+      htmlBody: htmlBody,
+      name: '15D Wings Operations Control'
+    };
+    if (cc) mailOptions.cc = cc;
+    if (bcc) mailOptions.bcc = bcc;
+    MailApp.sendEmail(mailOptions);
     if (idempotencyKey) {
       props.setProperty(idempotencyKey, String(Date.now()) + '|' + messageId);
       var allProps = props.getProperties();

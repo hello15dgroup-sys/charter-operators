@@ -199,6 +199,7 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
         auth_source: String(profile.auth_source || 'PASSWORD') as any,
         email_verified: Boolean(dbUser.email_verified), email_verify_token: null,
         password_reset_token: null,
+        account_status: String(dbUser.account_status || 'ACTIVE'),
         is_platform_admin: Boolean(dbUser.is_platform_admin),
         created_at: String(profile.created_at || new Date().toISOString()),
       } as any;

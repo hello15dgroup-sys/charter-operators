@@ -187,11 +187,42 @@ export async function lookupOperatorAccessCode(
     if (client) {
       const { data: durableUser, error: durableUserError } = await client
         .from('operator_users')
-        .select('id,email,full_name')
+        .select('id,email,full_name,email_verified,account_status')
         .eq('id', pendingClaim.user_id)
         .maybeSingle();
       if (durableUserError) throw new Error('Could not verify the claimed operator identity.');
       if (durableUser) {
+        const isPendingUnverified =
+          !durableUser.email_verified &&
+          String(durableUser.account_status || '') === 'EMAIL_VERIFICATION_PENDING';
+        if (isPendingUnverified) {
+          const { data: verifyTokens, error: tokenLookupError } = await client
+            .from('occ_auth_tokens')
+            .select('id')
+            .eq('user_id', pendingClaim.user_id)
+            .eq('purpose', 'EMAIL_VERIFY')
+            .limit(1);
+          if (!tokenLookupError && (!verifyTokens || verifyTokens.length === 0)) {
+            return {
+              matched: true,
+              record: localRecord || {
+                id: `ac_claim_${pendingClaim.organisation_id}`,
+                code: upperCode,
+                operator_category: 'AIRCRAFT_OPERATOR',
+                status: 'REDEEMED',
+                intended_email: cleanEmail,
+                intended_operator_name: String(durableUser.full_name || 'Airline Operator'),
+                issuing_authority_ref: 'ONBOARDING_RECOVERY',
+                broker_id: null,
+                expires_at: new Date(Date.now() + 86400000).toISOString(),
+                redeemed_at: new Date().toISOString(),
+                redeemed_by_email: cleanEmail,
+                organisation_id: pendingClaim.organisation_id,
+              },
+              pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
+            };
+          }
+        }
         const { data: membership, error: membershipError } = await client
           .from('organisation_memberships')
           .select('organisation_id')

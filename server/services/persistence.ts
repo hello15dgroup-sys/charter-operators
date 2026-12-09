@@ -185,6 +185,11 @@ async function syncNormalizedTables(): Promise<void> {
   const client = getSupabaseAdmin();
   if (!client || !persistenceStatus.schemaReady) return;
 
+  const normalizeIsoDate = (raw: unknown, fallback: string): string => {
+    const str = String(raw || '').trim().slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(str) ? str : fallback;
+  };
+
   const checkedUpsert = async (table: string, rows: unknown[]) => {
     const { error } = await client.from(table as any).upsert(rows as any);
     if (error) throw new Error(`OCC normalized persistence failed for ${table}: ${error.message}`);
@@ -219,6 +224,7 @@ async function syncNormalizedTables(): Promise<void> {
           password_hash: u.password_hash,
           email_verified: u.email_verified,
           mfa_enabled: u.mfa_enabled,
+          account_status: u.account_status || (u.email_verified ? 'ACTIVE' : 'EMAIL_VERIFICATION_PENDING'),
           is_platform_admin: Boolean(u.is_platform_admin),
           payload: {
             first_name: u.first_name,
@@ -264,8 +270,8 @@ async function syncNormalizedTables(): Promise<void> {
           issuing_authority: d.issuing_authority,
           issuer_country: d.issuer_country,
           document_number: d.document_number,
-          issued_at: d.issued_at,
-          expires_at: d.expires_at,
+          issued_at: normalizeIsoDate(d.issued_at, normalizeIsoDate(d.updated_at, new Date().toISOString().slice(0, 10))),
+          expires_at: normalizeIsoDate(d.expires_at, '2099-12-31'),
           aircraft_id: d.aircraft_id,
           aircraft_uuid: d.aircraft_uuid || null,
           status: d.status,
@@ -416,7 +422,7 @@ async function syncNormalizedTables(): Promise<void> {
           licence_number: person.licence_number,
           issuing_authority: person.issuing_authority,
           qualifications: person.qualifications,
-          medical_valid_until: person.medical_valid_until,
+          medical_valid_until: normalizeIsoDate(person.medical_valid_until, '2099-12-31'),
           status: person.status,
           documents: person.documents,
           payload: person,

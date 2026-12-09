@@ -421,11 +421,22 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const identityClient = getSupabaseAdmin();
   if (!identityClient) throw new Error('Durable registration identity storage is unavailable.');
   const { data: existingIdentity, error: identityLookupError } = await identityClient
-    .from('operator_users').select('id').eq('email', email).maybeSingle();
+    .from('operator_users').select('id,email_verified,account_status').eq('email', email).maybeSingle();
   if (identityLookupError) throw new Error('Could not verify whether this email is already registered.');
   if (existingIdentity) {
-    sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'An account already exists for this email. Please use Password Sign In or Forgot Password.');
-    return;
+    const canResumeSamePendingClaim =
+      Boolean(pendingClaim) &&
+      existingIdentity.id === pendingClaim?.userId &&
+      !existingIdentity.email_verified &&
+      String(existingIdentity.account_status || '') === 'EMAIL_VERIFICATION_PENDING';
+    if (!canResumeSamePendingClaim) {
+      if (!existingIdentity.email_verified && String(existingIdentity.account_status || '') === 'EMAIL_VERIFICATION_PENDING') {
+        sendError(res, 409, 'EMAIL_VERIFICATION_PENDING', 'Your account is already created and waiting for email verification. Enter your verification code or request a new email.');
+        return;
+      }
+      sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'An account already exists for this email. Please use Password Sign In or Forgot Password.');
+      return;
+    }
   }
 
   // Reuse the immutable IDs from an earlier same-email claim. Never create a
@@ -508,6 +519,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: false,
+    account_status: 'EMAIL_VERIFICATION_PENDING',
     created_at: now,
   };
   const existingUserById = store.users.find((item) => item.id === userId);
@@ -558,14 +570,25 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   if (!registrationOrg || !registrationUser || !registrationMembership) {
     throw new Error('Registration identity could not be assembled completely.');
   }
+  const registrationUserPayload = {
+    ...registrationUser,
+    payload: {
+      first_name: registrationUser.first_name,
+      last_name: registrationUser.last_name,
+      phone: registrationUser.phone,
+      onboarding_email: registrationUser.onboarding_email,
+      auth_source: registrationUser.auth_source,
+      password_configured: registrationUser.password_configured,
+      created_at: registrationUser.created_at,
+    },
+  };
   const { error: registrationError } = await registrationClient.rpc('occ_complete_operator_registration', {
-    p_user: registrationUser,
+    p_user: registrationUserPayload,
     p_organisation: registrationOrg,
     p_membership: registrationMembership,
     p_email: email,
   });
   if (registrationError) throw new Error('Atomic operator registration failed: ' + registrationError.message);
-  await registrationStep('persist_account_snapshot', () => persistStoreNow());
   registrationStage = 'retire_invitation';
   const invitationRetired = await registrationStep('retire_invitation', () => finalizeOperatorAccessCode(userId, email));
   if (!invitationRetired) {
@@ -573,8 +596,8 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     return;
   }
   store.accessCodes.splice(0, store.accessCodes.length, ...store.accessCodes.filter((item) => item.code.toUpperCase() !== code.toUpperCase()));
-  registrationStage = 'persist_retired_invitation';
-  await registrationStep('persist_retired_invitation', () => persistStoreNow());
+  registrationStage = 'persist_account_snapshot';
+  await registrationStep('persist_account_snapshot', () => persistStoreNow());
   registrationStage = 'create_email_verification';
   const verificationToken = await registrationStep('create_email_verification', () =>
     createAuthToken(userId, 'EMAIL_VERIFY', { email }, 24 * 60 * 60));
@@ -628,8 +651,8 @@ operatorRouter.post('/auth/verify-email', async (req, res) => {
   }
 
   user.email_verified = true;
+  user.account_status = 'ACTIVE';
   user.email_verify_token = null;
-  await persistStoreNow();
   const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
   if (!membership) {
     sendError(res, 403, 'NO_ACTIVE_MEMBERSHIP', 'No active organisation membership found.');
@@ -637,12 +660,14 @@ operatorRouter.post('/auth/verify-email', async (req, res) => {
   }
 
   await persistStoreNow();
+  const mfaEnabled = await getMfaEnabled(user.id);
   const sessionToken = await issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
   sendSuccess(res, 200, {
     status: 'EMAIL_VERIFIED',
     token: sessionToken,
     organisation_id: membership.organisation_id,
     role: membership.role,
+    mfa_enrollment_required: !mfaEnabled,
   });
 });
 
@@ -797,8 +822,10 @@ operatorRouter.post('/auth/reset-password', async (req, res) => {
   const authClient = getSupabaseAdmin();
   if (!authClient) throw new Error('Durable authentication storage is unavailable.');
   const { error: credentialError } = await authClient.from('occ_auth_credentials')
-    .update({ password_hash: user.password_hash, updated_at: new Date().toISOString() })
-    .eq('user_id', user.id);
+    .upsert(
+      { user_id: user.id, password_hash: user.password_hash, updated_at: new Date().toISOString() },
+      { onConflict: 'user_id' },
+    );
   if (credentialError) throw new Error('Could not update durable password credentials.');
   await persistStoreNow();
   await revokeAllUserSessions(user.id);
@@ -920,7 +947,7 @@ operatorRouter.post('/auth/change-email', async (req: AuthenticatedRequest, res)
   const newEmail = String(req.body?.new_email || req.body?.email || '').trim().toLowerCase();
   const currentPassword = String(req.body?.current_password || '');
   const updateBusinessEmail = req.body?.update_business_email !== false;
-  if (!newEmail || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(newEmail)) {
+  if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
     sendError(res,400,'INVALID_EMAIL','Please provide a valid email address.',req.requestId); return;
   }
   if (user.email.toLowerCase() === newEmail) {
@@ -967,7 +994,7 @@ operatorRouter.post('/auth/change-email/confirm', async (req: AuthenticatedReque
   const consumed = await consumeAuthToken(token,'EMAIL_CHANGE');
   const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
   const newEmail = String(consumed?.metadata?.new_email || '').trim().toLowerCase();
-  if (!user || !newEmail || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(newEmail)) {
+  if (!user || !newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
     sendError(res,400,'INVALID_EMAIL_CHANGE_TOKEN','Email confirmation code is invalid or expired.',req.requestId); return;
   }
   if (store.users.some((u) => u.id !== user.id && u.email.toLowerCase() === newEmail)) {
@@ -1047,10 +1074,30 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
     return;
   }
 
-  user.password_hash = await hashPassword(newPassword);
+  const newHash = await hashPassword(newPassword);
+  const previousAuthSource = user.auth_source;
+  user.password_hash = newHash;
   user.password_configured = true;
   user.auth_source = 'PASSWORD';
-  if (!hasPasswordConfigured) {
+  const authClient = getSupabaseAdmin();
+  if (authClient) {
+    const { error: credErr } = await authClient
+      .from('occ_auth_credentials')
+      .upsert(
+        {
+          user_id: user.id,
+          password_hash: newHash,
+          password_changed_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' },
+      );
+    if (credErr) {
+      sendError(res, 503, 'CREDENTIAL_UPDATE_FAILED', 'Could not update durable password credentials.', req.requestId);
+      return;
+    }
+  }
+  if (!hasPasswordConfigured && previousAuthSource === 'ACCESS_CODE') {
     const retired = await finalizeOperatorAccessCode(user.id, user.email);
     if (!retired) {
       sendError(res, 503, 'INVITATION_RETIREMENT_FAILED', 'The invitation could not be securely retired. Contact 15D Operations.', req.requestId);
@@ -1636,8 +1683,8 @@ operatorRouter.post('/documents', (req: AuthenticatedRequest, res) => {
   const issuedAt = String(req.body?.issued_at || '').trim();
   const expiresAt = String(req.body?.expires_at || '').trim();
   if (!fileName || !documentType || !title || !issuingAuthority || !/^[A-Z]{2}$/.test(issuerCountry)
-      || !documentNumber || !/^\\d{4}-\\d{2}-\\d{2}$/.test(issuedAt)
-      || !/^\\d{4}-\\d{2}-\\d{2}$/.test(expiresAt) || expiresAt < issuedAt) {
+      || !documentNumber || !/^\d{4}-\d{2}-\d{2}$/.test(issuedAt)
+      || !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt) || expiresAt < issuedAt) {
     sendError(res, 400, 'INVALID_DOCUMENT_METADATA', 'File name, document type, title, issuing authority, issuer country, document number, issue date and expiry date are required and must be valid.', req.requestId);
     return;
   }
@@ -2583,7 +2630,7 @@ operatorRouter.post('/financial/kyc/applications/:id/parties', (req: Authenticat
     control_basis: controlBasis,
   };
   if (!['DIRECTOR','BENEFICIAL_OWNER','AUTHORISED_REPRESENTATIVE','SIGNATORY'].includes(partyType)
-      || !party.full_name || !/^\\d{4}-\\d{2}-\\d{2}$/.test(dateOfBirth)
+      || !party.full_name || !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)
       || !/^[A-Z]{2}$/.test(nationalityCode) || !/^[A-Z]{2}$/.test(residenceCountryCode)
       || !Number.isFinite(ownershipPercentage) || ownershipPercentage < 0 || ownershipPercentage > 100
       || !controlBasis) {

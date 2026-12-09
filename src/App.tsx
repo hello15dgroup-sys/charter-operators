@@ -92,7 +92,7 @@ export default function App() {
   const [personas, setPersonas] = useState<SandboxPersona[]>([]);
   const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null);
   const [authDeepLink, setAuthDeepLink] = useState<{
-    mode?: 'paired' | 'login' | 'register' | 'reset';
+    mode?: 'paired' | 'login' | 'register' | 'verify' | 'reset' | 'mfa-setup';
     email?: string;
     token?: string;
     accessCode?: string;
@@ -214,6 +214,13 @@ export default function App() {
       setClosureStatus(clsRes);
       setTelemetrySeries((prev) => [...prev.slice(1), onbRes.readiness_percentage]);
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'MFA_ENROLLMENT_REQUIRED') {
+        setMe(null);
+        setAuthDeepLink((prev) => ({ ...prev, mode: 'mfa-setup' }));
+        setRefreshing(false);
+        setLoading(false);
+        return;
+      }
       const msg = err instanceof ApiError ? err.message : 'Unable to load your workspace.';
       showToast('Workspace Sync', msg, 'crimson');
     } finally {
@@ -228,11 +235,18 @@ export default function App() {
       const cfg = await occApi.getAuthConfig();
       setAuthConfig(cfg);
       const meRes = await occApi.getMe();
-      setMe(meRes);
       if (meRes.organisation_id === '__PLATFORM__') {
+        setMe(meRes);
         setLoading(false);
         return;
       }
+      if (!meRes.mfa_enabled) {
+        setMe(null);
+        setAuthDeepLink({ mode: 'mfa-setup', email: meRes.email });
+        setLoading(false);
+        return;
+      }
+      setMe(meRes);
       await loadAllOperatorData();
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Unable to initialize your session.';
@@ -263,12 +277,20 @@ export default function App() {
     (async () => {
       try {
         const params = new URLSearchParams(window.location.search);
+        const verifyEmailParam = params.get('verify_email') || '';
+        const verifyTokenParam = params.get('verify_token') || params.get('token') || '';
         const resetToken = params.get('reset_token') || '';
         const invitedCode = params.get('access_code') || params.get('code') || '';
         const invitedEmail = params.get('email') || params.get('mail') || '';
 
-        if (resetToken || invitedCode || invitedEmail) {
-          if (resetToken) {
+        if (verifyEmailParam || verifyTokenParam || resetToken || invitedCode || invitedEmail) {
+          if (verifyEmailParam || verifyTokenParam) {
+            setAuthDeepLink({
+              mode: 'verify',
+              email: verifyEmailParam || invitedEmail,
+              token: verifyTokenParam,
+            });
+          } else if (resetToken) {
             setAuthDeepLink({ mode: 'reset', token: resetToken });
           } else {
             setAuthDeepLink({
@@ -288,6 +310,7 @@ export default function App() {
           setPersonas(personaRes.personas);
           if (
             !getAuthToken() &&
+            !verifyTokenParam &&
             !resetToken &&
             !invitedCode &&
             personaRes.personas.length > 0
@@ -296,14 +319,20 @@ export default function App() {
           }
         }
 
-        if (getAuthToken()) {
+        if (getAuthToken() && !verifyTokenParam && !resetToken) {
           try {
             const meRes = await occApi.getMe();
-            setMe(meRes);
             if (meRes.organisation_id === '__PLATFORM__') {
+              setMe(meRes);
               setLoading(false);
               return;
             }
+            if (!meRes.mfa_enabled) {
+              setAuthDeepLink({ mode: 'mfa-setup', email: meRes.email });
+              setLoading(false);
+              return;
+            }
+            setMe(meRes);
             await loadAllOperatorData();
             return;
           } catch {
@@ -657,24 +686,19 @@ export default function App() {
                   payload.status === 'REVOKED' ? 'crimson' : 'blue',
                 );
               }}
-              onToggleMfa={async (enable) => {
-                if (enable) {
-                  try {
-                    const enrollment = await occApi.beginMfaEnrollment();
-                    window.alert('Add a new account in Google Authenticator, Microsoft Authenticator or another TOTP app. Enter this setup key:\\n\\n' + enrollment.secret + '\\n\\nIssuer: 15D Wings OCC');
-                    const code = window.prompt('Enter the six-digit code displayed by your authenticator app to finish setup.');
-                    if (!code) return;
-                    const result = await occApi.confirmMfaEnrollment(code.trim());
-                    window.alert('MFA is now enabled. Save these one-time recovery codes somewhere secure. Each code can only be used once:\\n\\n' + result.recovery_codes.join('\\n'));
-                    await runAction(async () => ({ mfa_enabled: true }), 'Authenticator Enabled', 'Two-step sign-in is now active for this account.', 'emerald');
-                  } catch (err) {
-                    window.alert(err instanceof Error ? err.message : 'Could not enable authenticator MFA.');
-                  }
-                  return;
-                }
-                const code = window.prompt('Enter a current authenticator code or an unused recovery code to disable MFA.');
-                if (!code) return;
-                await runAction(() => occApi.disableMfa(code.trim()), 'Two-Step Sign-In Disabled', 'Authenticator protection has been removed after verification.', 'amber');
+              onBeginMfaEnrollment={() => occApi.beginMfaEnrollment()}
+              onConfirmMfaEnrollment={async (code) => {
+                const res = await occApi.confirmMfaEnrollment(code);
+                await loadAllOperatorData();
+                showToast('Authenticator Enabled', 'Two-step sign-in is now active for this account.', 'emerald');
+                return res;
+              }}
+              onDisableMfa={async (code) => {
+                await occApi.disableMfa(code);
+                setAuthToken(null);
+                setMe(null);
+                setAuthDeepLink({ mode: 'login', email: me.email });
+                showToast('Two-Step Sign-In Disabled', 'Authenticator protection has been removed. Sign in again to continue.', 'amber');
               }}
               onRevokeSession={async (sid) => {
                 await runAction(

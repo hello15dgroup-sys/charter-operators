@@ -258,6 +258,7 @@ export interface OperatorUser {
   email_verify_token: string | null;
   password_reset_token: string | null;
   mfa_enabled: boolean;
+  account_status?: string;
   is_platform_admin?: boolean;
   created_at: string;
 }

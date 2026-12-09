@@ -1,3 +1,4 @@
+import { store } from '../store.ts';
 import { getSupabaseAdmin } from './supabase.ts';
 import { generateTotpSecret, sha256Hex, totpOtpAuthUri, verifyTotpCounter } from './workerCrypto.ts';
 
@@ -71,6 +72,9 @@ export async function confirmMfaEnrollment(userId:string,code:string){
   }).eq('user_id',userId).eq('mfa_enabled',false).select('user_id').maybeSingle();
   if(updateError) throw new Error('Could not activate MFA: '+updateError.message);
   if(!activated) throw new Error('MFA enrollment was changed concurrently. Start enrollment again.');
+  await client.from('operator_users').update({mfa_enabled:true}).eq('id',userId);
+  const memUser = store.users.find((u)=>u.id===userId);
+  if(memUser) memUser.mfa_enabled = true;
   return {enabled:true,recovery_codes:recoveryCodes};
 }
 export async function verifyMfaCode(userId:string,code:string):Promise<boolean>{
@@ -101,9 +105,13 @@ export async function verifyMfaCode(userId:string,code:string):Promise<boolean>{
 
 export async function disableMfa(userId:string,code:string):Promise<void>{
   if(!await verifyMfaCode(userId,code)) throw new Error('Authenticator or recovery code is invalid or already used.');
-  const {error}=await getClient().from('occ_auth_credentials').update({
+  const client = getClient();
+  const {error}=await client.from('occ_auth_credentials').update({
     mfa_enabled:false,mfa_secret_ciphertext:null,mfa_pending_secret_ciphertext:null,
     recovery_code_hashes:[],mfa_enrolled_at:null,last_totp_counter:-1,updated_at:new Date().toISOString()
   }).eq('user_id',userId);
   if(error) throw new Error('Could not disable MFA: '+error.message);
+  await client.from('operator_users').update({mfa_enabled:false}).eq('id',userId);
+  const memUser = store.users.find((u)=>u.id===userId);
+  if(memUser) memUser.mfa_enabled = false;
 }

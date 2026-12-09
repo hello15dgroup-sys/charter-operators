@@ -32,19 +32,23 @@ export function randomToken(length = 32): string {
 export async function sha256Hex(value: string): Promise<string> {
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))));
 }
+const DEFAULT_PBKDF2_ITERATIONS = 100000;
+const ALLOWED_PBKDF2_ITERATIONS = new Set([100000, 310000]);
+
 export async function hashPassword(password: string): Promise<string> {
   if (password.length < 12 || password.length > 1024) throw new Error('Password must be 12-1024 characters');
   const salt = randomBytes(16);
   const key = await crypto.subtle.importKey('raw', asBufferSource(encoder.encode(password)), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:asBufferSource(salt),iterations:310000}, key, 256);
-  return ['pbkdf2-sha256','310000',bytesToHex(salt),bytesToHex(new Uint8Array(bits))].join('$');
+  const bits = await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:asBufferSource(salt),iterations:DEFAULT_PBKDF2_ITERATIONS}, key, 256);
+  return ['pbkdf2-sha256',String(DEFAULT_PBKDF2_ITERATIONS),bytesToHex(salt),bytesToHex(new Uint8Array(bits))].join('$');
 }
 export async function verifyPassword(password: string, encoded: string): Promise<boolean> {
   try {
-    const [scheme, rounds, saltHex, expectedHex, extra] = encoded.split('$');
-    if (scheme !== 'pbkdf2-sha256' || rounds !== '310000' || !saltHex || !expectedHex || extra) return false;
+    const [scheme, roundsRaw, saltHex, expectedHex, extra] = encoded.split('$');
+    const rounds = Number(roundsRaw);
+    if (scheme !== 'pbkdf2-sha256' || !Number.isInteger(rounds) || !ALLOWED_PBKDF2_ITERATIONS.has(rounds) || !saltHex || !expectedHex || extra) return false;
     const key = await crypto.subtle.importKey('raw', asBufferSource(encoder.encode(password)), 'PBKDF2', false, ['deriveBits']);
-    const bits = new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:asBufferSource(hexToBytes(saltHex)),iterations:310000},key,256));
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:asBufferSource(hexToBytes(saltHex)),iterations:rounds},key,256));
     const expected = hexToBytes(expectedHex);
     if (bits.length !== expected.length) return false;
     let diff = 0; for(let i=0;i<bits.length;i++) diff |= bits[i] ^ expected[i];

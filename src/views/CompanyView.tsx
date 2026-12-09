@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Building, Globe2, KeyRound, Lock, Mail, Plus, ShieldAlert, Trash2, UserPlus, Users } from 'lucide-react';
+import { Building, Eye, EyeOff, Globe2, KeyRound, Lock, Mail, Plus, ShieldAlert, Trash2, UserPlus, Users } from 'lucide-react';
 import { AirportSearchInput } from '../components/AirportSearchInput';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import {
@@ -42,7 +42,9 @@ interface CompanyViewProps {
   onSetPassword: (payload: { current_password?: string; new_password: string }) => Promise<void>;
   onInviteMember: (payload: { email: string; full_name: string; role: string }) => Promise<void>;
   onUpdateMember: (id: string, payload: { role?: string; status?: string }) => Promise<void>;
-  onToggleMfa: (enable: boolean) => Promise<void>;
+  onBeginMfaEnrollment: () => Promise<{ secret: string; otpauth_uri: string }>;
+  onConfirmMfaEnrollment: (code: string) => Promise<{ enabled: boolean; recovery_codes: string[] }>;
+  onDisableMfa: (code: string) => Promise<void>;
   onRevokeSession: (sid: string) => Promise<void>;
   onRequestClosure: (payload: { reason: string; requested_effective_date: string }) => Promise<void>;
   onOpenOnboarding: () => void;
@@ -105,7 +107,9 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
   onSetPassword,
   onInviteMember,
   onUpdateMember,
-  onToggleMfa,
+  onBeginMfaEnrollment,
+  onConfirmMfaEnrollment,
+  onDisableMfa,
   onRevokeSession,
   onRequestClosure,
   onOpenOnboarding,
@@ -146,6 +150,16 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
   const [currentPwd, setCurrentPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
+  const [showEmailConfirmPwd, setShowEmailConfirmPwd] = useState(false);
+  const [showCurrentPwd, setShowCurrentPwd] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [showConfirmPwd, setShowConfirmPwd] = useState(false);
+  const [mfaPanelMode, setMfaPanelMode] = useState<'closed' | 'enroll' | 'disable' | 'recovery'>('closed');
+  const [mfaEnrollSecret, setMfaEnrollSecret] = useState('');
+  const [mfaConfirmCode, setMfaConfirmCode] = useState('');
+  const [mfaDisableCode, setMfaDisableCode] = useState('');
+  const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[]>([]);
+  const [mfaBusy, setMfaBusy] = useState(false);
   const [securityError, setSecurityError] = useState<string | null>(null);
 
   const [inviteEmail, setInviteEmail] = useState('');
@@ -587,7 +601,26 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
             <LiquidGlassButton
               mode={mfaEnabled ? 'emerald' : 'amber'}
               size="xs"
-              onClick={() => onToggleMfa(!mfaEnabled)}
+              disabled={mfaBusy}
+              onClick={async () => {
+                setSecurityError(null);
+                if (mfaEnabled) {
+                  setMfaDisableCode('');
+                  setMfaPanelMode((prev) => (prev === 'disable' ? 'closed' : 'disable'));
+                  return;
+                }
+                setMfaBusy(true);
+                try {
+                  const enrollment = await onBeginMfaEnrollment();
+                  setMfaEnrollSecret(enrollment.secret);
+                  setMfaConfirmCode('');
+                  setMfaPanelMode('enroll');
+                } catch (err) {
+                  setSecurityError(err instanceof Error ? err.message : 'Could not start authenticator setup.');
+                } finally {
+                  setMfaBusy(false);
+                }
+              }}
             >
               {mfaEnabled ? 'Two-step verification on' : 'Turn on two-step verification'}
             </LiquidGlassButton>
@@ -595,6 +628,109 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
 
           {securityError && (
             <NeoInset className="text-xs text-rose-300 border-rose-500/30">{securityError}</NeoInset>
+          )}
+
+          {mfaPanelMode === 'enroll' && (
+            <NeoInset className="space-y-2.5 text-xs border border-sky-400/25">
+              <div className="text-white font-medium">Set up authenticator app</div>
+              <p className="text-[11px] text-[#B4B2C8]">
+                Add this key to Google Authenticator, Microsoft Authenticator, or 1Password, then enter the six-digit code below:
+              </p>
+              <div className="font-mono-tabular text-xs text-sky-300 break-all select-all bg-[#09090D] rounded-lg px-3 py-2 border border-white/10">
+                {mfaEnrollSecret}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  inputMode="numeric"
+                  value={mfaConfirmCode}
+                  onChange={(e) => setMfaConfirmCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6-digit authenticator code"
+                  className="min-w-0 flex-1 bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular"
+                />
+                <LiquidGlassButton
+                  mode="emerald"
+                  size="xs"
+                  disabled={mfaBusy}
+                  onClick={async () => {
+                    setSecurityError(null);
+                    if (!/^\d{6}$/.test(mfaConfirmCode.trim())) {
+                      setSecurityError('Enter the six-digit code from your authenticator app.');
+                      return;
+                    }
+                    setMfaBusy(true);
+                    try {
+                      const res = await onConfirmMfaEnrollment(mfaConfirmCode.trim());
+                      setMfaRecoveryCodes(res.recovery_codes || []);
+                      setMfaPanelMode('recovery');
+                    } catch (err) {
+                      setSecurityError(err instanceof Error ? err.message : 'Could not confirm authenticator code.');
+                    } finally {
+                      setMfaBusy(false);
+                    }
+                  }}
+                >
+                  Confirm
+                </LiquidGlassButton>
+              </div>
+            </NeoInset>
+          )}
+
+          {mfaPanelMode === 'recovery' && (
+            <NeoInset className="space-y-2.5 text-xs border border-emerald-400/25">
+              <div className="text-emerald-300 font-medium">Save your one-time recovery codes</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {mfaRecoveryCodes.map((code) => (
+                  <div key={code} className="bg-[#09090D] rounded-lg px-2 py-1.5 text-center font-mono-tabular text-[11px] text-white">
+                    {code}
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end">
+                <LiquidGlassButton mode="blue" size="xs" onClick={() => setMfaPanelMode('closed')}>
+                  Done
+                </LiquidGlassButton>
+              </div>
+            </NeoInset>
+          )}
+
+          {mfaPanelMode === 'disable' && (
+            <NeoInset className="space-y-2.5 text-xs border border-amber-400/25">
+              <div className="text-white font-medium">Disable two-step verification</div>
+              <p className="text-[11px] text-[#B4B2C8]">
+                Enter a current authenticator code or unused recovery code to disable MFA.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  value={mfaDisableCode}
+                  onChange={(e) => setMfaDisableCode(e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 24))}
+                  placeholder="Authenticator or recovery code"
+                  className="min-w-0 flex-1 bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular"
+                />
+                <LiquidGlassButton
+                  mode="crimson"
+                  size="xs"
+                  disabled={mfaBusy}
+                  onClick={async () => {
+                    setSecurityError(null);
+                    if (!mfaDisableCode.trim()) {
+                      setSecurityError('Enter an authenticator or recovery code first.');
+                      return;
+                    }
+                    setMfaBusy(true);
+                    try {
+                      await onDisableMfa(mfaDisableCode.trim());
+                      setMfaPanelMode('closed');
+                    } catch (err) {
+                      setSecurityError(err instanceof Error ? err.message : 'Could not disable MFA.');
+                    } finally {
+                      setMfaBusy(false);
+                    }
+                  }}
+                >
+                  Disable MFA
+                </LiquidGlassButton>
+              </div>
+            </NeoInset>
           )}
 
           {/* Change Sign-In Email (Post-Onboarding Email Switch) */}
@@ -620,13 +756,23 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
                 className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
               />
               {passwordConfigured && (
-                <input
-                  type="password"
-                  value={emailConfirmPassword}
-                  onChange={(e) => setEmailConfirmPassword(e.target.value)}
-                  placeholder="Current password to confirm"
-                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-                />
+                <div className="relative">
+                  <input
+                    type={showEmailConfirmPwd ? 'text' : 'password'}
+                    value={emailConfirmPassword}
+                    onChange={(e) => setEmailConfirmPassword(e.target.value)}
+                    placeholder="Current password to confirm"
+                    className="w-full bg-[#09090D] border border-white/15 rounded-xl pl-3 pr-9 py-2 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showEmailConfirmPwd ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowEmailConfirmPwd((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9E9CB5] hover:text-white"
+                  >
+                    {showEmailConfirmPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
               )}
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -703,28 +849,58 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {passwordConfigured && (
-                <input
-                  type="password"
-                  value={currentPwd}
-                  onChange={(e) => setCurrentPwd(e.target.value)}
-                  placeholder="Current password"
-                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-                />
+                <div className="relative">
+                  <input
+                    type={showCurrentPwd ? 'text' : 'password'}
+                    value={currentPwd}
+                    onChange={(e) => setCurrentPwd(e.target.value)}
+                    placeholder="Current password"
+                    className="w-full bg-[#09090D] border border-white/15 rounded-xl pl-3 pr-9 py-2 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showCurrentPwd ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowCurrentPwd((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9E9CB5] hover:text-white"
+                  >
+                    {showCurrentPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
               )}
-              <input
-                type="password"
-                value={newPwd}
-                onChange={(e) => setNewPwd(e.target.value)}
-                placeholder="New password (min 12 chars)"
-                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-              />
-              <input
-                type="password"
-                value={confirmPwd}
-                onChange={(e) => setConfirmPwd(e.target.value)}
-                placeholder="Confirm password"
-                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-              />
+              <div className="relative">
+                <input
+                  type={showNewPwd ? 'text' : 'password'}
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  placeholder="New password (min 12 chars)"
+                  className="w-full bg-[#09090D] border border-white/15 rounded-xl pl-3 pr-9 py-2 text-xs text-white"
+                />
+                <button
+                  type="button"
+                  aria-label={showNewPwd ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowNewPwd((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9E9CB5] hover:text-white"
+                >
+                  {showNewPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <div className="relative">
+                <input
+                  type={showConfirmPwd ? 'text' : 'password'}
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  placeholder="Confirm password"
+                  className="w-full bg-[#09090D] border border-white/15 rounded-xl pl-3 pr-9 py-2 text-xs text-white"
+                />
+                <button
+                  type="button"
+                  aria-label={showConfirmPwd ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowConfirmPwd((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9E9CB5] hover:text-white"
+                >
+                  {showConfirmPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
             </div>
             <div className="flex justify-end">
               <LiquidGlassButton

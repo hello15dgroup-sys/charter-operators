@@ -14,6 +14,7 @@ import {
   sendAccessCodeInvitationEmail,
 } from '../services/mailer.ts';
 import { getPersistenceDiagnostics, persistStoreNow } from '../services/persistence.ts';
+import { getSupabaseAdmin } from '../services/supabase.ts';
 import { listSupabaseOperatorAccessCodes } from '../services/operatorAccessCodes.ts';
 import { classifyRoute, resolveAirportByCode } from '../services/airfields.ts';
 import { computeReadinessAndEligibility } from '../stateEngine.ts';
@@ -55,6 +56,7 @@ adminRouter.post('/bootstrap', async (req, res) => {
 
   const userId = `adm_${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
+  const passwordHash = await hashPassword(password);
   store.users.push({
     id: userId,
     email,
@@ -62,16 +64,33 @@ adminRouter.post('/bootstrap', async (req, res) => {
     last_name: fullName.split(' ').slice(1).join(' ') || 'Admin',
     full_name: fullName,
     phone: '',
-    password_hash: await hashPassword(password),
+    password_hash: passwordHash,
+    password_configured: true,
+    auth_source: 'BOOTSTRAP',
     email_verified: true,
     email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: false,
+    account_status: 'ACTIVE',
     is_platform_admin: true,
     created_at: now,
   });
 
   await persistStoreNow();
+  const adminClient = getSupabaseAdmin();
+  if (adminClient) {
+    await adminClient.from('occ_auth_credentials').upsert(
+      {
+        user_id: userId,
+        password_hash: passwordHash,
+        email_verified_at: now,
+        password_changed_at: now,
+        mfa_enabled: false,
+        updated_at: now,
+      },
+      { onConflict: 'user_id' },
+    );
+  }
   const token = await issueSessionToken(userId, '__PLATFORM__', req.headers['user-agent']);
   sendSuccess(res, 201, {
     token,

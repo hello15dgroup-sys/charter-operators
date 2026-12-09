@@ -54,8 +54,8 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
     setErrorMessage(null);
 
     const trimmedNewEmail = newEmail.trim().toLowerCase();
-    if (newPassword && newPassword.length < 8) {
-      setErrorMessage('Please choose a password with at least 8 characters.');
+    if (newPassword && newPassword.length < 12) {
+      setErrorMessage('Please choose a password with at least 12 characters.');
       return;
     }
     if (newPassword && newPassword !== confirmPassword) {
@@ -194,7 +194,7 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
                     type="password"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Min 8 characters"
+                    placeholder="Min 12 characters"
                     className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
                   />
                 </div>

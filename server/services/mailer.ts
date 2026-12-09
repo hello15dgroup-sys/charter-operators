@@ -115,11 +115,13 @@ export async function dispatchGasEmail(params: {
 }): Promise<MailDispatchResult> {
   const safeUrl = validateSafeGasUrl(getGasWebhookUrl());
   if (!safeUrl) {
+    console.error('[15D OCC] GAS mail dispatch skipped: GAS_MAIL_WEBHOOK_URL missing or invalid.');
     return { dispatched: false, reason: 'GAS_MAIL_WEBHOOK_URL not configured' };
   }
 
   const secret = getGasSecret();
   if (secret.length < 32) {
+    console.error('[15D OCC] GAS mail dispatch skipped: GAS_MAIL_SECRET missing or shorter than 32 characters.');
     return { dispatched: false, reason: 'GAS_MAIL_SECRET must be configured (minimum 32 characters)' };
   }
 
@@ -177,23 +179,32 @@ export async function dispatchGasEmail(params: {
     });
 
     if (!res.ok) {
-      return { dispatched: false, reason: `GAS relay returned HTTP ${res.status}` };
+      const reason = `GAS relay returned HTTP ${res.status}`;
+      console.error('[15D OCC] GAS mail dispatch HTTP error.', { template: params.template, status: res.status });
+      return { dispatched: false, reason };
     }
     const responseText = await res.text().catch(() => '');
-    let parsed: { ok?: boolean; error?: string; message_id?: string };
+    let parsed: { ok?: boolean; error?: string; detail?: string; message_id?: string };
     try {
-      parsed = JSON.parse(responseText) as { ok?: boolean; error?: string; message_id?: string };
+      parsed = JSON.parse(responseText) as { ok?: boolean; error?: string; detail?: string; message_id?: string };
     } catch {
-      return { dispatched: false, reason: 'GAS relay returned a non-JSON acknowledgement' };
+      const reason = `GAS relay returned a non-JSON acknowledgement (HTTP ${res.status})`;
+      console.error('[15D OCC] GAS mail dispatch non-JSON response.', { template: params.template, status: res.status });
+      return { dispatched: false, reason };
     }
     if (parsed?.ok !== true || typeof parsed.message_id !== 'string' || !parsed.message_id) {
-      return { dispatched: false, reason: parsed?.error || 'GAS relay did not confirm message acceptance' };
+      const detail = parsed?.detail ? `: ${parsed.detail}` : '';
+      const reason = `${parsed?.error || 'GAS relay did not confirm message acceptance'}${detail}`;
+      console.error('[15D OCC] GAS mail dispatch rejected.', { template: params.template, reason: reason.slice(0, 200) });
+      return { dispatched: false, reason };
     }
     return { dispatched: true };
   } catch (err) {
+    const reason = err instanceof Error ? err.message : 'Mail dispatch failed';
+    console.error('[15D OCC] GAS mail dispatch exception.', { template: params.template, reason: reason.slice(0, 200) });
     return {
       dispatched: false,
-      reason: err instanceof Error ? err.message : 'Mail dispatch failed',
+      reason,
     };
   } finally {
     clearTimeout(timeoutId);

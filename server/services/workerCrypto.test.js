@@ -14,7 +14,7 @@ describe("Cloudflare-safe OCC cryptography", () => {
   test("password hashes are salted PBKDF2 and verify only the matching password", async () => {
     const password = "OCC-Test-Password-2026!";
     const encoded = await hashPassword(password);
-    expect(encoded.startsWith("pbkdf2-sha256$310000$")).toBe(true);
+    expect(encoded.startsWith("pbkdf2-sha256$100000$")).toBe(true);
     expect(await verifyPassword(password, encoded)).toBe(true);
     expect(await verifyPassword("wrong-password", encoded)).toBe(false);
   });
