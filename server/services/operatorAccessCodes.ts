@@ -192,18 +192,20 @@ export async function lookupOperatorAccessCode(
         .maybeSingle();
       if (durableUserError) throw new Error('Could not verify the claimed operator identity.');
       if (durableUser) {
-        const { data: membership } = await client
+        const { data: membership, error: membershipError } = await client
           .from('organisation_memberships')
           .select('organisation_id')
           .eq('user_id', pendingClaim.user_id)
           .eq('organisation_id', pendingClaim.organisation_id)
           .eq('status', 'ACTIVE')
           .maybeSingle();
-        const { data: organisation } = await client
+        if (membershipError) throw new Error('Could not verify the claimed operator membership.');
+        const { data: organisation, error: organisationError } = await client
           .from('organisations')
           .select('payload')
           .eq('id', pendingClaim.organisation_id)
           .maybeSingle();
+        if (organisationError) throw new Error('Could not verify the claimed operator organisation.');
         const orgPayload = (organisation?.payload || {}) as Record<string, unknown>;
         return {
           matched: true,
