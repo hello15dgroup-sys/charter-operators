@@ -410,8 +410,8 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const accessRecord = match.record;
 
   const pendingClaim = match.pendingClaim;
-  if (store.organisations.some((o) =>
-    o.registration_number.toLowerCase() === registrationNumber.toLowerCase() &&
+  if (requestedRegistrationNumber && store.organisations.some((o) =>
+    o.registration_number.toLowerCase() === requestedRegistrationNumber.toLowerCase() &&
     (!pendingClaim || o.id !== pendingClaim.organisationId)
   )) {
     sendError(res, 409, 'DUPLICATE_CORPORATE_IDENTITY', 'Corporate registration number already exists.');
@@ -462,7 +462,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     id: orgId,
     uuid: crypto.randomUUID(),
     legal_name: requestedLegalName || 'Pending legal entity details',
-    trading_name: legalName,
+    trading_name: requestedLegalName || 'Pending legal entity details',
     registration_number: requestedRegistrationNumber || `PENDING-${orgId}`,
     incorporation_country: 'PENDING',
     registered_address: 'Pending Profile Completion',
