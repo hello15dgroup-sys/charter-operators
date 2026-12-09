@@ -162,10 +162,7 @@ function hydrateStore(data: Partial<SerializedOccState>): void {
   store.integrityEvents = Array.isArray(data.integrityEvents) ? data.integrityEvents : [];
   store.integrityDisputes = Array.isArray(data.integrityDisputes) ? data.integrityDisputes : [];
   store.kycApplications = Array.isArray(data.kycApplications) ? data.kycApplications : [];
-  store.financialProducts =
-    Array.isArray(data.financialProducts) && data.financialProducts.length > 0
-      ? data.financialProducts
-      : structuredClone(referenceFinancialProducts);
+  store.financialProducts = Array.isArray(data.financialProducts) ? data.financialProducts : [];
   store.financialAccounts = Array.isArray(data.financialAccounts) ? data.financialAccounts : [];
   store.payoutDestinations = Array.isArray(data.payoutDestinations) ? data.payoutDestinations : [];
   store.missions = Array.isArray(data.missions) ? data.missions : [];
