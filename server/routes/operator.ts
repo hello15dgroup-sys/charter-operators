@@ -1853,7 +1853,7 @@ operatorRouter.post('/fleet/aircraft', async (req: AuthenticatedRequest, res) =>
   };
   store.aircraft.push(ac);
   store.operatorAircraftAuthorizations.push({
-    id: `auth_${crypto.randomUUID().slice(0, 8)}`,
+    id: crypto.randomUUID(),
     operator_id: auth.organisationId,
     aircraft_uuid: acUuid,
     aircraft_id: acId,
