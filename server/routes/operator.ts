@@ -1718,22 +1718,26 @@ operatorRouter.post('/bases', async (req: AuthenticatedRequest, res) => {
     return;
   }
   const icao = String(req.body?.airport_icao || '').trim().toUpperCase();
-  if (icao.length !== 4) {
-    sendError(res, 400, 'INVALID_ICAO_CODE', 'Valid 4-letter ICAO code is required.', req.requestId);
+  const baseType = String(req.body?.base_type || '');
+  const contact = req.body?.operational_contact || {};
+  if (!/^[A-Z]{4}$/.test(icao) || !['PRIMARY', 'SECONDARY', 'TECH_STOP'].includes(baseType)) {
+    sendError(res, 400, 'INVALID_BASE_INPUT', 'A valid ICAO code and base type are required.', req.requestId);
     return;
   }
 
-  let resolvedName = String(req.body?.airport_name || '').trim();
-  let resolvedIata = String(req.body?.airport_iata || '').trim().toUpperCase();
-  let resolvedCountry = String(req.body?.country || '').trim();
-
-  if (!resolvedName || !resolvedCountry || !resolvedIata) {
-    const matched = await resolveAirportByCode(icao);
-    if (matched) {
-      if (!resolvedName) resolvedName = matched.name;
-      if (!resolvedIata && matched.iata_code) resolvedIata = matched.iata_code;
-      if (!resolvedCountry && matched.country) resolvedCountry = matched.country;
-    }
+  const matched = await resolveAirportByCode(icao);
+  if (!matched) {
+    sendError(res, 422, 'AIRPORT_NOT_IN_REFERENCE_DATA', 'Airport could not be verified against the airport directory. No base was created.', req.requestId);
+    return;
+  }
+  const operationalContact = {
+    name: String(contact.name || auth.fullName).trim(),
+    email: String(contact.email || auth.email).trim().toLowerCase(),
+    phone: String(contact.phone || '').trim(),
+  };
+  if (!operationalContact.name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(operationalContact.email) || !operationalContact.phone) {
+    sendError(res, 400, 'INVALID_BASE_CONTACT', 'A valid operational contact name, email and phone number are required.', req.requestId);
+    return;
   }
 
   const now = new Date().toISOString();
@@ -1741,16 +1745,12 @@ operatorRouter.post('/bases', async (req: AuthenticatedRequest, res) => {
     id: `base_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: auth.organisationId,
     airport_icao: icao,
-    airport_iata: resolvedIata || icao.slice(1, 4),
-    airport_name: resolvedName || `${icao} Airport`,
-    country: resolvedCountry || 'International',
-    jurisdiction: String(req.body?.jurisdiction || 'ICAO'),
-    base_type: req.body?.base_type || 'SECONDARY',
-    operational_contact: req.body?.operational_contact || {
-      name: auth.fullName,
-      email: auth.email,
-      phone: '',
-    },
+    airport_iata: String(matched.iata_code || ''),
+    airport_name: String(matched.name),
+    country: String(matched.country),
+    jurisdiction: String(req.body?.jurisdiction || matched.country),
+    base_type: baseType as 'PRIMARY' | 'SECONDARY' | 'TECH_STOP',
+    operational_contact: operationalContact,
     effective_from: now.slice(0, 10),
     status: 'SUBMITTED' as const,
     documents: [],
@@ -1770,41 +1770,71 @@ operatorRouter.get('/fleet', (req: AuthenticatedRequest, res) => {
   sendSuccess(res, 200, items, req.requestId);
 });
 
-operatorRouter.post('/fleet/aircraft', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/fleet/aircraft', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'MANAGE_FLEET')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot register aircraft.', req.requestId);
     return;
   }
   const reg = String(req.body?.registration || '').trim().toUpperCase();
-  if (!reg) {
-    sendError(res, 400, 'INVALID_REGISTRATION', 'Aircraft registration is required.', req.requestId);
+  const manufacturer = String(req.body?.manufacturer || '').trim();
+  const model = String(req.body?.model || '').trim();
+  const category = String(req.body?.aircraft_category || '');
+  const manufacturingYear = Number(req.body?.manufacturing_year);
+  const serialNumber = String(req.body?.serial_number || '').trim();
+  const passengerCapacity = Number(req.body?.passenger_capacity);
+  const ownershipType = String(req.body?.ownership_type || '');
+  const homeBaseId = String(req.body?.home_base_id || '').trim();
+  const allowedCategories = ['ULTRA', 'HEAVY', 'SUPER_MIDSIZE', 'AIRLINER'];
+  const allowedOwnership = ['OWNED', 'DRY_LEASE', 'ACMI_MANAGED'];
+  if (!reg || !manufacturer || !model || !allowedCategories.includes(category)
+      || !Number.isInteger(manufacturingYear) || manufacturingYear < 1900 || manufacturingYear > new Date().getUTCFullYear()
+      || !serialNumber || !Number.isInteger(passengerCapacity) || passengerCapacity < 1
+      || !allowedOwnership.includes(ownershipType) || !homeBaseId) {
+    sendError(res, 400, 'INVALID_AIRCRAFT_INPUT', 'Registration, manufacturer, model, category, valid manufacturing year, serial number, passenger capacity, ownership type and home base are required.', req.requestId);
     return;
   }
+  const homeBase = store.bases.find((base) => base.id === homeBaseId && base.organisation_id === auth.organisationId);
+  if (!homeBase) {
+    sendError(res, 422, 'AIRCRAFT_HOME_BASE_INVALID', 'Select an operating base belonging to this organisation.', req.requestId);
+    return;
+  }
+  const client = getSupabaseAdmin();
+  if (!client) throw new Error('Durable fleet storage is unavailable.');
+  const { data: duplicate, error: duplicateError } = await client.from('aircraft')
+    .select('id,organisation_id').eq('registration', reg).maybeSingle();
+  if (duplicateError) {
+    sendError(res, 503, 'AIRCRAFT_REGISTRY_UNAVAILABLE', 'Aircraft registration could not be checked safely.', req.requestId);
+    return;
+  }
+  if (duplicate || store.aircraft.some((aircraft) => aircraft.registration.toUpperCase() === reg)) {
+    sendError(res, 409, 'AIRCRAFT_REGISTRATION_EXISTS', 'This aircraft registration is already recorded.', req.requestId);
+    return;
+  }
+
   const now = new Date().toISOString();
   const acId = `ac_${crypto.randomUUID().slice(0, 6)}`;
   const acUuid = crypto.randomUUID();
-  const ownershipType = (req.body?.ownership_type || 'OWNED') as 'OWNED' | 'DRY_LEASE' | 'ACMI_MANAGED';
   const ac = {
     id: acId,
     uuid: acUuid,
     organisation_id: auth.organisationId,
     registration: reg,
-    manufacturer: String(req.body?.manufacturer || 'Bombardier'),
-    model: String(req.body?.model || 'Global 6500'),
-    aircraft_category: req.body?.aircraft_category || 'ULTRA',
-    manufacturing_year: Number(req.body?.manufacturing_year || 2022),
-    serial_number: String(req.body?.serial_number || `SN-${Math.floor(1000 + Math.random() * 8999)}`),
-    passenger_capacity: Number(req.body?.passenger_capacity || 14),
-    ownership_type: ownershipType,
-    home_base_id: String(req.body?.home_base_id || ''),
-    home_base_icao: String(req.body?.home_base_icao || 'DNMM').toUpperCase(),
+    manufacturer,
+    model,
+    aircraft_category: category as 'ULTRA' | 'HEAVY' | 'SUPER_MIDSIZE' | 'AIRLINER',
+    manufacturing_year: manufacturingYear,
+    serial_number: serialNumber,
+    passenger_capacity: passengerCapacity,
+    ownership_type: ownershipType as 'OWNED' | 'DRY_LEASE' | 'ACMI_MANAGED',
+    home_base_id: homeBase.id,
+    home_base_icao: homeBase.airport_icao,
     authorisation_status: 'PENDING' as const,
-    authorisation_reason: 'Submit CoA, Registration, Insurance, and Radio Licence for authorisation.',
+    authorisation_reason: 'Awaiting independent operator authority and document review.',
     maintenance_status: 'UNKNOWN' as const,
     maintenance_release_ref: null,
-    next_inspection_due: now.slice(0, 10),
-    reported_defects: 'Initial Part-145 maintenance release required.',
+    next_inspection_due: '',
+    reported_defects: null,
     documents: [],
     updated_at: now,
   };
@@ -1815,10 +1845,10 @@ operatorRouter.post('/fleet/aircraft', (req: AuthenticatedRequest, res) => {
     aircraft_uuid: acUuid,
     aircraft_id: acId,
     registration: reg,
-    authority_type: ownershipType,
-    status: 'ACTIVE',
+    authority_type: ownershipType as 'OWNED' | 'DRY_LEASE' | 'ACMI_MANAGED',
+    status: 'PENDING',
     valid_from: now,
-    valid_until: new Date(Date.now() + 365 * 86400_000).toISOString(),
+    valid_until: '',
     revoked_at: null,
   });
   sendSuccess(res, 201, envelopeAircraft(ac, auth), req.requestId);
@@ -1874,19 +1904,24 @@ operatorRouter.post('/personnel', (req: AuthenticatedRequest, res) => {
   }
   const fullName = String(req.body?.full_name || '').trim();
   const licenceNumber = String(req.body?.licence_number || '').trim();
-  if (!fullName || !licenceNumber) {
-    sendError(res, 400, 'INVALID_PERSONNEL_INPUT', 'Full name and licence number are required.', req.requestId);
+  const role = String(req.body?.role || '');
+  const issuingAuthority = String(req.body?.issuing_authority || '').trim();
+  const qualifications = Array.isArray(req.body?.qualifications) ? req.body.qualifications.map((value: unknown) => String(value).trim()).filter(Boolean) : [];
+  const medicalValidUntil = String(req.body?.medical_valid_until || '').trim();
+  const allowedRoles = ['PIC_CAPTAIN', 'FIRST_OFFICER', 'DISPATCHER', 'CERTIFYING_ENGINEER', 'CABIN_SAFETY'];
+  if (!fullName || !licenceNumber || !allowedRoles.includes(role) || !issuingAuthority || qualifications.length === 0 || !/^\d{4}-\d{2}-\d{2}$/.test(medicalValidUntil)) {
+    sendError(res, 400, 'INVALID_PERSONNEL_INPUT', 'Full name, licence number, role, issuing authority, qualifications and medical validity date are required.', req.requestId);
     return;
   }
   const person = {
     id: `prs_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: auth.organisationId,
     full_name: fullName,
-    role: req.body?.role || 'PIC_CAPTAIN',
+    role: role as 'PIC_CAPTAIN' | 'FIRST_OFFICER' | 'DISPATCHER' | 'CERTIFYING_ENGINEER' | 'CABIN_SAFETY',
     licence_number: licenceNumber,
-    issuing_authority: String(req.body?.issuing_authority || 'NCAA'),
-    qualifications: Array.isArray(req.body?.qualifications) ? req.body.qualifications.map(String) : ['Type Rated'],
-    medical_valid_until: String(req.body?.medical_valid_until || '2027-09-30'),
+    issuing_authority: issuingAuthority,
+    qualifications,
+    medical_valid_until: medicalValidUntil,
     status: 'SUBMITTED' as const,
     documents: [],
     updated_at: new Date().toISOString(),
