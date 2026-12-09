@@ -131,6 +131,7 @@ async function loadOperatorUserFromDurableStore(
     email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: Boolean(data.mfa_enabled),
+    account_status: String(data.account_status || 'ACTIVE'),
     is_platform_admin: Boolean(data.is_platform_admin),
     created_at: String(profile.created_at || new Date().toISOString()),
   } as (typeof store.users)[number];
@@ -681,6 +682,10 @@ operatorRouter.post('/auth/login', async (req, res) => {
   }
   if (!user.email_verified) {
     sendError(res, 403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify your email address before signing in. Use Resend Verification if needed.');
+    return;
+  }
+  if ((user as any).account_status !== 'ACTIVE') {
+    sendError(res, 403, 'ACCOUNT_NOT_ACTIVE', 'This operator account is not active. Contact 15D Operations.');
     return;
   }
   const mfaEnabled = await getMfaEnabled(user.id);
