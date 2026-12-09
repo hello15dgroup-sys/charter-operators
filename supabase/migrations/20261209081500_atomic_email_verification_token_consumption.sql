@@ -11,7 +11,7 @@ as $function$
 declare
   v_token public.occ_auth_tokens%rowtype;
   v_email text;
-  v_updated integer;
+  v_activated boolean;
 begin
   select * into v_token
     from public.occ_auth_tokens t
@@ -35,23 +35,9 @@ begin
      set consumed_at = now()
    where id = v_token.id;
 
-  update public.operator_users
-     set email_verified = true,
-         account_status = 'ACTIVE'
-   where id = v_token.user_id
-     and lower(email) = v_email
-     and account_status in ('EMAIL_VERIFICATION_PENDING', 'ACTIVE');
-  get diagnostics v_updated = row_count;
-  if v_updated = 0 then
+  v_activated := public.occ_activate_operator_email(v_token.user_id);
+  if not v_activated then
     raise exception 'Operator account cannot transition to verified state';
-  end if;
-
-  update public.occ_auth_credentials
-     set email_verified_at = coalesce(email_verified_at, now()),
-         updated_at = now()
-   where user_id = v_token.user_id;
-  if not found then
-    raise exception 'OCC authentication credential record is missing';
   end if;
 
   return query select v_token.user_id, v_token.metadata;
