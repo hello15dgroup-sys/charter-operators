@@ -204,21 +204,52 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
     const client = getSupabaseAdmin();
     if (client) {
       const { data: dbUser, error: userError } = await client.from('operator_users')
-        .select('id,email,full_name,email_verified,is_platform_admin,account_status')
+        .select('id,email,full_name,email_verified,is_platform_admin,account_status,payload')
         .eq('id', payload.uid).maybeSingle();
       if (userError || !dbUser || dbUser.account_status !== 'ACTIVE') {
         sendError(res,401,'USER_NOT_FOUND','Authenticated user is unavailable or inactive.',requestId); return;
       }
       if (!dbUser.email_verified) { sendError(res,403,'EMAIL_VERIFICATION_REQUIRED','Verified email is required before accessing protected operator resources.',requestId); return; }
-      const user = store.users.find((u) => u.id === payload.uid);
-      if (user) { user.email = dbUser.email; user.full_name = dbUser.full_name; user.email_verified = dbUser.email_verified; user.is_platform_admin = dbUser.is_platform_admin; }
+      const profile = (dbUser.payload || {}) as Record<string, unknown>;
+      const durableUser = {
+        id: String(dbUser.id), email: String(dbUser.email), full_name: String(dbUser.full_name),
+        first_name: String(profile.first_name || String(dbUser.full_name).split(' ')[0] || ''),
+        last_name: String(profile.last_name || ''), phone: String(profile.phone || ''),
+        password_hash: '', password_configured: profile.password_configured !== false,
+        onboarding_email: String(profile.onboarding_email || dbUser.email),
+        auth_source: String(profile.auth_source || 'PASSWORD') as any,
+        email_verified: Boolean(dbUser.email_verified), email_verify_token: null,
+        password_reset_token: null, mfa_enabled: false,
+        is_platform_admin: Boolean(dbUser.is_platform_admin),
+        created_at: String(profile.created_at || new Date().toISOString()),
+      } as any;
+      const userIndex = store.users.findIndex((u) => u.id === payload.uid);
+      if (userIndex >= 0) store.users[userIndex] = { ...store.users[userIndex], ...durableUser };
+      else store.users.push(durableUser);
       if (payload.orgId === '__PLATFORM__' && dbUser.is_platform_admin) {
         req.auth = { sessionId: payload.sid, userId: dbUser.id, organisationId: '__PLATFORM__', role: 'ORG_OWNER', permissions: ROLE_PERMISSIONS.ORG_OWNER, email: dbUser.email, fullName: dbUser.full_name, isPlatformAdmin: true };
         next(); return;
       }
       const { data: membership, error: membershipError } = await client.from('organisation_memberships')
-        .select('organisation_id,role,status').eq('user_id',payload.uid).eq('organisation_id',payload.orgId).eq('status','ACTIVE').maybeSingle();
+        .select('id,user_id,organisation_id,role,status,created_at').eq('user_id',payload.uid).eq('organisation_id',payload.orgId).eq('status','ACTIVE').maybeSingle();
       if (membershipError || !membership) { sendError(res,403,'MEMBERSHIP_REVOKED_OR_MISSING','Active organisation membership is required for this resource.',requestId); return; }
+      const normalizedMembership = {
+        id: String(membership.id), user_id: String(membership.user_id),
+        organisation_id: String(membership.organisation_id), role: membership.role,
+        status: membership.status, invited_by: null, created_at: String(membership.created_at),
+      } as any;
+      const membershipIndex = store.memberships.findIndex((item) => item.id === normalizedMembership.id);
+      if (membershipIndex >= 0) store.memberships[membershipIndex] = normalizedMembership;
+      else store.memberships.push(normalizedMembership);
+      const { data: dbOrganisation, error: organisationError } = await client.from('organisations')
+        .select('id,payload').eq('id', membership.organisation_id).maybeSingle();
+      if (organisationError) { sendError(res,503,'ORGANISATION_LOOKUP_UNAVAILABLE','Organisation access could not be verified.',requestId); return; }
+      if (dbOrganisation?.payload) {
+        const organisation = dbOrganisation.payload as any;
+        const organisationIndex = store.organisations.findIndex((item) => item.id === organisation.id);
+        if (organisationIndex >= 0) store.organisations[organisationIndex] = organisation;
+        else store.organisations.push(organisation);
+      }
       const role = membership.role as OperatorRole;
       if (!ROLE_PERMISSIONS[role]) { sendError(res,403,'INVALID_MEMBERSHIP_ROLE','Membership role is not recognised.',requestId); return; }
       req.auth = { sessionId:payload.sid,userId:dbUser.id,organisationId:membership.organisation_id,role,permissions:ROLE_PERMISSIONS[role],email:dbUser.email,fullName:dbUser.full_name,isPlatformAdmin:Boolean(dbUser.is_platform_admin) };
