@@ -1726,8 +1726,8 @@ operatorRouter.post('/bases', async (req: AuthenticatedRequest, res) => {
   }
 
   const matched = await resolveAirportByCode(icao);
-  if (!matched) {
-    sendError(res, 422, 'AIRPORT_NOT_IN_REFERENCE_DATA', 'Airport could not be verified against the airport directory. No base was created.', req.requestId);
+  if (!matched || !matched.name || !matched.country) {
+    sendError(res, 422, 'AIRPORT_NOT_IN_REFERENCE_DATA', 'Airport name and country could not be verified against the airport directory. No base was created.', req.requestId);
     return;
   }
   const operationalContact = {
