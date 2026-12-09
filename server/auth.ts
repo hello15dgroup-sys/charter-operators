@@ -204,7 +204,7 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
     const client = getSupabaseAdmin();
     if (client) {
       const { data: dbUser, error: userError } = await client.from('operator_users')
-        .select('id,email,full_name,email_verified,is_platform_admin,account_status,payload')
+        .select('id,email,full_name,password_hash,email_verified,is_platform_admin,account_status,payload')
         .eq('id', payload.uid).maybeSingle();
       if (userError || !dbUser || dbUser.account_status !== 'ACTIVE') {
         sendError(res,401,'USER_NOT_FOUND','Authenticated user is unavailable or inactive.',requestId); return;
@@ -215,11 +215,11 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
         id: String(dbUser.id), email: String(dbUser.email), full_name: String(dbUser.full_name),
         first_name: String(profile.first_name || String(dbUser.full_name).split(' ')[0] || ''),
         last_name: String(profile.last_name || ''), phone: String(profile.phone || ''),
-        password_hash: '', password_configured: profile.password_configured !== false,
+        password_hash: String(dbUser.password_hash || ''), password_configured: profile.password_configured !== false,
         onboarding_email: String(profile.onboarding_email || dbUser.email),
         auth_source: String(profile.auth_source || 'PASSWORD') as any,
         email_verified: Boolean(dbUser.email_verified), email_verify_token: null,
-        password_reset_token: null, mfa_enabled: false,
+        password_reset_token: null,
         is_platform_admin: Boolean(dbUser.is_platform_admin),
         created_at: String(profile.created_at || new Date().toISOString()),
       } as any;
