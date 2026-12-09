@@ -94,43 +94,22 @@ export async function issueSessionToken(userId: string, organisationId: string, 
   const token = await signSessionPayload(payload, secret);
   const client = getSupabaseAdmin();
   if (client) {
-    const user = store.users.find((u) => u.id === userId);
-    if (!user) throw new Error('Cannot issue a session for an unknown OCC user.');
-    const { error: userError } = await client.from('operator_users').upsert({
-      id: user.id, email: user.email, full_name: user.full_name, password_hash: user.password_hash,
-      email_verified: Boolean(user.email_verified),
-      is_platform_admin: Boolean(user.is_platform_admin), account_status: 'ACTIVE',
-      payload: {
-        first_name: user.first_name, last_name: user.last_name, phone: user.phone,
-        password_configured: user.password_configured, onboarding_email: user.onboarding_email,
-        auth_source: user.auth_source, created_at: user.created_at,
-      },
-    }, { onConflict: 'id' });
-    if (userError) throw new Error('Could not persist OCC user identity: ' + userError.message);
-    if (organisationId !== '__PLATFORM__') {
-      const org = store.organisations.find((o) => o.id === organisationId);
-      const membership = store.memberships.find((m) => m.user_id === userId && m.organisation_id === organisationId && m.status === 'ACTIVE');
-      if (!org || !membership) throw new Error('Cannot issue a session without an active organisation membership.');
-      const { error: orgError } = await client.from('organisations').upsert({
-        id: org.id, uuid: org.uuid, legal_name: org.legal_name, trading_name: org.trading_name || org.legal_name,
-        registration_number: org.registration_number || 'PENDING', incorporation_country: org.incorporation_country || 'PENDING',
-        business_email: org.business_email || user.email, aoc_number: org.aoc_number || null,
-        standing: org.standing || 'ONBOARDING', closure_status: org.closure_status || 'NONE', payload: org,
-        updated_at: org.updated_at || new Date().toISOString(),
-      }, { onConflict: 'id' });
-      if (orgError) throw new Error('Could not persist OCC organisation: ' + orgError.message);
-      const { error: memberError } = await client.from('organisation_memberships').upsert({
-        id: membership.id, user_id: userId, organisation_id: organisationId,
-        role: membership.role, status: membership.status, created_at: membership.created_at,
-      }, { onConflict: 'id' });
-      if (memberError) throw new Error('Could not persist OCC membership: ' + memberError.message);
+    const { data: durableUser, error: userError } = await client.from('operator_users')
+      .select('id,email_verified,is_platform_admin,account_status')
+      .eq('id', userId).maybeSingle();
+    if (userError || !durableUser || !durableUser.email_verified || durableUser.account_status !== 'ACTIVE') {
+      throw new Error('Cannot issue a session for an unverified, inactive, or unknown OCC user.');
     }
-    const { error: credentialError } = await client.from('occ_auth_credentials').upsert({
-      user_id: userId, password_hash: user.password_hash,
-      email_verified_at: user.email_verified ? new Date().toISOString() : null,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'user_id', ignoreDuplicates: false });
-    if (credentialError) throw new Error('Could not persist OCC credentials: ' + credentialError.message);
+    if (organisationId === '__PLATFORM__') {
+      if (!durableUser.is_platform_admin) throw new Error('Platform administrator authority is required.');
+    } else {
+      const { data: membership, error: membershipError } = await client.from('organisation_memberships')
+        .select('organisation_id').eq('user_id', userId).eq('organisation_id', organisationId)
+        .eq('status', 'ACTIVE').maybeSingle();
+      if (membershipError || !membership) {
+        throw new Error('Cannot issue a session without an active durable organisation membership.');
+      }
+    }
     const tokenHash = await sha256Hex(token);
     const { error } = await client.from('occ_auth_sessions').insert({
       session_id: sid, user_id: userId, organisation_id: organisationId, token_hash: tokenHash,
