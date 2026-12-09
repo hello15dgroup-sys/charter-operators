@@ -97,6 +97,87 @@ async function registrationStep<T>(stage: string, operation: () => Promise<T>): 
   }
 }
 
+async function loadOperatorUserFromDurableStore(
+  selector: { id: string } | { email: string },
+): Promise<(typeof store.users)[number] | undefined> {
+  const client = getSupabaseAdmin();
+  if (!client) {
+    if (process.env.NODE_ENV === 'production') throw new Error('Durable operator identity storage is unavailable.');
+    return 'id' in selector
+      ? store.users.find((user) => user.id === selector.id)
+      : store.users.find((user) => user.email.toLowerCase() === selector.email.toLowerCase());
+  }
+
+  let query = client.from('operator_users')
+    .select('id,email,full_name,password_hash,email_verified,mfa_enabled,is_platform_admin,account_status,payload');
+  query = 'id' in selector ? query.eq('id', selector.id) : query.eq('email', selector.email.toLowerCase());
+  const { data, error } = await query.maybeSingle();
+  if (error) throw new Error('Durable operator identity lookup failed: ' + error.message);
+  if (!data) return undefined;
+
+  const profile = (data.payload || {}) as Record<string, unknown>;
+  const user = {
+    id: String(data.id),
+    email: String(data.email).toLowerCase(),
+    full_name: String(data.full_name),
+    first_name: String(profile.first_name || String(data.full_name).split(' ')[0] || ''),
+    last_name: String(profile.last_name || ''),
+    phone: String(profile.phone || ''),
+    password_hash: String(data.password_hash || ''),
+    password_configured: profile.password_configured !== false,
+    onboarding_email: String(profile.onboarding_email || data.email),
+    auth_source: String(profile.auth_source || 'PASSWORD') as any,
+    email_verified: Boolean(data.email_verified),
+    email_verify_token: null,
+    password_reset_token: null,
+    mfa_enabled: Boolean(data.mfa_enabled),
+    is_platform_admin: Boolean(data.is_platform_admin),
+    created_at: String(profile.created_at || new Date().toISOString()),
+  } as (typeof store.users)[number];
+
+  const userIndex = store.users.findIndex((item) => item.id === user.id);
+  if (userIndex >= 0) store.users[userIndex] = user;
+  else store.users.push(user);
+
+  const { data: memberships, error: membershipError } = await client
+    .from('organisation_memberships')
+    .select('id,user_id,organisation_id,role,status,created_at')
+    .eq('user_id', user.id);
+  if (membershipError) throw new Error('Durable operator membership lookup failed: ' + membershipError.message);
+
+  for (const membership of memberships || []) {
+    const normalized = {
+      id: String(membership.id),
+      user_id: String(membership.user_id),
+      organisation_id: String(membership.organisation_id),
+      role: membership.role,
+      status: membership.status,
+      invited_by: null,
+      created_at: String(membership.created_at),
+    } as (typeof store.memberships)[number];
+    const index = store.memberships.findIndex((item) => item.id === normalized.id);
+    if (index >= 0) store.memberships[index] = normalized;
+    else store.memberships.push(normalized);
+  }
+
+  const organisationIds = [...new Set((memberships || []).map((membership) => String(membership.organisation_id)))];
+  if (organisationIds.length) {
+    const { data: organisations, error: organisationError } = await client
+      .from('organisations')
+      .select('id,payload')
+      .in('id', organisationIds);
+    if (organisationError) throw new Error('Durable operator organisation lookup failed: ' + organisationError.message);
+    for (const row of organisations || []) {
+      const organisation = row.payload as (typeof store.organisations)[number] | null;
+      if (!organisation) continue;
+      const index = store.organisations.findIndex((item) => item.id === row.id);
+      if (index >= 0) store.organisations[index] = organisation;
+      else store.organisations.push(organisation);
+    }
+  }
+  return user;
+}
+
 export const operatorRouter = Router();
 
 function hashPayload(body: unknown): string {
@@ -534,7 +615,7 @@ operatorRouter.post('/auth/verify-email', async (req, res) => {
   const limit = await enforceAuthRateLimit('email_verify', email, requestIp(req), 8, 1800, 1800);
   if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many verification attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
   const consumed = await consumeAuthToken(token, 'EMAIL_VERIFY');
-  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
+  const user = consumed ? await loadOperatorUserFromDurableStore({ id: consumed.user_id }) : undefined;
   if (!user || !token || (email && user.email.toLowerCase() !== email)) {
     sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Verification token is invalid or expired.');
     return;
@@ -563,7 +644,8 @@ operatorRouter.post('/auth/resend-verification', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const limit = await enforceAuthRateLimit('resend_verification',email,requestIp(req),3,1800,1800);
   if (!limit.allowed) { sendSuccess(res,200,{sent:true,mail_dispatched:false}); return; }
-  const user = store.users.find((u) => u.email === email && !u.email_verified);
+  const user = await loadOperatorUserFromDurableStore({ email });
+  if (user?.email_verified) { sendSuccess(res, 200, { sent: true, mail_dispatched: false }); return; }
   if (!user) {
     sendSuccess(res, 200, { sent: true, mail_dispatched: false });
     return;
@@ -592,45 +674,7 @@ operatorRouter.post('/auth/login', async (req, res) => {
   const password = String(req.body?.password || '');
   const limit = await enforceAuthRateLimit('password_login', email, requestIp(req), 8, 900, 900);
   if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many sign-in attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
-  const authClient = getSupabaseAdmin();
-  let user = store.users.find((u) => u.email === email);
-  if (authClient) {
-    const { data: dbUser, error: dbUserError } = await authClient
-      .from('operator_users')
-      .select('id,email,full_name,password_hash,email_verified,is_platform_admin,account_status,payload')
-      .eq('email', email)
-      .maybeSingle();
-    if (dbUserError) throw new Error('Durable operator identity lookup failed.');
-    if (dbUser) {
-      const profile = (dbUser.payload || {}) as Record<string, unknown>;
-      const durableUser = {
-        id: String(dbUser.id), email: String(dbUser.email), full_name: String(dbUser.full_name),
-        first_name: String(profile.first_name || String(dbUser.full_name).split(' ')[0] || ''),
-        last_name: String(profile.last_name || ''),
-        phone: String(profile.phone || ''), password_hash: String(dbUser.password_hash || ''),
-        password_configured: true, onboarding_email: String(profile.onboarding_email || dbUser.email),
-        auth_source: String(profile.auth_source || 'PASSWORD') as any,
-        email_verified: Boolean(dbUser.email_verified), email_verify_token: null, password_reset_token: null,
-        mfa_enabled: Boolean(dbUser.mfa_enabled), is_platform_admin: Boolean(dbUser.is_platform_admin),
-        created_at: String(profile.created_at || new Date().toISOString()),
-      };
-      const index = store.users.findIndex((item) => item.id === durableUser.id);
-      if (index >= 0) store.users[index] = durableUser as any;
-      else store.users.push(durableUser as any);
-      user = durableUser as any;
-      const { data: dbMemberships, error: membershipError } = await authClient
-        .from('organisation_memberships')
-        .select('id,user_id,organisation_id,role,status,created_at')
-        .eq('user_id', durableUser.id).eq('status', 'ACTIVE');
-      if (membershipError) throw new Error('Durable operator membership lookup failed.');
-      for (const membership of dbMemberships || []) {
-        const index = store.memberships.findIndex((item) => item.id === membership.id);
-        const normalized = { id: membership.id, user_id: membership.user_id, organisation_id: membership.organisation_id, role: membership.role, status: membership.status, invited_by: null, created_at: membership.created_at };
-        if (index >= 0) store.memberships[index] = normalized as any;
-        else store.memberships.push(normalized as any);
-      }
-    }
-  }
+  const user = await loadOperatorUserFromDurableStore({ email });
   if (!user || !await verifyPassword(password, user.password_hash)) {
     sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
     return;
@@ -706,7 +750,7 @@ operatorRouter.post('/auth/forgot-password', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const limit = await enforceAuthRateLimit('password_recovery', email, requestIp(req), 5, 3600, 3600);
   if (!limit.allowed) { sendSuccess(res, 200, { message: 'If the account exists, recovery instructions have been sent to your email.' }); return; }
-  const user = store.users.find((u) => u.email === email);
+  const user = await loadOperatorUserFromDurableStore({ email });
   let mailDispatched = false;
   if (user) {
     const resetToken = await createAuthToken(user.id, 'PASSWORD_RESET', {}, 30 * 60);
@@ -731,7 +775,7 @@ operatorRouter.post('/auth/reset-password', async (req, res) => {
   if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many password-reset attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
   if (newPassword.length < 12) { sendError(res,400,'INVALID_RESET_REQUEST','Password must be at least 12 characters.'); return; }
   const consumed = await consumeAuthToken(token, 'PASSWORD_RESET');
-  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
+  const user = consumed ? await loadOperatorUserFromDurableStore({ id: consumed.user_id }) : undefined;
   if (!user || !token || newPassword.length < 12) {
     sendError(res, 400, 'INVALID_RESET_REQUEST', 'Invalid reset token or password too short.');
     return;
