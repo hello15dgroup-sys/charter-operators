@@ -622,6 +622,14 @@ operatorRouter.post('/auth/verify-email', async (req, res) => {
     return;
   }
 
+  const authClient = getSupabaseAdmin();
+  if (!authClient) { sendError(res, 503, 'AUTHENTICATION_STORAGE_UNAVAILABLE', 'Email verification storage is unavailable.'); return; }
+  const { data: activated, error: activationError } = await authClient.rpc('occ_activate_operator_email', {
+    p_user_id: user.id,
+  });
+  if (activationError || activated !== true) {
+    sendError(res, 503, 'EMAIL_ACTIVATION_FAILED', 'Email verification could not be committed safely. Please retry.'); return;
+  }
   user.email_verified = true;
   user.email_verify_token = null;
   await persistStoreNow();
@@ -789,7 +797,12 @@ operatorRouter.post('/auth/reset-password', async (req, res) => {
   user.password_configured = true;
   user.auth_source = 'PASSWORD';
   user.password_reset_token = null;
-  user.email_verified = true;
+  const authClient = getSupabaseAdmin();
+  if (!authClient) throw new Error('Durable authentication storage is unavailable.');
+  const { error: credentialError } = await authClient.from('occ_auth_credentials')
+    .update({ password_hash: user.password_hash, updated_at: new Date().toISOString() })
+    .eq('user_id', user.id);
+  if (credentialError) throw new Error('Could not update durable password credentials.');
   await persistStoreNow();
   await revokeAllUserSessions(user.id);
   sendSuccess(res, 200, { password_reset: true });
@@ -1497,7 +1510,8 @@ operatorRouter.post('/security/disable-mfa', async (req: AuthenticatedRequest, r
     const limit = await enforceAuthRateLimit('mfa_disable',req.auth!.userId,requestIp(req),5,900,900);
     if (!limit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many MFA disable attempts. Try again later.',req.requestId,{retry_after_seconds:limit.retryAfterSeconds}); return; }
     await disableMfa(req.auth!.userId, String(req.body?.code || ''));
-    sendSuccess(res, 200, { mfa_enabled: false }, req.requestId);
+    await revokeAllUserSessions(req.auth!.userId);
+    sendSuccess(res, 200, { mfa_enabled: false, reauthentication_required: true }, req.requestId);
   } catch (err) {
     sendError(res, 400, 'MFA_DISABLE_FAILED', err instanceof Error ? err.message : 'MFA disable failed.', req.requestId);
   }
