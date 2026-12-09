@@ -179,6 +179,60 @@ export async function lookupOperatorAccessCode(
     ? await findExistingAccessCodeClaim(cleanCode, cleanEmail)
     : null;
   if (pendingClaim) {
+    // The invitation claim is a recovery checkpoint only until the durable
+    // operator identity exists. Once the account row is committed, the
+    // invitation is no longer redeemable—even if this Worker isolate has a
+    // stale or empty in-memory store.
+    const client = getSupabaseAdmin();
+    if (client) {
+      const { data: durableUser, error: durableUserError } = await client
+        .from('operator_users')
+        .select('id,email,full_name')
+        .eq('id', pendingClaim.user_id)
+        .maybeSingle();
+      if (durableUserError) throw new Error('Could not verify the claimed operator identity.');
+      if (durableUser) {
+        const { data: membership } = await client
+          .from('organisation_memberships')
+          .select('organisation_id')
+          .eq('user_id', pendingClaim.user_id)
+          .eq('organisation_id', pendingClaim.organisation_id)
+          .eq('status', 'ACTIVE')
+          .maybeSingle();
+        const { data: organisation } = await client
+          .from('organisations')
+          .select('payload')
+          .eq('id', pendingClaim.organisation_id)
+          .maybeSingle();
+        const orgPayload = (organisation?.payload || {}) as Record<string, unknown>;
+        return {
+          matched: true,
+          record: localRecord || {
+            id: `ac_claim_${pendingClaim.organisation_id}`,
+            code: upperCode,
+            operator_category: 'AIRCRAFT_OPERATOR',
+            status: 'REDEEMED',
+            intended_email: cleanEmail,
+            intended_operator_name: String(durableUser.full_name || 'Airline Operator'),
+            issuing_authority_ref: 'ONBOARDING_RECOVERY',
+            broker_id: null,
+            expires_at: new Date(Date.now() + 86400000).toISOString(),
+            redeemed_at: new Date().toISOString(),
+            redeemed_by_email: cleanEmail,
+            organisation_id: pendingClaim.organisation_id,
+          },
+          existingOrganisationId: membership?.organisation_id || pendingClaim.organisation_id,
+          existingUserId: String(durableUser.id),
+          metadata: {
+            operatorName: String(orgPayload.legal_name || durableUser.full_name || ''),
+            fullName: String(durableUser.full_name || ''),
+            companyName: String(orgPayload.legal_name || ''),
+            registrationNumber: String(orgPayload.registration_number || ''),
+            originalEmail: String(durableUser.email || cleanEmail),
+          },
+        };
+      }
+    }
     const claimedUser = store.users.find((u) => u.id === pendingClaim.user_id);
     if (claimedUser) {
       const membership = store.memberships.find((m) => m.user_id === claimedUser.id && m.role === 'ORG_OWNER');
