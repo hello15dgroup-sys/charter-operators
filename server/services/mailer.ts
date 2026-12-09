@@ -85,8 +85,22 @@ function normalizeEmailList(input?: string | string[] | null): string[] {
   return result;
 }
 
+export function getMailerReadiness(): {
+  configured: boolean;
+  urlConfigured: boolean;
+  secretConfigured: boolean;
+} {
+  const urlConfigured = validateSafeGasUrl(getGasWebhookUrl()) !== null;
+  const secretConfigured = getGasSecret().length >= 32;
+  return {
+    configured: urlConfigured && secretConfigured,
+    urlConfigured,
+    secretConfigured,
+  };
+}
+
 export function isMailerConfigured(): boolean {
-  return validateSafeGasUrl(getGasWebhookUrl()) !== null && getGasSecret().length >= 32;
+  return getMailerReadiness().configured;
 }
 
 export async function signGasMailPayload(
@@ -367,8 +381,9 @@ export async function sendVerificationEmail(params: {
     'Verify your operator email address',
     `<p>Hello ${escapeHtml(params.fullName)},</p>
      <p>Your operator account for <strong>${escapeHtml(params.organisationName)}</strong> has been created.</p>
-     <p>Use this verification code to activate your workspace:</p>
-     <div style="background:#09090D;border:1px solid rgba(56,189,248,0.4);border-radius:10px;padding:14px 18px;font-family:monospace;font-size:18px;color:#FFFFFF;letter-spacing:1px;margin:14px 0;">${escapeHtml(params.verificationToken)}</div>
+     <p>Use this verification code to activate your workspace (expires in 1 hour):</p>
+     <div style="background:#09090D;border:1px solid rgba(56,189,248,0.4);border-radius:10px;padding:16px 20px;font-family:monospace;font-size:26px;font-weight:bold;color:#FFFFFF;letter-spacing:4px;text-align:center;margin:14px 0;">${escapeHtml(params.verificationToken)}</div>
+     <p style="font-size:12px;color:#94A3B8;">This verification code expires in 1 hour.</p>
      ${
        verifyLink
          ? `<p><a href="${escapeHtml(verifyLink)}" style="display:inline-block;background:#0284C7;color:#FFFFFF;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:bold;">Verify Email Address</a></p>`
@@ -378,8 +393,8 @@ export async function sendVerificationEmail(params: {
 
   return dispatchGasEmail({
     to: params.to,
-    subject: '15D Wings OCC — Verify your email address',
-    text: `Hello ${params.fullName}, your verification code for ${params.organisationName} is: ${params.verificationToken}${verifyLink ? `\nVerify link: ${verifyLink}` : ''}`,
+    subject: `15D Wings OCC — Verification Code: ${params.verificationToken}`,
+    text: `Hello ${params.fullName}, your verification code for ${params.organisationName} is: ${params.verificationToken} (expires in 1 hour).${verifyLink ? `\nVerify link: ${verifyLink}` : ''}`,
     html,
     template: 'EMAIL_VERIFICATION',
   });
@@ -468,8 +483,9 @@ export async function sendPasswordResetEmail(params: {
   const html = wrapEmailLayout(
     'Reset your 15D Wings OCC password',
     `<p>Hello ${escapeHtml(params.fullName)},</p>
-     <p>We received a request to reset your password. Enter this recovery code in the sign-in screen:</p>
-     <div style="background:#09090D;border:1px solid rgba(251,191,36,0.4);border-radius:10px;padding:14px 18px;font-family:monospace;font-size:18px;color:#FFFFFF;letter-spacing:1px;margin:14px 0;">${escapeHtml(params.resetToken)}</div>
+     <p>We received a request to reset your password. Enter this recovery code in the sign-in screen (expires in 1 hour):</p>
+     <div style="background:#09090D;border:1px solid rgba(251,191,36,0.4);border-radius:10px;padding:16px 20px;font-family:monospace;font-size:24px;font-weight:bold;color:#FFFFFF;letter-spacing:3px;text-align:center;margin:14px 0;">${escapeHtml(params.resetToken)}</div>
+     <p style="font-size:12px;color:#94A3B8;">This recovery code expires in 1 hour.</p>
      ${
        resetLink
          ? `<p><a href="${escapeHtml(resetLink)}" style="display:inline-block;background:#D97706;color:#FFFFFF;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:bold;">Reset Password</a></p>`
@@ -480,8 +496,8 @@ export async function sendPasswordResetEmail(params: {
 
   return dispatchGasEmail({
     to: params.to,
-    subject: '15D Wings OCC — Password Reset Instructions',
-    text: `Hello ${params.fullName}, your password reset code is: ${params.resetToken}${resetLink ? `\nReset link: ${resetLink}` : ''}`,
+    subject: `15D Wings OCC — Password Reset Code: ${params.resetToken}`,
+    text: `Hello ${params.fullName}, your password reset code is: ${params.resetToken} (expires in 1 hour).${resetLink ? `\nReset link: ${resetLink}` : ''}`,
     html,
     template: 'PASSWORD_RESET',
   });

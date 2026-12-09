@@ -29,6 +29,20 @@ function randomBytes(length: number): Uint8Array {
 export function randomToken(length = 32): string {
   return base64UrlEncode(randomBytes(length));
 }
+export function randomNumericCode(digits = 6): string {
+  if (!Number.isInteger(digits) || digits < 4 || digits > 9) {
+    throw new Error('Numeric code length must be between 4 and 9 digits.');
+  }
+  const mod = 10 ** digits;
+  const maxValid = Math.floor(0x100000000 / mod) * mod;
+  const buf = new Uint32Array(1);
+  while (true) {
+    crypto.getRandomValues(buf);
+    if (buf[0] < maxValid) {
+      return String(buf[0] % mod).padStart(digits, '0');
+    }
+  }
+}
 export async function sha256Hex(value: string): Promise<string> {
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))));
 }

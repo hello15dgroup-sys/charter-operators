@@ -140,7 +140,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setNotice(null);
     setBusy(true);
     try {
-      await occApi.validateAccessCode(pairedCode.trim(), pairedEmail.trim());
+      const validation = await occApi.validateAccessCode(pairedCode.trim(), pairedEmail.trim());
+      if (validation.existing_workspace) {
+        setShowFullRegForm(false);
+        setLoginEmail(pairedEmail.trim());
+        setMode('login');
+        setNotice(
+          `An operator workspace already exists for ${pairedEmail.trim()}. Sign in with your password below (or use Verify Email if you still need to confirm your 6-digit code).`,
+        );
+        return;
+      }
       setNotice('Access code validated. Complete your operator profile and set your password below.');
       setShowFullRegForm(true);
     } catch (err) {
@@ -186,11 +195,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
       if (res.verification_required) {
         setMode('verify');
-        setNotice(
-          res.email_dispatched === false
-            ? `Your operator account for ${res.email} was created, but the verification email could not be delivered yet. Click Resend Verification Email or enter your verification code below.`
-            : `Your operator account is created. A verification link and code have been sent to ${res.email}. Enter the verification code below (or click the link in your email) to activate sign-in.`,
-        );
+        if (res.email_dispatched === false) {
+          setNotice(
+            `Your operator account for ${res.email} was created, waiting for email verification.`,
+          );
+          setError(
+            res.mail_error ||
+              'The verification email could not be delivered yet. Click Resend verification email or check your mail engine configuration.',
+          );
+        } else {
+          setNotice(
+            `Your operator account is created. A 6-digit verification code has been sent to ${res.email} (expires in 1 hour). Enter it below to activate sign-in.`,
+          );
+        }
       } else {
         setMode('login');
         setNotice(
@@ -235,10 +252,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
           setAuthToken(null);
           setLoginEmail(verifyEmail.trim());
           setMode('login');
+          setNotice('Your email address is verified.');
           setError(
             mfaErr instanceof ApiError
-              ? `Email verified! ${mfaErr.message}`
-              : 'Email verified! Please sign in below to finish authenticator setup.',
+              ? mfaErr.message
+              : 'Please sign in below to finish authenticator setup.',
           );
           return;
         }
@@ -267,8 +285,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
       const res = await occApi.resendVerification(verifyEmail.trim());
       setNotice(
         res.mail_dispatched
-          ? `Verification email sent to ${verifyEmail.trim()}. Check your inbox (and spam folder) for the code or link.`
-          : 'Verification request received. If mail delivery is unavailable, contact 15D Operations Support.',
+          ? `Verification email sent to ${verifyEmail.trim()}. Check your inbox (and spam folder) for the 6-digit code.`
+          : `If an unverified operator account matches ${verifyEmail.trim()}, a new 6-digit code has been sent. Already verified? Switch to Password Sign In.`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not resend verification email.');
@@ -649,7 +667,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <div>
                 <div className="text-xs font-medium text-white">Verify Your Email Address</div>
                 <p className="text-xs text-[#9E9CB5] mt-1">
-                  Enter the email address on your operator account and the one-time verification code sent by 15D Wings Mailer.
+                  Enter your operator email and the 6-digit verification code sent by 15D Wings Mailer (expires in 1 hour).
                 </p>
               </div>
               <NeoInset className="space-y-3">
@@ -663,10 +681,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 />
                 <input
                   required
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
                   value={verifyToken}
-                  onChange={(e) => setVerifyToken(e.target.value)}
-                  placeholder="Paste verification code from email"
-                  className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono-tabular"
+                  onChange={(e) => setVerifyToken(e.target.value.replace(/\s+/g, ''))}
+                  placeholder="6-digit verification code from email"
+                  className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm tracking-widest text-white font-mono-tabular"
                 />
               </NeoInset>
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -896,16 +916,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   <div>
                     <div className="text-xs font-medium text-white">Set New Password</div>
                     <p className="text-xs text-[#9E9CB5] mt-1">
-                      Enter the password-recovery code sent to your registered email and choose a new password (min 12 characters).
+                      Enter the 8-digit recovery code sent to your email (expires in 1 hour) and choose a new password (min 12 characters).
                     </p>
                   </div>
                   <NeoInset className="space-y-3">
                     <input
                       required
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
                       value={resetToken}
-                      onChange={(e) => setResetToken(e.target.value)}
-                      placeholder="Recovery code from email"
-                      className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono-tabular"
+                      onChange={(e) => setResetToken(e.target.value.replace(/\s+/g, ''))}
+                      placeholder="8-digit recovery code from email"
+                      className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm tracking-widest text-white font-mono-tabular"
                     />
                     <div className="relative">
                       <input

@@ -31,7 +31,7 @@ import {
 } from '../stateEngine.ts';
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 import {
-  isMailerConfigured,
+  getMailerReadiness,
   notifyOperatorByOrganisation,
   sendOperatorCommunicationEmail,
   sendPasswordResetEmail,
@@ -51,7 +51,7 @@ import {
   searchAirports,
 } from '../services/airfields.ts';
 import { getSupabaseAdmin, isSupabaseConfigured } from '../services/supabase.ts';
-import { beginMfaEnrollment, confirmMfaEnrollment, disableMfa, getMfaEnabled, verifyMfaCode } from '../services/mfa.ts';
+import { beginMfaEnrollment, confirmMfaEnrollment, disableMfa, getMfaEnabled, isMfaKeyConfigured, verifyMfaCode } from '../services/mfa.ts';
 import {
   aircraftDocumentUploadHandler,
   analyzeCentralEndpointHandler,
@@ -252,10 +252,14 @@ function isSandboxEnabled(): boolean {
 
 export function getOperatorAuthConfig(_req: unknown, res: Response): void {
   const diag = getPersistenceDiagnostics();
+  const mail = getMailerReadiness();
   sendSuccess(res, 200, {
     needs_bootstrap: !store.users.some((u) => u.is_platform_admin),
     sandbox_enabled: isSandboxEnabled(),
-    mail_configured: isMailerConfigured(),
+    mail_configured: mail.configured,
+    gas_url_configured: mail.urlConfigured,
+    gas_secret_configured: mail.secretConfigured,
+    mfa_key_configured: isMfaKeyConfigured(),
     supabase_configured: isSupabaseConfigured(),
     supabase_connected: diag.supabaseConnected,
     schema_ready: diag.schemaReady,
@@ -600,7 +604,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   await registrationStep('persist_account_snapshot', () => persistStoreNow());
   registrationStage = 'create_email_verification';
   const verificationToken = await registrationStep('create_email_verification', () =>
-    createAuthToken(userId, 'EMAIL_VERIFY', { email }, 24 * 60 * 60));
+    createAuthToken(userId, 'EMAIL_VERIFY', { email }, 60 * 60));
   const verificationMail = await registrationStep('send_email_verification', () =>
     sendVerificationEmail({
       to: email,
@@ -616,6 +620,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
       email,
       verification_required: true,
       email_dispatched: verificationMail.dispatched,
+      ...(verificationMail.dispatched ? {} : { mail_error: verificationMail.reason || 'Verification email could not be dispatched.' }),
       account_status: 'EMAIL_VERIFICATION_PENDING',
     },
     meta: { request_id: 'req_reg', timestamp: now },
@@ -641,13 +646,17 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
 operatorRouter.post('/auth/verify-email', async (req, res) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
-    const token = String(req.body?.verification_token || req.body?.token || '').trim();
+    const token = String(req.body?.verification_token || req.body?.token || '').replace(/\s+/g, '').trim();
+    if (!token || (/^\d{6}$/.test(token) && !email)) {
+      sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Enter both your email address and the 6-digit verification code.');
+      return;
+    }
     const limit = await enforceAuthRateLimit('email_verify', email, requestIp(req), 8, 1800, 1800);
     if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many verification attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
     const consumed = await consumeEmailVerificationToken(token, email);
     const user = consumed ? await loadOperatorUserFromDurableStore({ id: consumed.user_id }) : undefined;
-    if (!user || !token || (email && user.email.toLowerCase() !== email)) {
-      sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Verification token is invalid or expired.');
+    if (!user || (email && user.email.toLowerCase() !== email)) {
+      sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Verification code is invalid or expired.');
       return;
     }
 
@@ -678,15 +687,23 @@ operatorRouter.post('/auth/verify-email', async (req, res) => {
 operatorRouter.post('/auth/resend-verification', async (req, res) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
-    const limit = await enforceAuthRateLimit('resend_verification',email,requestIp(req),3,1800,1800);
-    if (!limit.allowed) { sendSuccess(res,200,{sent:true,mail_dispatched:false}); return; }
+    const limit = await enforceAuthRateLimit('resend_verification',email,requestIp(req),5,900,900);
+    if (!limit.allowed) {
+      const waitMinutes = Math.max(1, Math.ceil((limit.retryAfterSeconds || 60) / 60));
+      sendError(res, 429, 'AUTH_RATE_LIMITED', `Too many verification emails requested. Wait ${waitMinutes} minute(s) before requesting a new code.`, undefined, { retry_after_seconds: limit.retryAfterSeconds });
+      return;
+    }
+    if (!getMailerReadiness().configured) {
+      sendError(res, 503, 'MAIL_NOT_CONFIGURED', 'Email delivery is unavailable because the GAS mail webhook URL or secret is not configured.');
+      return;
+    }
     const user = await loadOperatorUserFromDurableStore({ email });
     if (user?.email_verified) { sendSuccess(res, 200, { sent: true, mail_dispatched: false }); return; }
     if (!user) {
       sendSuccess(res, 200, { sent: true, mail_dispatched: false });
       return;
     }
-    const verificationToken = await createAuthToken(user.id, 'EMAIL_VERIFY', { email: user.email }, 24 * 60 * 60);
+    const verificationToken = await createAuthToken(user.id, 'EMAIL_VERIFY', { email: user.email }, 60 * 60);
     user.email_verify_token = null;
     const membership = store.memberships.find((m) => m.user_id === user.id);
     const org = membership ? store.organisations.find((o) => o.id === membership.organisation_id) : null;
@@ -696,6 +713,10 @@ operatorRouter.post('/auth/resend-verification', async (req, res) => {
       organisationName: org?.legal_name || '15D Wings Operator',
       verificationToken,
     });
+    if (!mailRes.dispatched && !isSandboxEnabled()) {
+      sendError(res, 503, 'MAIL_DISPATCH_FAILED', mailRes.reason || 'Verification email could not be sent right now.');
+      return;
+    }
     sendSuccess(res, 200, {
       sent: true,
       mail_dispatched: mailRes.dispatched,
@@ -799,24 +820,30 @@ operatorRouter.post('/auth/refresh', async (req, res) => {
 
 operatorRouter.post('/auth/forgot-password', async (req, res) => {
   try {
+    if (!getMailerReadiness().configured) {
+      sendError(res, 503, 'MAIL_NOT_CONFIGURED', 'Password recovery email cannot be sent because the GAS mail webhook URL or secret is not configured.');
+      return;
+    }
     const email = String(req.body?.email || '').trim().toLowerCase();
     const limit = await enforceAuthRateLimit('password_recovery', email, requestIp(req), 5, 3600, 3600);
     if (!limit.allowed) { sendSuccess(res, 200, { message: 'If the account exists, recovery instructions have been sent to your email.' }); return; }
     const user = await loadOperatorUserFromDurableStore({ email });
-    let mailDispatched = false;
     if (user) {
-      const resetToken = await createAuthToken(user.id, 'PASSWORD_RESET', {}, 30 * 60);
+      const resetToken = await createAuthToken(user.id, 'PASSWORD_RESET', {}, 60 * 60);
       user.password_reset_token = null;
       const mailRes = await sendPasswordResetEmail({
         to: user.email,
         fullName: user.full_name,
         resetToken,
       });
-      mailDispatched = mailRes.dispatched;
+      if (!mailRes.dispatched) {
+        sendError(res, 503, 'MAIL_DISPATCH_FAILED', mailRes.reason || 'Password recovery email could not be sent right now.');
+        return;
+      }
     }
     sendSuccess(res, 200, {
-      mail_dispatched: mailDispatched,
-      message: 'If the account exists, recovery instructions have been sent to your email.',
+      mail_dispatched: true,
+      message: 'If the account exists, a password recovery code has been sent to your email.',
     });
   } catch (err) {
     sendError(res, 503, 'AUTHENTICATION_SERVICE_UNAVAILABLE', err instanceof Error ? err.message : 'Password recovery service unavailable.');
@@ -937,7 +964,16 @@ operatorRouter.post('/auth/mfa/enroll', async (req: AuthenticatedRequest, res) =
   try {
     const user = store.users.find((u) => u.id === req.auth?.userId);
     if (!user) return sendError(res, 404, 'USER_NOT_FOUND', 'User account not found.', req.requestId);
-    const limit = await enforceAuthRateLimit('mfa_enroll',user.id,requestIp(req),3,3600,3600);
+    if (!isMfaKeyConfigured()) {
+      return sendError(
+        res,
+        503,
+        'MFA_KEY_NOT_CONFIGURED',
+        'Two-step authenticator enrollment cannot start because the server secret OCC_MFA_ENCRYPTION_KEY (64 hex characters) is not configured in environment Secrets.',
+        req.requestId,
+      );
+    }
+    const limit = await enforceAuthRateLimit('mfa_enroll',user.id,requestIp(req),10,3600,3600);
     if (!limit.allowed) return sendError(res,429,'AUTH_RATE_LIMITED','Too many authenticator enrollment attempts. Try again later.',req.requestId,{retry_after_seconds:limit.retryAfterSeconds});
     const result = await beginMfaEnrollment(user.id, user.email);
     return sendSuccess(res, 200, result, req.requestId);
@@ -997,13 +1033,13 @@ operatorRouter.post('/auth/change-email', async (req: AuthenticatedRequest, res)
   }
   const token = await createAuthToken(user.id,'EMAIL_CHANGE',{
     new_email:newEmail, update_business_email:updateBusinessEmail, previous_email:user.email,
-  },30*60);
+  },60*60);
   const mail = await sendOperatorCommunicationEmail({
     to:newEmail,
     title:'Confirm your 15D Wings sign-in email change',
     subject:'15D Wings OCC — Confirm Your New Sign-In Email',
     greetingName:user.full_name,
-    summaryLines:['A request was made to change the sign-in email on your 15D Wings OCC account.','Enter the one-time confirmation code below in your current OCC session. This code expires in 30 minutes.'],
+    summaryLines:['A request was made to change the sign-in email on your 15D Wings OCC account.','Enter the one-time confirmation code below in your current OCC session. This code expires in 1 hour.'],
     details:[{label:'New sign-in email',value:newEmail},{label:'Confirmation code',value:token}],
     template:'EMAIL_CHANGE_CONFIRMATION',
     metadata:{user_id:user.id,organisation_id:auth.organisationId},
@@ -1016,11 +1052,12 @@ operatorRouter.post('/auth/change-email', async (req: AuthenticatedRequest, res)
 });
 
 operatorRouter.post('/auth/change-email/confirm', async (req: AuthenticatedRequest, res) => {
-  const token = String(req.body?.token || '').trim();
+  const auth = req.auth!;
+  const token = String(req.body?.token || '').replace(/\s+/g, '').trim();
   const limit = await enforceAuthRateLimit('email_change_confirm','ip',requestIp(req),5,1800,1800);
   if (!limit.allowed) { sendError(res,429,'AUTH_RATE_LIMITED','Too many email confirmation attempts. Try again later.',req.requestId,{retry_after_seconds:limit.retryAfterSeconds}); return; }
   const consumed = await consumeAuthToken(token,'EMAIL_CHANGE');
-  const user = consumed ? store.users.find((u) => u.id === consumed.user_id) : undefined;
+  const user = consumed && consumed.user_id === auth.userId ? store.users.find((u) => u.id === consumed.user_id) : undefined;
   const newEmail = String(consumed?.metadata?.new_email || '').trim().toLowerCase();
   if (!user || !newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
     sendError(res,400,'INVALID_EMAIL_CHANGE_TOKEN','Email confirmation code is invalid or expired.',req.requestId); return;

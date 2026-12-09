@@ -329,7 +329,13 @@ export const occApi = {
     return res;
   },
   validateAccessCode: (access_code: string, email?: string) =>
-    request<{ valid: boolean; operator_category: string; expires_at: string; registration_allowed: boolean }>(
+    request<{
+      valid: boolean;
+      operator_category: string;
+      expires_at: string;
+      existing_workspace?: boolean;
+      registration_allowed: boolean;
+    }>(
       '/access-codes/validate',
       { method: 'POST', body: JSON.stringify({ access_code, ...(email ? { email } : {}) }) },
     ),
@@ -356,6 +362,7 @@ export const occApi = {
       email: string;
       verification_required: boolean;
       email_dispatched?: boolean;
+      mail_error?: string;
       account_status: string;
     }>('/auth/register', {
       method: 'POST',

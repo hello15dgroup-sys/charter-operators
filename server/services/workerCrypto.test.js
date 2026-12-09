@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   hashPassword,
   verifyPassword,
+  randomNumericCode,
   randomToken,
   signSessionPayload,
   verifySessionPayload,
@@ -25,6 +26,13 @@ describe("Cloudflare-safe OCC cryptography", () => {
     expect(first.length).toBeGreaterThanOrEqual(40);
     expect(first).not.toBe(second);
     expect(/^[A-Za-z0-9_-]+$/.test(first)).toBe(true);
+  });
+
+  test("numeric verification and reset codes have exact digit lengths", () => {
+    const c6 = randomNumericCode(6);
+    const c8 = randomNumericCode(8);
+    expect(c6).toMatch(/^\d{6}$/);
+    expect(c8).toMatch(/^\d{8}$/);
   });
 
   test("session signatures round-trip and reject tampering", async () => {

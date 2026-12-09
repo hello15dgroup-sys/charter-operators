@@ -1,5 +1,5 @@
 import { getSupabaseAdmin } from './supabase.ts';
-import { randomToken, sha256Hex } from './workerCrypto.ts';
+import { randomNumericCode, sha256Hex } from './workerCrypto.ts';
 
 export type AuthTokenPurpose = 'EMAIL_VERIFY' | 'PASSWORD_RESET' | 'EMAIL_CHANGE';
 
@@ -9,35 +9,46 @@ function clientOrThrow() {
   return client;
 }
 
+function normalizeAuthCode(rawToken: string): string {
+  return String(rawToken || '').replace(/\s+/g, '').trim();
+}
+
 export async function createAuthToken(
   userId: string,
   purpose: AuthTokenPurpose,
   metadata: Record<string, unknown> = {},
-  ttlSeconds = 30 * 60,
+  ttlSeconds = 60 * 60,
 ): Promise<string> {
   const client = clientOrThrow();
-  const token = randomToken(32);
-  const tokenHash = await sha256Hex(token);
+  const digits = purpose === 'PASSWORD_RESET' ? 8 : 6;
   const now = new Date();
   const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
   const { error: revokeError } = await client.from('occ_auth_tokens')
     .update({ consumed_at: now.toISOString() })
     .eq('user_id', userId).eq('purpose', purpose).is('consumed_at', null);
   if (revokeError) throw new Error('Could not invalidate previous authentication token.');
-  const { error } = await client.from('occ_auth_tokens').insert({
-    user_id: userId, purpose, token_hash: tokenHash, expires_at: expiresAt, metadata,
-  });
-  if (error) throw new Error('Could not create authentication token: ' + error.message);
-  return token;
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const token = randomNumericCode(digits);
+    const tokenHash = await sha256Hex(token);
+    const { error } = await client.from('occ_auth_tokens').insert({
+      user_id: userId, purpose, token_hash: tokenHash, expires_at: expiresAt, metadata,
+    });
+    if (!error) return token;
+    if (error.code === '23505') continue;
+    throw new Error('Could not create authentication token: ' + error.message);
+  }
+  throw new Error('Could not allocate a unique authentication code. Please try again.');
 }
 
 export async function consumeAuthToken(
   token: string,
   purpose: AuthTokenPurpose,
 ): Promise<{ user_id: string; metadata: Record<string, unknown> } | null> {
-  if (!token || token.length > 256) return null;
+  const cleaned = normalizeAuthCode(token);
+  if (!cleaned || cleaned.length > 256) return null;
   const client = clientOrThrow();
-  const tokenHash = await sha256Hex(token);
+  const tokenHash = await sha256Hex(cleaned);
   const { data, error } = await client.rpc('occ_consume_auth_token', {
     p_token_hash: tokenHash, p_purpose: purpose,
   });
@@ -51,9 +62,10 @@ export async function consumeEmailVerificationToken(
   token: string,
   email = '',
 ): Promise<{ user_id: string; metadata: Record<string, unknown> } | null> {
-  if (!token || token.length > 256) return null;
+  const cleaned = normalizeAuthCode(token);
+  if (!cleaned || cleaned.length > 256) return null;
   const client = clientOrThrow();
-  const tokenHash = await sha256Hex(token);
+  const tokenHash = await sha256Hex(cleaned);
   const { data, error } = await client.rpc('occ_consume_email_verification_token', {
     p_token_hash: tokenHash,
     p_email: email.trim().toLowerCase(),

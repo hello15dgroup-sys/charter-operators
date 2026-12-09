@@ -27,6 +27,11 @@ export interface OccWorkerEnv {
   SUPABASE_SERVICE_ROLE_KEY?: string;
   GEMINI_API_KEY?: string;
   GAS_MAIL_WEBHOOK_URL?: string;
+  GAS_WEBHOOK_URL?: string;
+  MAIL_GAS_URL?: string;
+  GAS_MAIL_URL?: string;
+  GAS_LINK?: string;
+  GAS_URL?: string;
   GAS_MAIL_SECRET?: string;
   OCC_SESSION_SECRET?: string;
   OCC_MFA_ENCRYPTION_KEY?: string;

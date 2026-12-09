@@ -13,6 +13,14 @@ function decodeKey(raw: string): Uint8Array {
   if(bytes.length!==32) throw new Error('OCC_MFA_ENCRYPTION_KEY must be 32 bytes (64 hex characters or base64url).');
   return bytes;
 }
+
+export function isMfaKeyConfigured(): boolean {
+  try {
+    return decodeKey(process.env.OCC_MFA_ENCRYPTION_KEY || '').length === 32;
+  } catch {
+    return false;
+  }
+}
 async function encryptSecret(secret:string):Promise<string>{
   const raw=decodeKey(process.env.OCC_MFA_ENCRYPTION_KEY||'');
   const key=await crypto.subtle.importKey('raw',asBufferSource(raw),'AES-GCM',false,['encrypt']);

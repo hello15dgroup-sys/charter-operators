@@ -51,6 +51,9 @@ export interface AuthConfigResponse {
   needs_bootstrap: boolean;
   sandbox_enabled: boolean;
   mail_configured: boolean;
+  gas_url_configured?: boolean;
+  gas_secret_configured?: boolean;
+  mfa_key_configured?: boolean;
   supabase_configured: boolean;
   supabase_connected: boolean;
   schema_ready: boolean;
