@@ -449,6 +449,12 @@ export async function initPersistence(): Promise<void> {
 
         if (data?.payload) {
           hydrateStore(data.payload as Partial<SerializedOccState>);
+          // The legacy snapshot contains illustrative provider products that are
+          // not configured in the live financial-provider registry. Never expose
+          // demo catalog entries as bookable production financial products.
+          if (process.env.NODE_ENV === 'production' && !seedDemo) {
+            store.financialProducts = [];
+          }
           console.log('[15D OCC] Hydrated live state from Supabase.');
           return;
         }
