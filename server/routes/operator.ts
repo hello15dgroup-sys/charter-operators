@@ -1653,7 +1653,7 @@ operatorRouter.post('/documents', (req: AuthenticatedRequest, res) => {
     scope: isFleet ? 'fleet' : 'operator',
     stakeholder_type: isFleet ? 'fleet' : 'operator',
     stakeholder_id: ac?.uuid || auth.organisationId,
-    document_type: documentType,
+    document_type: documentType as OperatorDocument['document_type'],
     title,
     issuing_authority: issuingAuthority,
     issuer_country: issuerCountry,
@@ -2527,11 +2527,11 @@ operatorRouter.get('/financial/kyc/requirements', (req: AuthenticatedRequest, re
   );
 });
 
+operatorRouter.post('/financial/kyc/applications', (req: AuthenticatedRequest, res) => {
   if (process.env.NODE_ENV === 'production') {
     sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'No verified corporate KYC provider adapter is configured. The application has not been submitted.', req.requestId);
     return;
   }
-operatorRouter.post('/financial/kyc/applications', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot create KYC applications.', req.requestId);
@@ -2549,11 +2549,11 @@ operatorRouter.post('/financial/kyc/applications', (req: AuthenticatedRequest, r
   sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
 });
 
+operatorRouter.post('/financial/kyc/applications/:id/parties', (req: AuthenticatedRequest, res) => {
   if (process.env.NODE_ENV === 'production') {
     sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'Corporate KYC is unavailable until a provider adapter is configured.', req.requestId);
     return;
   }
-operatorRouter.post('/financial/kyc/applications/:id/parties', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot modify KYC parties.', req.requestId);
@@ -2574,7 +2574,7 @@ operatorRouter.post('/financial/kyc/applications/:id/parties', (req: Authenticat
   const controlBasis = String(req.body?.control_basis || '').trim();
   const party = {
     id: `pty_${crypto.randomUUID().slice(0, 6)}`,
-    party_type: partyType,
+    party_type: partyType as 'DIRECTOR' | 'BENEFICIAL_OWNER' | 'AUTHORISED_REPRESENTATIVE' | 'SIGNATORY',
     full_name: String(req.body?.full_name || '').trim(),
     date_of_birth: dateOfBirth,
     nationality_code: nationalityCode,
@@ -2595,11 +2595,11 @@ operatorRouter.post('/financial/kyc/applications/:id/parties', (req: Authenticat
   sendSuccess(res, 201, envelopeKyc(kyc, auth), req.requestId);
 });
 
+operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: AuthenticatedRequest, res) => {
   if (process.env.NODE_ENV === 'production') {
     sendError(res, 503, 'KYC_EVIDENCE_STORAGE_NOT_CONFIGURED', 'Private KYC evidence storage is not configured. No evidence reference was recorded.', req.requestId);
     return;
   }
-operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC evidence.', req.requestId);
@@ -2620,11 +2620,11 @@ operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: Authentica
   sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
 });
 
+operatorRouter.post('/financial/kyc/applications/:id/submit', (req: AuthenticatedRequest, res) => {
   if (process.env.NODE_ENV === 'production') {
     sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'No verified corporate KYC provider adapter is configured. The application remains unsubmitted.', req.requestId);
     return;
   }
-operatorRouter.post('/financial/kyc/applications/:id/submit', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC.', req.requestId);
@@ -2673,11 +2673,11 @@ operatorRouter.post('/financial/kyc/applications/:id/submit', (req: Authenticate
   res.status(200).json(body);
 });
 
+operatorRouter.post('/financial/compliance/refresh', (req: AuthenticatedRequest, res) => {
   if (process.env.NODE_ENV === 'production') {
     sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'Provider compliance refresh is unavailable until a verified provider adapter is configured.', req.requestId);
     return;
   }
-operatorRouter.post('/financial/compliance/refresh', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot trigger compliance refresh.', req.requestId);
@@ -2720,11 +2720,11 @@ operatorRouter.get('/financial/dvas/applications', (req: AuthenticatedRequest, r
   sendSuccess(res, 200, items, req.requestId);
 });
 
+operatorRouter.post('/financial/dvas/applications', (req: AuthenticatedRequest, res) => {
   if (process.env.NODE_ENV === 'production') {
     sendError(res, 503, 'DVA_PROVIDER_NOT_CONFIGURED', 'No external virtual-account provider is configured. No DVA application was created.', req.requestId);
     return;
   }
-operatorRouter.post('/financial/dvas/applications', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'APPLY_FINANCIAL_ACCOUNT')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot apply for DVA accounts.', req.requestId);
@@ -2789,11 +2789,11 @@ operatorRouter.get('/financial/destinations', (req: AuthenticatedRequest, res) =
   sendSuccess(res, 200, items, req.requestId);
 });
 
+operatorRouter.post('/financial/destinations', (req: AuthenticatedRequest, res) => {
   if (process.env.NODE_ENV === 'production') {
     sendError(res, 503, 'PAYOUT_DESTINATION_STORAGE_NOT_CONFIGURED', 'Secure provider-backed payout destination registration is not available. No bank or wallet details were stored.', req.requestId);
     return;
   }
-operatorRouter.post('/financial/destinations', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot register payout destinations.', req.requestId);
@@ -2831,11 +2831,11 @@ operatorRouter.post('/financial/destinations', (req: AuthenticatedRequest, res) 
   sendSuccess(res, 201, envelopeDestination(dest, auth), req.requestId);
 });
 
+operatorRouter.post('/financial/destinations/:id/verify', (req: AuthenticatedRequest, res) => {
   if (process.env.NODE_ENV === 'production') {
     sendError(res, 503, 'PAYOUT_DESTINATION_VERIFICATION_NOT_CONFIGURED', 'No provider verification adapter is configured. The destination was not marked verified.', req.requestId);
     return;
   }
-operatorRouter.post('/financial/destinations/:id/verify', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot verify destinations.', req.requestId);
@@ -2888,11 +2888,11 @@ operatorRouter.get('/financial/withdrawals', (req: AuthenticatedRequest, res) =>
   sendSuccess(res, 200, items, req.requestId);
 });
 
+operatorRouter.post('/financial/withdrawals', async (req: AuthenticatedRequest, res) => {
   if (process.env.NODE_ENV === 'production') {
     sendError(res, 503, 'WITHDRAWAL_WORKFLOW_NOT_DEPLOYED', 'Dedicated database-backed withdrawal reservation and approval are not deployed. No funds were reserved or moved.', req.requestId);
     return;
   }
-operatorRouter.post('/financial/withdrawals', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'REQUEST_WITHDRAWAL')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot request withdrawals.', req.requestId);
