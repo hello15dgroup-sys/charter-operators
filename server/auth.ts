@@ -85,9 +85,28 @@ export function sendError(res: Response,status: number,code: string,message: str
 export async function hashPassword(password: string): Promise<string> { return hashPasswordWeb(password); }
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> { return verifyPasswordWeb(password, storedHash); }
 
+let ephemeralDevSessionSecret: string | null = null;
+
+function getSessionSecret(required = true): string {
+  const configured = String(process.env.OCC_SESSION_SECRET || '').trim();
+  if (configured.length >= 32) {
+    return configured;
+  }
+  if (process.env.NODE_ENV !== 'production') {
+    if (!ephemeralDevSessionSecret) {
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      ephemeralDevSessionSecret = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return ephemeralDevSessionSecret;
+  }
+  if (required) {
+    throw new Error('OCC_SESSION_SECRET must be configured with at least 32 characters.');
+  }
+  return '';
+}
+
 export async function issueSessionToken(userId: string, organisationId: string, userAgent = 'OCC Web Client'): Promise<string> {
-  const secret = String(process.env.OCC_SESSION_SECRET || '').trim();
-  if (secret.length < 32) throw new Error('OCC_SESSION_SECRET must be configured with at least 32 characters.');
+  const secret = getSessionSecret(true);
   const sid = crypto.randomUUID();
   const exp = Date.now() + 12 * 60 * 60 * 1000;
   const payload: SessionPayload = { sid, uid: userId, orgId: organisationId, exp };
@@ -130,7 +149,7 @@ export async function issueSessionToken(userId: string, organisationId: string, 
 }
 
 export async function verifySessionToken(token: string): Promise<SessionPayload | null> {
-  const secret = String(process.env.OCC_SESSION_SECRET || '').trim();
+  const secret = getSessionSecret(false);
   if (!secret || secret.length < 32) return null;
   const parsed = await verifySessionPayload(token, secret) as unknown as SessionPayload | null;
   if (!parsed || !parsed.sid || !parsed.uid || !parsed.orgId) return null;

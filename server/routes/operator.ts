@@ -639,197 +639,221 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
 });
 
 operatorRouter.post('/auth/verify-email', async (req, res) => {
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  const token = String(req.body?.verification_token || req.body?.token || '').trim();
-  const limit = await enforceAuthRateLimit('email_verify', email, requestIp(req), 8, 1800, 1800);
-  if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many verification attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
-  const consumed = await consumeEmailVerificationToken(token, email);
-  const user = consumed ? await loadOperatorUserFromDurableStore({ id: consumed.user_id }) : undefined;
-  if (!user || !token || (email && user.email.toLowerCase() !== email)) {
-    sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Verification token is invalid or expired.');
-    return;
-  }
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const token = String(req.body?.verification_token || req.body?.token || '').trim();
+    const limit = await enforceAuthRateLimit('email_verify', email, requestIp(req), 8, 1800, 1800);
+    if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many verification attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
+    const consumed = await consumeEmailVerificationToken(token, email);
+    const user = consumed ? await loadOperatorUserFromDurableStore({ id: consumed.user_id }) : undefined;
+    if (!user || !token || (email && user.email.toLowerCase() !== email)) {
+      sendError(res, 400, 'INVALID_VERIFICATION_TOKEN', 'Verification token is invalid or expired.');
+      return;
+    }
 
-  user.email_verified = true;
-  user.account_status = 'ACTIVE';
-  user.email_verify_token = null;
-  const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
-  if (!membership) {
-    sendError(res, 403, 'NO_ACTIVE_MEMBERSHIP', 'No active organisation membership found.');
-    return;
-  }
+    user.email_verified = true;
+    user.account_status = 'ACTIVE';
+    user.email_verify_token = null;
+    const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
+    if (!membership) {
+      sendError(res, 403, 'NO_ACTIVE_MEMBERSHIP', 'No active organisation membership found.');
+      return;
+    }
 
-  await persistStoreNow();
-  const mfaEnabled = await getMfaEnabled(user.id);
-  const sessionToken = await issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
-  sendSuccess(res, 200, {
-    status: 'EMAIL_VERIFIED',
-    token: sessionToken,
-    organisation_id: membership.organisation_id,
-    role: membership.role,
-    mfa_enrollment_required: !mfaEnabled,
-  });
+    await persistStoreNow();
+    const mfaEnabled = await getMfaEnabled(user.id);
+    const sessionToken = await issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
+    sendSuccess(res, 200, {
+      status: 'EMAIL_VERIFIED',
+      token: sessionToken,
+      organisation_id: membership.organisation_id,
+      role: membership.role,
+      mfa_enrollment_required: !mfaEnabled,
+    });
+  } catch (err) {
+    sendError(res, 503, 'AUTHENTICATION_SERVICE_UNAVAILABLE', err instanceof Error ? err.message : 'Email verification service unavailable.');
+  }
 });
 
 operatorRouter.post('/auth/resend-verification', async (req, res) => {
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  const limit = await enforceAuthRateLimit('resend_verification',email,requestIp(req),3,1800,1800);
-  if (!limit.allowed) { sendSuccess(res,200,{sent:true,mail_dispatched:false}); return; }
-  const user = await loadOperatorUserFromDurableStore({ email });
-  if (user?.email_verified) { sendSuccess(res, 200, { sent: true, mail_dispatched: false }); return; }
-  if (!user) {
-    sendSuccess(res, 200, { sent: true, mail_dispatched: false });
-    return;
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const limit = await enforceAuthRateLimit('resend_verification',email,requestIp(req),3,1800,1800);
+    if (!limit.allowed) { sendSuccess(res,200,{sent:true,mail_dispatched:false}); return; }
+    const user = await loadOperatorUserFromDurableStore({ email });
+    if (user?.email_verified) { sendSuccess(res, 200, { sent: true, mail_dispatched: false }); return; }
+    if (!user) {
+      sendSuccess(res, 200, { sent: true, mail_dispatched: false });
+      return;
+    }
+    const verificationToken = await createAuthToken(user.id, 'EMAIL_VERIFY', { email: user.email }, 24 * 60 * 60);
+    user.email_verify_token = null;
+    const membership = store.memberships.find((m) => m.user_id === user.id);
+    const org = membership ? store.organisations.find((o) => o.id === membership.organisation_id) : null;
+    const mailRes = await sendVerificationEmail({
+      to: user.email,
+      fullName: user.full_name,
+      organisationName: org?.legal_name || '15D Wings Operator',
+      verificationToken,
+    });
+    sendSuccess(res, 200, {
+      sent: true,
+      mail_dispatched: mailRes.dispatched,
+      ...(isSandboxEnabled() && !mailRes.dispatched
+        ? { verification_token_preview: verificationToken }
+        : {}),
+    });
+  } catch (err) {
+    sendError(res, 503, 'AUTHENTICATION_SERVICE_UNAVAILABLE', err instanceof Error ? err.message : 'Verification resend service unavailable.');
   }
-  const verificationToken = await createAuthToken(user.id, 'EMAIL_VERIFY', { email: user.email }, 24 * 60 * 60);
-  user.email_verify_token = null;
-  const membership = store.memberships.find((m) => m.user_id === user.id);
-  const org = membership ? store.organisations.find((o) => o.id === membership.organisation_id) : null;
-  const mailRes = await sendVerificationEmail({
-    to: user.email,
-    fullName: user.full_name,
-    organisationName: org?.legal_name || '15D Wings Operator',
-    verificationToken,
-  });
-  sendSuccess(res, 200, {
-    sent: true,
-    mail_dispatched: mailRes.dispatched,
-    ...(isSandboxEnabled() && !mailRes.dispatched
-      ? { verification_token_preview: verificationToken }
-      : {}),
-  });
 });
 
 operatorRouter.post('/auth/login', async (req, res) => {
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  const password = String(req.body?.password || '');
-  const limit = await enforceAuthRateLimit('password_login', email, requestIp(req), 8, 900, 900);
-  if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many sign-in attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
-  const user = await loadOperatorUserFromDurableStore({ email });
-  if (!user || !await verifyPassword(password, user.password_hash)) {
-    sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
-    return;
-  }
-  if (!user.email_verified) {
-    sendError(res, 403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify your email address before signing in. Use Resend Verification if needed.');
-    return;
-  }
-  if ((user as any).account_status !== 'ACTIVE') {
-    sendError(res, 403, 'ACCOUNT_NOT_ACTIVE', 'This operator account is not active. Contact 15D Operations.');
-    return;
-  }
-  const mfaEnabled = await getMfaEnabled(user.id);
-  if (!mfaEnabled) {
-    // Password-authenticated bootstrap session is restricted by the router-level
-    // MFA gate to enrollment, password setup, /me, and logout only.
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const limit = await enforceAuthRateLimit('password_login', email, requestIp(req), 8, 900, 900);
+    if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many sign-in attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
+    const user = await loadOperatorUserFromDurableStore({ email });
+    if (!user || !await verifyPassword(password, user.password_hash)) {
+      sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
+      return;
+    }
+    if (!user.email_verified) {
+      sendError(res, 403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify your email address before signing in. Use Resend Verification if needed.');
+      return;
+    }
+    if ((user as any).account_status !== 'ACTIVE') {
+      sendError(res, 403, 'ACCOUNT_NOT_ACTIVE', 'This operator account is not active. Contact 15D Operations.');
+      return;
+    }
+    const mfaEnabled = await getMfaEnabled(user.id);
+    if (!mfaEnabled) {
+      // Password-authenticated bootstrap session is restricted by the router-level
+      // MFA gate to enrollment, password setup, /me, and logout only.
+      const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
+      if (!membership && !user.is_platform_admin) {
+        sendError(res, 403, 'MEMBERSHIP_REVOKED', 'Membership is not active.');
+        return;
+      }
+      const orgId = membership?.organisation_id || '__PLATFORM__';
+      const token = await issueSessionToken(user.id, orgId, req.headers['user-agent']);
+      sendSuccess(res, 200, {
+        status: 'MFA_SETUP_REQUIRED',
+        token,
+        mfa_enrollment_required: true,
+        user: { id: user.id, email: user.email, full_name: user.full_name, organisation_id: orgId },
+      });
+      return;
+    }
+    const code = String(req.body?.mfa_code || '').trim();
+    if (!code) {
+      sendError(res, 401, 'MFA_REQUIRED', 'Enter the six-digit authenticator code or a recovery code.', undefined, { mfa_required: true });
+      return;
+    }
+    if (!await verifyMfaCode(user.id, code)) {
+      sendError(res, 401, 'MFA_INVALID', 'Authenticator or recovery code is invalid or already used.');
+      return;
+    }
     const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
     if (!membership && !user.is_platform_admin) {
       sendError(res, 403, 'MEMBERSHIP_REVOKED', 'Membership is not active.');
       return;
     }
     const orgId = membership?.organisation_id || '__PLATFORM__';
+    const role = membership?.role || 'ORG_OWNER';
     const token = await issueSessionToken(user.id, orgId, req.headers['user-agent']);
     sendSuccess(res, 200, {
-      status: 'MFA_SETUP_REQUIRED',
       token,
-      mfa_enrollment_required: true,
-      user: { id: user.id, email: user.email, full_name: user.full_name, organisation_id: orgId },
+      user: {
+        id: user.id,
+        email: user.email,
+        full_name: user.full_name,
+        role,
+        organisation_id: orgId,
+        is_platform_admin: Boolean(user.is_platform_admin),
+        mfa_enabled: mfaEnabled,
+      },
     });
-    return;
+  } catch (err) {
+    sendError(res, 503, 'AUTHENTICATION_SERVICE_UNAVAILABLE', err instanceof Error ? err.message : 'Sign-in service unavailable.');
   }
-  const code = String(req.body?.mfa_code || '').trim();
-  if (!code) {
-    sendError(res, 401, 'MFA_REQUIRED', 'Enter the six-digit authenticator code or a recovery code.', undefined, { mfa_required: true });
-    return;
-  }
-  if (!await verifyMfaCode(user.id, code)) {
-    sendError(res, 401, 'MFA_INVALID', 'Authenticator or recovery code is invalid or already used.');
-    return;
-  }
-  const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
-  if (!membership && !user.is_platform_admin) {
-    sendError(res, 403, 'MEMBERSHIP_REVOKED', 'Membership is not active.');
-    return;
-  }
-  const orgId = membership?.organisation_id || '__PLATFORM__';
-  const role = membership?.role || 'ORG_OWNER';
-  const token = await issueSessionToken(user.id, orgId, req.headers['user-agent']);
-  sendSuccess(res, 200, {
-    token,
-    user: {
-      id: user.id,
-      email: user.email,
-      full_name: user.full_name,
-      role,
-      organisation_id: orgId,
-      is_platform_admin: Boolean(user.is_platform_admin),
-      mfa_enabled: mfaEnabled,
-    },
-  });
 });
 
 operatorRouter.post('/auth/refresh', async (req, res) => {
-  const authHeader = req.headers.authorization;
-  const oldToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const parsed = await verifySessionToken(oldToken);
-  if (!parsed) {
-    sendError(res, 401, 'INVALID_REFRESH_SESSION', 'Valid active session token required.');
-    return;
+  try {
+    const authHeader = req.headers.authorization;
+    const oldToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const parsed = await verifySessionToken(oldToken);
+    if (!parsed) {
+      sendError(res, 401, 'INVALID_REFRESH_SESSION', 'Valid active session token required.');
+      return;
+    }
+    await revokeSession(parsed.sid);
+    const newToken = await issueSessionToken(parsed.uid, parsed.orgId, req.headers['user-agent']);
+    sendSuccess(res, 200, { token: newToken });
+  } catch (err) {
+    sendError(res, 503, 'AUTHENTICATION_SERVICE_UNAVAILABLE', err instanceof Error ? err.message : 'Session refresh unavailable.');
   }
-  await revokeSession(parsed.sid);
-  const newToken = await issueSessionToken(parsed.uid, parsed.orgId, req.headers['user-agent']);
-  sendSuccess(res, 200, { token: newToken });
 });
 
 operatorRouter.post('/auth/forgot-password', async (req, res) => {
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  const limit = await enforceAuthRateLimit('password_recovery', email, requestIp(req), 5, 3600, 3600);
-  if (!limit.allowed) { sendSuccess(res, 200, { message: 'If the account exists, recovery instructions have been sent to your email.' }); return; }
-  const user = await loadOperatorUserFromDurableStore({ email });
-  let mailDispatched = false;
-  if (user) {
-    const resetToken = await createAuthToken(user.id, 'PASSWORD_RESET', {}, 30 * 60);
-    user.password_reset_token = null;
-    const mailRes = await sendPasswordResetEmail({
-      to: user.email,
-      fullName: user.full_name,
-      resetToken,
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const limit = await enforceAuthRateLimit('password_recovery', email, requestIp(req), 5, 3600, 3600);
+    if (!limit.allowed) { sendSuccess(res, 200, { message: 'If the account exists, recovery instructions have been sent to your email.' }); return; }
+    const user = await loadOperatorUserFromDurableStore({ email });
+    let mailDispatched = false;
+    if (user) {
+      const resetToken = await createAuthToken(user.id, 'PASSWORD_RESET', {}, 30 * 60);
+      user.password_reset_token = null;
+      const mailRes = await sendPasswordResetEmail({
+        to: user.email,
+        fullName: user.full_name,
+        resetToken,
+      });
+      mailDispatched = mailRes.dispatched;
+    }
+    sendSuccess(res, 200, {
+      mail_dispatched: mailDispatched,
+      message: 'If the account exists, recovery instructions have been sent to your email.',
     });
-    mailDispatched = mailRes.dispatched;
+  } catch (err) {
+    sendError(res, 503, 'AUTHENTICATION_SERVICE_UNAVAILABLE', err instanceof Error ? err.message : 'Password recovery service unavailable.');
   }
-  sendSuccess(res, 200, {
-    mail_dispatched: mailDispatched,
-    message: 'If the account exists, recovery instructions have been sent to your email.',
-  });
 });
 
 operatorRouter.post('/auth/reset-password', async (req, res) => {
-  const token = String(req.body?.reset_token || '').trim();
-  const newPassword = String(req.body?.new_password || '');
-  const limit = await enforceAuthRateLimit('password_reset', 'ip', requestIp(req), 5, 1800, 1800);
-  if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many password-reset attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
-  if (newPassword.length < 12) { sendError(res,400,'INVALID_RESET_REQUEST','Password must be at least 12 characters.'); return; }
-  const consumed = await consumeAuthToken(token, 'PASSWORD_RESET');
-  const user = consumed ? await loadOperatorUserFromDurableStore({ id: consumed.user_id }) : undefined;
-  if (!user || !token || newPassword.length < 12) {
-    sendError(res, 400, 'INVALID_RESET_REQUEST', 'Invalid reset token or password too short.');
-    return;
+  try {
+    const token = String(req.body?.reset_token || '').trim();
+    const newPassword = String(req.body?.new_password || '');
+    const limit = await enforceAuthRateLimit('password_reset', 'ip', requestIp(req), 5, 1800, 1800);
+    if (!limit.allowed) { sendError(res, 429, 'AUTH_RATE_LIMITED', 'Too many password-reset attempts. Try again later.', undefined, { retry_after_seconds: limit.retryAfterSeconds }); return; }
+    if (newPassword.length < 12) { sendError(res,400,'INVALID_RESET_REQUEST','Password must be at least 12 characters.'); return; }
+    const consumed = await consumeAuthToken(token, 'PASSWORD_RESET');
+    const user = consumed ? await loadOperatorUserFromDurableStore({ id: consumed.user_id }) : undefined;
+    if (!user || !token || newPassword.length < 12) {
+      sendError(res, 400, 'INVALID_RESET_REQUEST', 'Invalid reset token or password too short.');
+      return;
+    }
+    user.password_hash = await hashPassword(newPassword);
+    user.password_configured = true;
+    user.auth_source = 'PASSWORD';
+    user.password_reset_token = null;
+    const authClient = getSupabaseAdmin();
+    if (!authClient) throw new Error('Durable authentication storage is unavailable.');
+    const { error: credentialError } = await authClient.from('occ_auth_credentials')
+      .upsert(
+        { user_id: user.id, password_hash: user.password_hash, updated_at: new Date().toISOString() },
+        { onConflict: 'user_id' },
+      );
+    if (credentialError) throw new Error('Could not update durable password credentials.');
+    await persistStoreNow();
+    await revokeAllUserSessions(user.id);
+    sendSuccess(res, 200, { password_reset: true });
+  } catch (err) {
+    sendError(res, 503, 'AUTHENTICATION_SERVICE_UNAVAILABLE', err instanceof Error ? err.message : 'Password reset service unavailable.');
   }
-  user.password_hash = await hashPassword(newPassword);
-  user.password_configured = true;
-  user.auth_source = 'PASSWORD';
-  user.password_reset_token = null;
-  const authClient = getSupabaseAdmin();
-  if (!authClient) throw new Error('Durable authentication storage is unavailable.');
-  const { error: credentialError } = await authClient.from('occ_auth_credentials')
-    .upsert(
-      { user_id: user.id, password_hash: user.password_hash, updated_at: new Date().toISOString() },
-      { onConflict: 'user_id' },
-    );
-  if (credentialError) throw new Error('Could not update durable password credentials.');
-  await persistStoreNow();
-  await revokeAllUserSessions(user.id);
-  sendSuccess(res, 200, { password_reset: true });
 });
 
 operatorRouter.get('/auth/sandbox-personas', (_req, res) => {
@@ -857,28 +881,32 @@ operatorRouter.get('/auth/sandbox-personas', (_req, res) => {
 });
 
 operatorRouter.post('/auth/switch-sandbox', async (req, res) => {
-  if (!isSandboxEnabled()) {
-    sendError(res, 403, 'SANDBOX_DISABLED', 'Sandbox persona switching is disabled.');
-    return;
+  try {
+    if (!isSandboxEnabled()) {
+      sendError(res, 403, 'SANDBOX_DISABLED', 'Sandbox persona switching is disabled.');
+      return;
+    }
+    const requestedUserId = String(req.body?.user_id || 'usr_meridian_owner');
+    const user = store.users.find((u) => u.id === requestedUserId);
+    if (!user) {
+      sendError(res, 404, 'SANDBOX_USER_NOT_FOUND', 'Sandbox user not found.');
+      return;
+    }
+    const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
+    if (!membership) {
+      sendError(res, 403, 'MEMBERSHIP_NOT_ACTIVE', 'Sandbox membership is not active.');
+      return;
+    }
+    const token = await issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
+    sendSuccess(res, 200, {
+      token,
+      organisation_id: membership.organisation_id,
+      role: membership.role,
+      user: { id: user.id, email: user.email, full_name: user.full_name },
+    });
+  } catch (err) {
+    sendError(res, 503, 'AUTHENTICATION_SERVICE_UNAVAILABLE', err instanceof Error ? err.message : 'Sandbox switch service unavailable.');
   }
-  const requestedUserId = String(req.body?.user_id || 'usr_meridian_owner');
-  const user = store.users.find((u) => u.id === requestedUserId);
-  if (!user) {
-    sendError(res, 404, 'SANDBOX_USER_NOT_FOUND', 'Sandbox user not found.');
-    return;
-  }
-  const membership = store.memberships.find((m) => m.user_id === user.id && m.status === 'ACTIVE');
-  if (!membership) {
-    sendError(res, 403, 'MEMBERSHIP_NOT_ACTIVE', 'Sandbox membership is not active.');
-    return;
-  }
-  const token = await issueSessionToken(user.id, membership.organisation_id, req.headers['user-agent']);
-  sendSuccess(res, 200, {
-    token,
-    organisation_id: membership.organisation_id,
-    role: membership.role,
-    user: { id: user.id, email: user.email, full_name: user.full_name },
-  });
 });
 
 // ============================================================================

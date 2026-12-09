@@ -24,84 +24,93 @@ export const adminRouter = Router();
 
 // One-time first-run Platform Admin bootstrap (only active when 0 platform admins exist)
 adminRouter.post('/bootstrap', async (req, res) => {
-  const existingAdmin = store.users.some((u) => u.is_platform_admin);
-  if (existingAdmin) {
-    sendError(
-      res,
-      409,
-      'PLATFORM_ADMIN_ALREADY_CONFIGURED',
-      'A 15D Platform Administrator account has already been configured. Please sign in.',
-    );
-    return;
-  }
+  try {
+    const existingAdmin = store.users.some((u) => u.is_platform_admin);
+    if (existingAdmin) {
+      sendError(
+        res,
+        409,
+        'PLATFORM_ADMIN_ALREADY_CONFIGURED',
+        'A 15D Platform Administrator account has already been configured. Please sign in.',
+      );
+      return;
+    }
 
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  const fullName = String(req.body?.full_name || '').trim();
-  const password = String(req.body?.password || '');
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const fullName = String(req.body?.full_name || '').trim();
+    const password = String(req.body?.password || '');
 
-  if (!email || !fullName || password.length < 12) {
-    sendError(
-      res,
-      400,
-      'INVALID_BOOTSTRAP_INPUT',
-      'Valid email, full name, and password (min 12 characters) are required.',
-    );
-    return;
-  }
+    if (!email || !fullName || password.length < 12) {
+      sendError(
+        res,
+        400,
+        'INVALID_BOOTSTRAP_INPUT',
+        'Valid email, full name, and password (min 12 characters) are required.',
+      );
+      return;
+    }
 
-  if (store.users.some((u) => u.email === email)) {
-    sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'Email address is already registered.');
-    return;
-  }
+    if (store.users.some((u) => u.email === email)) {
+      sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'Email address is already registered.');
+      return;
+    }
 
-  const userId = `adm_${crypto.randomUUID().slice(0, 8)}`;
-  const now = new Date().toISOString();
-  const passwordHash = await hashPassword(password);
-  store.users.push({
-    id: userId,
-    email,
-    first_name: fullName.split(' ')[0] || 'Platform',
-    last_name: fullName.split(' ').slice(1).join(' ') || 'Admin',
-    full_name: fullName,
-    phone: '',
-    password_hash: passwordHash,
-    password_configured: true,
-    auth_source: 'BOOTSTRAP',
-    email_verified: true,
-    email_verify_token: null,
-    password_reset_token: null,
-    mfa_enabled: false,
-    account_status: 'ACTIVE',
-    is_platform_admin: true,
-    created_at: now,
-  });
-
-  await persistStoreNow();
-  const adminClient = getSupabaseAdmin();
-  if (adminClient) {
-    await adminClient.from('occ_auth_credentials').upsert(
-      {
-        user_id: userId,
-        password_hash: passwordHash,
-        email_verified_at: now,
-        password_changed_at: now,
-        mfa_enabled: false,
-        updated_at: now,
-      },
-      { onConflict: 'user_id' },
-    );
-  }
-  const token = await issueSessionToken(userId, '__PLATFORM__', req.headers['user-agent']);
-  sendSuccess(res, 201, {
-    token,
-    user: {
+    const userId = `adm_${crypto.randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    const passwordHash = await hashPassword(password);
+    store.users.push({
       id: userId,
       email,
+      first_name: fullName.split(' ')[0] || 'Platform',
+      last_name: fullName.split(' ').slice(1).join(' ') || 'Admin',
       full_name: fullName,
+      phone: '',
+      password_hash: passwordHash,
+      password_configured: true,
+      auth_source: 'BOOTSTRAP',
+      email_verified: true,
+      email_verify_token: null,
+      password_reset_token: null,
+      mfa_enabled: false,
+      account_status: 'ACTIVE',
       is_platform_admin: true,
-      organisation_id: '__PLATFORM__',
-    },
-  });
+      created_at: now,
+    });
+
+    await persistStoreNow();
+    const adminClient = getSupabaseAdmin();
+    if (adminClient) {
+      await adminClient.from('occ_auth_credentials').upsert(
+        {
+          user_id: userId,
+          password_hash: passwordHash,
+          email_verified_at: now,
+          password_changed_at: now,
+          mfa_enabled: false,
+          updated_at: now,
+        },
+        { onConflict: 'user_id' },
+      );
+    }
+    const token = await issueSessionToken(userId, '__PLATFORM__', req.headers['user-agent']);
+    sendSuccess(res, 201, {
+      token,
+      user: {
+        id: userId,
+        email,
+        full_name: fullName,
+        is_platform_admin: true,
+        organisation_id: '__PLATFORM__',
+      },
+    });
+  } catch (err) {
+    sendError(
+      res,
+      503,
+      'AUTHENTICATION_SERVICE_UNAVAILABLE',
+      err instanceof Error ? err.message : 'Platform admin bootstrap service unavailable.',
+    );
+  }
 });
 
 adminRouter.use(requirePlatformAdmin);
