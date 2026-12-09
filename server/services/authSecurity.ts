@@ -47,6 +47,23 @@ export async function consumeAuthToken(
   return { user_id: String(row.user_id), metadata: (row.metadata || {}) as Record<string, unknown> };
 }
 
+export async function consumeEmailVerificationToken(
+  token: string,
+  email = '',
+): Promise<{ user_id: string; metadata: Record<string, unknown> } | null> {
+  if (!token || token.length > 256) return null;
+  const client = clientOrThrow();
+  const tokenHash = await sha256Hex(token);
+  const { data, error } = await client.rpc('occ_consume_email_verification_token', {
+    p_token_hash: tokenHash,
+    p_email: email.trim().toLowerCase(),
+  });
+  if (error) throw new Error('Email verification authority is unavailable.');
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row?.user_id) return null;
+  return { user_id: String(row.user_id), metadata: (row.metadata || {}) as Record<string, unknown> };
+}
+
 export async function enforceAuthRateLimit(
   scope: string,
   identity: string,
