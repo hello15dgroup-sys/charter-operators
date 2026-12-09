@@ -418,7 +418,12 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     sendError(res, 409, 'DUPLICATE_CORPORATE_IDENTITY', 'Corporate registration number already exists.');
     return;
   }
-  if (store.users.some((u) => u.email.toLowerCase() === email)) {
+  const identityClient = getSupabaseAdmin();
+  if (!identityClient) throw new Error('Durable registration identity storage is unavailable.');
+  const { data: existingIdentity, error: identityLookupError } = await identityClient
+    .from('operator_users').select('id').eq('email', email).maybeSingle();
+  if (identityLookupError) throw new Error('Could not verify whether this email is already registered.');
+  if (existingIdentity) {
     sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'An account already exists for this email. Please use Password Sign In or Forgot Password.');
     return;
   }
