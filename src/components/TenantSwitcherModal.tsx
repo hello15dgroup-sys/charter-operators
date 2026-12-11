@@ -85,7 +85,7 @@ export const TenantSwitcherModal: React.FC<TenantSwitcherModalProps> = ({
         </div>
 
         <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
-          <span className="text-xs text-[#9E9CB5]">Have a new 15D Wings access code?</span>
+          <span className="text-xs text-[#9E9CB5]">Have a new 15D Wings™ access code?</span>
           <LiquidGlassButton
             mode="amber"
             size="xs"

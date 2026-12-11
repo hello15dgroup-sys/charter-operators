@@ -225,7 +225,7 @@ export function friendlyAccessCodeError(code: string): string {
     case 'ACCESS_CODE_ALREADY_REDEEMED':
       return 'This invitation code has already been used.';
     case 'ACCESS_CODE_REVOKED':
-      return 'This invitation is no longer active. Please contact 15D Wings.';
+      return 'This invitation is no longer active. Please contact 15D Wings™.';
     default:
       return 'This code could not be verified. Please check it and try again.';
   }

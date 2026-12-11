@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
+    "@splinetool/react-spline": "^4.2.0",
     "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/multer": "^2.3.0",

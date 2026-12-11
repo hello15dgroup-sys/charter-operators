@@ -13,6 +13,7 @@ import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import { NeoCard, NeoInset } from '../components/NeumorphicPrimitives';
 import { ApiError, occApi, setAuthToken } from '../lib/api';
 import { friendlyAccessCodeError } from '../lib/plainLanguage';
+import Spline from '@splinetool/react-spline';
 
 interface AuthViewProps {
   initialMode?: 'paired' | 'login' | 'register' | 'verify' | 'reset' | 'mfa-setup';
@@ -420,8 +421,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-[#09090D] text-[#F8FAFC] flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-xl space-y-5">
+    <div className="min-h-screen bg-[#09090D] text-[#F8FAFC] flex items-center justify-center p-4 sm:p-6 relative overflow-hidden">
+      <div className="absolute inset-0 z-0 opacity-75 pointer-events-auto [&>canvas]:w-full [&>canvas]:h-full [&>canvas]:object-cover">
+        <Spline
+          scene="https://prod.spline.design/jQTFlA6EwlK0ekLp/scene.splinecode"
+          onLoad={(splineApp) => {
+            (window as any).__splineApp = splineApp;
+          }}
+        />
+      </div>
+      <div className="w-full max-w-xl space-y-5 relative z-10">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <span className="w-5 h-1 rounded-full silver-beam-bar" />

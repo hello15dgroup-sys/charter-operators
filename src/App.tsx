@@ -399,8 +399,8 @@ export default function App() {
           <div className="w-10 h-10 rounded-full neo-icon-btn mx-auto flex items-center justify-center text-sky-300">
             <RefreshCw className="w-4 h-4 animate-spin" />
           </div>
-          <div className="font-display-syncopate text-xs text-white">15D Wings</div>
-          <p className="text-xs text-[#9E9CB5]">Connecting to 15D Wings command services...</p>
+          <div className="font-display-syncopate text-xs text-white">15D Wings™</div>
+          <p className="text-xs text-[#9E9CB5]">Connecting to 15D Wings™ command services...</p>
         </NeoCard>
       </div>
     );
@@ -461,7 +461,7 @@ export default function App() {
           <div className="w-10 h-10 rounded-full neo-icon-btn mx-auto flex items-center justify-center text-sky-300">
             <RefreshCw className="w-4 h-4 animate-spin" />
           </div>
-          <div className="font-display-syncopate text-xs text-white">15D Wings</div>
+          <div className="font-display-syncopate text-xs text-white">15D Wings™</div>
           <p className="text-xs text-[#9E9CB5]">Loading your operator workspace...</p>
         </NeoCard>
       </div>
