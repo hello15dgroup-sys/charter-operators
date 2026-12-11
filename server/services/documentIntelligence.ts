@@ -233,7 +233,7 @@ async function extractWithGeminiVision(params: {
     });
 
     const prompt = [
-      'You are the 15D Wings Aviation Document Intelligence extraction engine.',
+      'You are the 15D Wings™ Aviation Document Intelligence extraction engine.',
       `The operator declared this upload under scope "${params.scope}" as document type "${params.declaredDocType}".`,
       'Extract ONLY what is visibly present in the attached file. Do NOT invent, guess, or extrapolate missing values.',
       'If a field is not clearly visible, return null for that field.',

@@ -1,32 +1,39 @@
 import { describe, expect, test } from "bun:test";
-import { signGasMailPayload } from "./mailer.ts";
+import { buildGasMailPayload, getMailerReadiness } from "./mailer.ts";
 
-describe("GAS v2 mail payload signing", () => {
-  test("signs the exact GAS v2 canonical string using HMAC-SHA256 hex", async () => {
-    const payloadJson = JSON.stringify({
-      request_id: "req_test012345678",
+describe("GAS direct mail relay payload", () => {
+  test("builds clean direct JSON payload without secrets or HMAC fields", () => {
+    const payload = buildGasMailPayload({
       to: ["operator@example.com"],
-      cc: [],
-      bcc: ["15dgroup.ng@gmail.com"],
-      subject: "15D OCC test",
-      html_body: "<p>Dynamic HTML body</p>",
-      text_body: "Plain-text body",
-      from_address: "ops@15dwings.com.ng",
+      subject: "15D Wings™ OCC test",
+      html: "<p>Dynamic HTML body</p>",
+      text: "Plain-text body",
+      template: "EMAIL_VERIFICATION",
+      metadata: { request_id: "req_test012345678" },
     });
-    const secret = "test-only-gas-hmac-secret-with-more-than-32-characters";
-    const timestamp = "1800000000000";
-    const nonce = "0123456789abcdef0123456789abcdef";
-    const actual = await signGasMailPayload(payloadJson, secret, timestamp, nonce);
-    const canonical = timestamp + "\n" + nonce + "\n" + payloadJson;
-    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    const expectedBytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(canonical)));
-    const expected = Array.from(expectedBytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    expect(actual).toBe(expected);
-    expect(actual).toMatch(/^[a-f0-9]{64}$/);
+
+    expect(payload.request_id).toBe("req_test012345678");
+    expect(payload.to).toEqual(["operator@example.com"]);
+    expect(payload.bcc).toContain("15dgroup.ng@gmail.com");
+    expect(payload.from_address).toBe("ops@15dwings.com.ng");
+    expect(payload.html_body).toBe("<p>Dynamic HTML body</p>");
+    expect("signature" in payload).toBe(false);
   });
 
-  test("rejects weak secrets and malformed nonces", async () => {
-    await expect(signGasMailPayload("{}", "short", "1800000000000", "0123456789abcdef0123456789abcdef")).rejects.toThrow();
-    await expect(signGasMailPayload("{}", "test-only-gas-hmac-secret-with-more-than-32-characters", "1800000000000", "short")).rejects.toThrow();
+  test("readiness depends only on GAS_MAIL_WEBHOOK_URL", () => {
+    const prevUrl = process.env.GAS_MAIL_WEBHOOK_URL;
+    const prevSecret = process.env.GAS_HMAC_SECRET;
+    try {
+      delete process.env.GAS_HMAC_SECRET;
+      process.env.GAS_MAIL_WEBHOOK_URL = "https://script.google.com/macros/s/demo/exec";
+      const ready = getMailerReadiness();
+      expect(ready.urlConfigured).toBe(true);
+      expect(ready.configured).toBe(true);
+    } finally {
+      if (prevUrl === undefined) delete process.env.GAS_MAIL_WEBHOOK_URL;
+      else process.env.GAS_MAIL_WEBHOOK_URL = prevUrl;
+      if (prevSecret === undefined) delete process.env.GAS_HMAC_SECRET;
+      else process.env.GAS_HMAC_SECRET = prevSecret;
+    }
   });
 });

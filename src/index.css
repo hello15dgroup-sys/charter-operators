@@ -175,10 +175,29 @@
   --lg-border: rgba(148, 163, 184, 0.28);
 }
 
+@keyframes occ-scene-ripple {
+  0% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0.78;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.4);
+    opacity: 0;
+  }
+}
+
+.occ-scene-ripple {
+  animation: occ-scene-ripple 580ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .liquid-glass-pill,
   .neo-icon-btn {
     transition: none;
+  }
+  .occ-scene-ripple {
+    animation: none;
+    opacity: 0;
   }
 }
 

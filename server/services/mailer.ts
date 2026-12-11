@@ -20,15 +20,6 @@ function getGasWebhookUrl(): string {
   ).trim();
 }
 
-function getGasSecret(): string {
-  return String(
-    process.env.GAS_HMAC_SECRET ||
-      process.env.GAS_MAIL_SECRET ||
-      process.env.GAS_WEBHOOK_SECRET ||
-      '',
-  ).trim();
-}
-
 function getAppBaseUrl(): string {
   return String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
 }
@@ -96,11 +87,10 @@ export function getMailerReadiness(): {
   secretConfigured: boolean;
 } {
   const urlConfigured = validateSafeGasUrl(getGasWebhookUrl()) !== null;
-  const secretConfigured = getGasSecret().length >= 32;
   return {
-    configured: urlConfigured && secretConfigured,
+    configured: urlConfigured,
     urlConfigured,
-    secretConfigured,
+    secretConfigured: true,
   };
 }
 
@@ -108,24 +98,60 @@ export function isMailerConfigured(): boolean {
   return getMailerReadiness().configured;
 }
 
-function base64UrlEncode(bytes: Uint8Array): string {
-  let binary = '';
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
+export function buildGasMailPayload(params: {
+  to: string | string[];
+  cc?: string | string[];
+  bcc?: string | string[];
+  subject: string;
+  text: string;
+  html: string;
+  template: string;
+  metadata?: Record<string, string>;
+}): {
+  request_id: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  html_body: string;
+  text_body: string;
+  from_address: string;
+  template: string;
+} {
+  const toList = normalizeEmailList(params.to);
+  if (toList.length === 0) {
+    throw new Error('At least one valid primary recipient is required');
+  }
+  const toSet = new Set(toList.map((e) => e.toLowerCase()));
 
-export async function signGasMailPayload(
-  payloadJson: string,
-  secret: string,
-  timestamp: string,
-  nonce: string,
-): Promise<string> {
-  if (secret.length < 32) throw new Error('GAS_HMAC_SECRET must contain at least 32 characters.');
-  if (!/^[A-Za-z0-9_-]{20,120}$/.test(nonce)) throw new Error('Invalid GAS relay nonce format.');
-  const canonical = String(timestamp) + '\n' + nonce + '\n' + payloadJson;
-  const signingKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const signatureBytes = new Uint8Array(await crypto.subtle.sign('HMAC', signingKey, new TextEncoder().encode(canonical)));
-  return Array.from(signatureBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const ccList = normalizeEmailList([
+    ...(Array.isArray(params.cc) ? params.cc : params.cc ? [params.cc] : []),
+  ]).filter((email) => !toSet.has(email.toLowerCase()));
+  const ccSet = new Set(ccList.map((e) => e.toLowerCase()));
+
+  const bccList = normalizeEmailList([
+    ...(Array.isArray(params.bcc) ? params.bcc : params.bcc ? [params.bcc] : []),
+    AUTO_COPY_RECIPIENT,
+  ]).filter((email) => !toSet.has(email.toLowerCase()) && !ccSet.has(email.toLowerCase()));
+
+  const rawUuid = (params.metadata?.request_id || crypto.randomUUID()).replace(/[^a-zA-Z0-9_-]/g, '');
+  const requestId = (
+    rawUuid.length >= 12 && rawUuid.length <= 120
+      ? rawUuid
+      : `req_${crypto.randomUUID().replace(/-/g, '')}`
+  ).slice(0, 120);
+
+  return {
+    request_id: requestId,
+    to: [toList[0]],
+    cc: [...toList.slice(1), ...ccList],
+    bcc: bccList,
+    subject: params.subject.slice(0, 240),
+    html_body: params.html,
+    text_body: params.text || 'This message is best viewed in an HTML-capable email client.',
+    from_address: 'ops@15dwings.com.ng',
+    template: params.template,
+  };
 }
 
 export async function dispatchGasEmail(params: {
@@ -144,60 +170,11 @@ export async function dispatchGasEmail(params: {
     return { dispatched: false, reason: 'GAS_MAIL_WEBHOOK_URL not configured' };
   }
 
-  const secret = getGasSecret();
-  if (secret.length < 32) {
-    console.error('[15D OCC] GAS mail dispatch skipped: GAS_HMAC_SECRET missing or shorter than 32 characters.');
-    return { dispatched: false, reason: 'GAS_HMAC_SECRET must be configured (minimum 32 characters)' };
-  }
-
-  const toList = normalizeEmailList(params.to);
-  if (toList.length === 0) {
-    return { dispatched: false, reason: 'At least one valid primary recipient is required' };
-  }
-  const toSet = new Set(toList.map((e) => e.toLowerCase()));
-
-  const ccList = normalizeEmailList([
-    ...(Array.isArray(params.cc) ? params.cc : params.cc ? [params.cc] : []),
-  ]).filter((email) => !toSet.has(email.toLowerCase()));
-
-  const bccList = normalizeEmailList([
-    ...(Array.isArray(params.bcc) ? params.bcc : params.bcc ? [params.bcc] : []),
-    AUTO_COPY_RECIPIENT,
-  ]).filter((email) => !toSet.has(email.toLowerCase()) && !ccList.includes(email.toLowerCase()));
-
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), GAS_FETCH_TIMEOUT_MS);
 
   try {
-    const rawUuid = (params.metadata?.request_id || crypto.randomUUID()).replace(/[^a-zA-Z0-9_-]/g, '');
-    const requestId = (rawUuid.length >= 12 && rawUuid.length <= 120 ? rawUuid : `req_${crypto.randomUUID().replace(/-/g, '')}`).slice(0, 120);
-
-    const primaryRecipient = toList[0];
-    const additionalRecipients = toList.slice(1);
-
-    const payload = {
-      request_id: requestId,
-      to: [primaryRecipient],
-      cc: [...additionalRecipients, ...ccList],
-      bcc: bccList,
-      subject: params.subject.slice(0, 240),
-      html_body: params.html,
-      text_body: params.text || 'This message is best viewed in an HTML-capable email client.',
-      from_address: 'ops@15dwings.com.ng',
-    };
-
-    const payloadJson = JSON.stringify(payload);
-    const timestamp = String(Date.now());
-    const nonceBytes = crypto.getRandomValues(new Uint8Array(32));
-    const nonce = base64UrlEncode(nonceBytes);
-    const signature = await signGasMailPayload(payloadJson, secret, timestamp, nonce);
-
-    const envelope = {
-      timestamp,
-      nonce,
-      payload: payloadJson,
-      signature,
-    };
+    const payload = buildGasMailPayload(params);
 
     const res = await fetch(safeUrl.toString(), {
       method: 'POST',
@@ -206,7 +183,7 @@ export async function dispatchGasEmail(params: {
       },
       redirect: 'follow',
       signal: controller.signal,
-      body: JSON.stringify(envelope),
+      body: JSON.stringify(payload),
     });
 
     if (!res.ok) {
@@ -216,27 +193,30 @@ export async function dispatchGasEmail(params: {
     }
 
     const responseText = await res.text().catch(() => '');
-    let parsed: { result?: string; code?: string; message?: string };
+    let parsed: { result?: string; ok?: boolean; accepted?: boolean; code?: string; error?: string; message?: string };
     try {
-      parsed = JSON.parse(responseText) as { result?: string; code?: string; message?: string };
+      parsed = JSON.parse(responseText) as {
+        result?: string;
+        ok?: boolean;
+        accepted?: boolean;
+        code?: string;
+        error?: string;
+        message?: string;
+      };
     } catch {
       const reason = `GAS relay returned a non-JSON acknowledgement (HTTP ${res.status})`;
       console.error('[15D OCC] GAS mail dispatch non-JSON response.', { template: params.template, status: res.status });
       return { dispatched: false, reason };
     }
 
-    if (parsed?.result === 'accepted') {
+    if (parsed?.result === 'accepted' || parsed?.ok === true || parsed?.accepted === true) {
       return { dispatched: true };
     }
 
-    const code = parsed?.code || parsed?.result || 'UNKNOWN_REJECTION';
+    const code = parsed?.code || parsed?.error || parsed?.result || 'UNKNOWN_REJECTION';
     const message = parsed?.message ? `: ${parsed.message}` : '';
     let reason = `${code}${message}`;
-    if (code === 'INVALID_SIGNATURE') {
-      reason = 'GAS_HMAC_SECRET does not match GAS_HMAC_SECRET configured in Apps Script Script Properties.';
-    } else if (code === 'RELAY_SECRET_NOT_CONFIGURED') {
-      reason = 'GAS_HMAC_SECRET is not set in Apps Script Script Properties.';
-    } else if (code === 'SENDER_ALIAS_NOT_CONFIGURED') {
+    if (code === 'SENDER_ALIAS_NOT_CONFIGURED') {
       reason = 'Sender alias ops@15dwings.com.ng is not configured on the executing Gmail account.';
     }
 

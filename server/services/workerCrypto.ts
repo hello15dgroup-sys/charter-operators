@@ -130,7 +130,7 @@ export async function verifyTotpCounter(secret:string,code:string,now=Date.now()
 export async function verifyTotp(secret:string,code:string,now=Date.now(),window=1):Promise<boolean>{
   return (await verifyTotpCounter(secret,code,now,window)) !== null;
 }
-export function totpOtpAuthUri(secret:string,email:string,issuer='15D Wings OCC'):string{
+export function totpOtpAuthUri(secret:string,email:string,issuer='15D Wings™ OCC'):string{
   const label=encodeURIComponent(issuer+':'+email);
   return 'otpauth://totp/'+label+'?secret='+secret+'&issuer='+encodeURIComponent(issuer)+'&algorithm=SHA1&digits=6&period=30';
 }

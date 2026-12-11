@@ -227,7 +227,7 @@ export const CompanyView: React.FC<CompanyViewProps> = ({
               <span>Tell us about your company.</span>
             </h2>
             <p className="text-xs text-[#B4B2C8] mt-1">
-              Your registered company name ({displayName}) represents your organisation across 15D Wings.
+              Your registered company name ({displayName}) represents your organisation across 15D Wings™.
             </p>
           </div>
           <AuthoritativeStateText label="Account" status={organisation.standing} />

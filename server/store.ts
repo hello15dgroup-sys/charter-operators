@@ -736,7 +736,7 @@ export const store: OccStore = {
           submitted_at: minusDays(55),
           submitted_by: 'usr_meridian_compliance',
           status: 'VERIFIED',
-          reviewer_decision_reason: 'Endorsement 15D Wings confirmed.',
+          reviewer_decision_reason: 'Endorsement 15D Wings™ confirmed.',
           reviewed_at: minusDays(53),
           document_intelligence_event_id: 'die_seed_ins',
           validation_decision: 'CONSISTENT_WITH_SUBMITTED_DETAILS',

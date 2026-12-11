@@ -694,7 +694,7 @@ operatorRouter.post('/auth/resend-verification', async (req, res) => {
       return;
     }
     if (!getMailerReadiness().configured) {
-      sendError(res, 503, 'MAIL_NOT_CONFIGURED', 'Email delivery is unavailable because the GAS mail webhook URL or secret is not configured.');
+      sendError(res, 503, 'MAIL_NOT_CONFIGURED', 'Email delivery is unavailable because the GAS mail webhook URL is not configured.');
       return;
     }
     const user = await loadOperatorUserFromDurableStore({ email });
@@ -710,7 +710,7 @@ operatorRouter.post('/auth/resend-verification', async (req, res) => {
     const mailRes = await sendVerificationEmail({
       to: user.email,
       fullName: user.full_name,
-      organisationName: org?.legal_name || '15D Wings Operator',
+      organisationName: org?.legal_name || '15D Wings™ Operator',
       verificationToken,
     });
     if (!mailRes.dispatched && !isSandboxEnabled()) {
@@ -821,7 +821,7 @@ operatorRouter.post('/auth/refresh', async (req, res) => {
 operatorRouter.post('/auth/forgot-password', async (req, res) => {
   try {
     if (!getMailerReadiness().configured) {
-      sendError(res, 503, 'MAIL_NOT_CONFIGURED', 'Password recovery email cannot be sent because the GAS mail webhook URL or secret is not configured.');
+      sendError(res, 503, 'MAIL_NOT_CONFIGURED', 'Password recovery email cannot be sent because the GAS mail webhook URL is not configured.');
       return;
     }
     const email = String(req.body?.email || '').trim().toLowerCase();
@@ -1036,10 +1036,10 @@ operatorRouter.post('/auth/change-email', async (req: AuthenticatedRequest, res)
   },60*60);
   const mail = await sendOperatorCommunicationEmail({
     to:newEmail,
-    title:'Confirm your 15D Wings sign-in email change',
-    subject:'15D Wings OCC — Confirm Your New Sign-In Email',
+    title:'Confirm your 15D Wings™ sign-in email change',
+    subject:'15D Wings™ OCC — Confirm Your New Sign-In Email',
     greetingName:user.full_name,
-    summaryLines:['A request was made to change the sign-in email on your 15D Wings OCC account.','Enter the one-time confirmation code below in your current OCC session. This code expires in 1 hour.'],
+    summaryLines:['A request was made to change the sign-in email on your 15D Wings™ OCC account.','Enter the one-time confirmation code below in your current OCC session. This code expires in 1 hour.'],
     details:[{label:'New sign-in email',value:newEmail},{label:'Confirmation code',value:token}],
     template:'EMAIL_CHANGE_CONFIRMATION',
     metadata:{user_id:user.id,organisation_id:auth.organisationId},
@@ -1092,10 +1092,10 @@ operatorRouter.post('/auth/change-email/confirm', async (req: AuthenticatedReque
   await persistStoreNow();
   await revokeAllUserSessions(user.id);
   await sendOperatorCommunicationEmail({
-    to:previousEmail,title:'15D Wings sign-in email changed',
-    subject:'15D Wings OCC — Sign-In Email Changed',
+    to:previousEmail,title:'15D Wings™ sign-in email changed',
+    subject:'15D Wings™ OCC — Sign-In Email Changed',
     greetingName:user.full_name,
-    summaryLines:['The sign-in email on your 15D Wings OCC account has been changed.','If you did not authorise this change, contact 15D Operations Support immediately.'],
+    summaryLines:['The sign-in email on your 15D Wings™ OCC account has been changed.','If you did not authorise this change, contact 15D Operations Support immediately.'],
     details:[{label:'Previous email',value:previousEmail},{label:'New email',value:newEmail}],
     template:'SIGNIN_EMAIL_CHANGED',
     metadata:{user_id:user.id},
@@ -1190,7 +1190,7 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
     organisationId: auth.organisationId,
     preferredEmails: [user.email],
     title: 'Operator Password Configured',
-    subject: '15D Wings OCC — Account Password Updated',
+    subject: '15D Wings™ OCC — Account Password Updated',
     summaryLines: [
       `The sign-in password for ${user.email} has been ${hasPasswordConfigured ? 'updated' : 'configured'}.`,
     ],
@@ -1222,7 +1222,7 @@ operatorRouter.get('/me', async (req: AuthenticatedRequest, res) => {
   sendSuccess(res, 200, {
     user_id: user.id, operator_id: org?.id || '__PLATFORM__',
     organisation_id: org?.id || '__PLATFORM__',
-    organisation_name: org?.legal_name || '15D Wings Operations Control',
+    organisation_name: org?.legal_name || '15D Wings™ Operations Control',
     email: user.email, onboarding_email: user.onboarding_email || null,
     password_configured: passwordConfigured, full_name: user.full_name,
     email_verified: user.email_verified, mfa_enabled: mfaEnabled,
@@ -1487,13 +1487,13 @@ const inviteMemberHandler = async (req: AuthenticatedRequest, res: Response) => 
   const org = store.organisations.find((o) => o.id === auth.organisationId);
   if (setupToken) {
     await sendTeamInvitationEmail({
-      to: email, fullName, organisationName: org?.legal_name || '15D Wings Operator',
+      to: email, fullName, organisationName: org?.legal_name || '15D Wings™ Operator',
       role, invitedBy: auth.fullName, resetToken: setupToken,
     });
   } else {
     await sendOperatorCommunicationEmail({
-      to:email,title:'You have been added to a 15D Wings operator workspace',
-      subject:'15D Wings OCC — Workspace Access Granted',greetingName:fullName,
+      to:email,title:'You have been added to a 15D Wings™ operator workspace',
+      subject:'15D Wings™ OCC — Workspace Access Granted',greetingName:fullName,
       summaryLines:[`${auth.fullName} added you to ${org?.legal_name || 'an operator workspace'} as ${role}. Sign in with your existing account credentials.`],
       template:'TEAM_MEMBER_ADDED',metadata:{user_id:user.id,organisation_id:auth.organisationId},
     });
@@ -2231,7 +2231,7 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
   await notifyOperatorByOrganisation({
     organisationId: auth.organisationId,
     title: `Mission Quote Submitted: ${msn.mission_reference}`,
-    subject: `15D Wings OCC — Quote v${msn.quotes.length} Submitted (${msn.mission_reference})`,
+    subject: `15D Wings™ OCC — Quote v${msn.quotes.length} Submitted (${msn.mission_reference})`,
     summaryLines: [
       `Quote v${msn.quotes.length} for mission ${msn.mission_reference} (${msn.departure_airport} → ${msn.arrival_airport}) has been logged with ${ac.registration}.`,
     ],
@@ -2336,7 +2336,7 @@ operatorRouter.post('/missions/engagements/:engagement_id/acknowledge', async (r
   await notifyOperatorByOrganisation({
     organisationId: auth.organisationId,
     title: `Mission Accepted: ${msn.mission_reference}`,
-    subject: `15D Wings OCC — Mission ${msn.mission_reference} Accepted (${ac.registration})`,
+    subject: `15D Wings™ OCC — Mission ${msn.mission_reference} Accepted (${ac.registration})`,
     summaryLines: [
       `Engagement for mission ${msn.mission_reference} (${msn.departure_airport} → ${msn.arrival_airport}) has been acknowledged and accepted with ${ac.registration}.`,
     ],
@@ -2409,7 +2409,7 @@ operatorRouter.post('/missions/engagements/:engagement_id/decline', async (req: 
   await notifyOperatorByOrganisation({
     organisationId: auth.organisationId,
     title: `Mission Offer Declined: ${msn.mission_reference}`,
-    subject: `15D Wings OCC — Mission ${msn.mission_reference} Declined`,
+    subject: `15D Wings™ OCC — Mission ${msn.mission_reference} Declined`,
     summaryLines: [
       `Mission offer ${msn.mission_reference} (${msn.departure_airport} → ${msn.arrival_airport}) was declined and released back to 15D dispatch rotation.`,
     ],
@@ -2558,7 +2558,7 @@ operatorRouter.post('/missions/:mission_reference/incidents', async (req: Authen
   await notifyOperatorByOrganisation({
     organisationId: auth.organisationId,
     title: `Mission Incident Alert: ${msn.mission_reference}`,
-    subject: `15D Wings OCC — Mission Incident Reported (${msn.mission_reference})`,
+    subject: `15D Wings™ OCC — Mission Incident Reported (${msn.mission_reference})`,
     summaryLines: [
       `An operational incident (${inc.incident_type}, severity ${inc.severity}) has been reported on mission ${msn.mission_reference}. Pivot continuity recovery assessment is underway.`,
     ],
@@ -3112,7 +3112,7 @@ operatorRouter.post('/financial/withdrawals', async (req: AuthenticatedRequest, 
   await notifyOperatorByOrganisation({
     organisationId: auth.organisationId,
     title: `Withdrawal Request Reserved (${amountStr} ${dest.currency})`,
-    subject: `15D Wings OCC — Withdrawal Request ${wdId} (${amountStr} ${dest.currency})`,
+    subject: `15D Wings™ OCC — Withdrawal Request ${wdId} (${amountStr} ${dest.currency})`,
     summaryLines: [
       `Your withdrawal request (${wdId}) for ${amountStr} ${dest.currency} to ${dest.label} (${dest.account_identifier_masked}) has been validated and funds reserved.`,
     ],
@@ -3333,7 +3333,7 @@ operatorRouter.post('/account/closure-requests', async (req: AuthenticatedReques
   await notifyOperatorByOrganisation({
     organisationId: org.id,
     title: 'Operator Account Closure Request Logged',
-    subject: `15D Wings OCC — Account Closure Request (${org.closure_status})`,
+    subject: `15D Wings™ OCC — Account Closure Request (${org.closure_status})`,
     summaryLines: [
       `An account closure request for ${org.legal_name} has been submitted with status ${org.closure_status}.`,
     ],

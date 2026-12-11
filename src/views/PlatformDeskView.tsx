@@ -124,7 +124,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
           <span className="w-4 h-1 rounded-full silver-beam-bar" />
           <div>
             <h1 className="font-display-syncopate text-sm sm:text-base text-white">
-              15D WINGS · CONTROL DESK
+              15D WINGS™ · CONTROL DESK
             </h1>
             <div className="text-[11px] text-[#9E9CB5]">
               Signed in as {adminName} ({adminEmail})

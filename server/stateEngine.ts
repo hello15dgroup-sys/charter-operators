@@ -518,7 +518,7 @@ export function computeReadinessAndEligibility(organisationId: string) {
           code: 'FINANCIAL_VERIFICATION_INCOMPLETE',
           title: 'Complete your company verification',
           what_happened: 'Your company financial verification has not been completed yet.',
-          what_it_means: 'To receive payments through 15D Wings, we need to verify your company’s financial information.',
+          what_it_means: 'To receive payments through 15D Wings™, we need to verify your company’s financial information.',
           what_to_do_next: 'Confirm your beneficial owners, source of funds, and submit for verification.',
           action_label: 'Continue verification',
           permitted_action: 'SUBMIT_KYC_APPLICATION',

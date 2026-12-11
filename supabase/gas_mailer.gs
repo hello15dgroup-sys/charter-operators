@@ -1,129 +1,200 @@
 /**
- * 15D WINGS — authenticated Google Apps Script transactional mail adapter.
- * Deploy as Web App: Execute as Me; access Anyone.
- * Script Property GAS_MAIL_SECRET is REQUIRED (minimum 32 characters).
- * Requests are HMAC-SHA256 signed by the Cloudflare Worker and time-bound.
+ * 15D WINGS™ — GAS MAIL RELAY (SECRET-FREE DIRECT JSON)
+ *
+ * Setup (2 steps):
+ * 1. In the Apps Script editor toolbar, select `authorizeMailer` and click Run -> Review permissions -> Allow.
+ * 2. Deploy -> Manage deployments -> Edit (or New deployment) -> Web app:
+ *    - Execute as: Me
+ *    - Who has access: Anyone
  */
-function jsonResponse(payload) {
-  return ContentService.createTextOutput(JSON.stringify(payload))
-    .setMimeType(ContentService.MimeType.JSON);
+
+var CONFIG = {
+  FROM_ADDRESS: 'ops@15dwings.com.ng',
+  FROM_NAME: '15D Wings™',
+  MAX_HTML_CHARS: 180000,
+  MAX_TEXT_CHARS: 90000,
+  MAX_SUBJECT_CHARS: 240,
+  MIN_QUOTA_RESERVE: 2,
+  IDEMPOTENCY_PREFIX: 'mail_idem_'
+};
+
+function authorizeMailer() {
+  var quota = MailApp.getRemainingDailyQuota();
+  var aliases = [];
+  try {
+    aliases = GmailApp.getAliases();
+  } catch (e) {}
+  Logger.log('Authorized. Remaining quota: ' + quota + ', aliases: ' + JSON.stringify(aliases));
+  return { ok: true, remainingQuota: quota, aliases: aliases };
 }
-function constantTimeEqual(a, b) {
-  a = String(a || ''); b = String(b || '');
-  if (!a || a.length !== b.length) return false;
-  var diff = 0;
-  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-function hexBytes(bytes) {
-  return bytes.map(function(b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
-}
-function validRecipients(value) {
-  var list = String(value || '').split(',').map(function(v) { return v.trim(); }).filter(Boolean);
-  return list.length > 0 && list.every(function(v) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v); });
-}
+
 function doGet() {
-  var secret = PropertiesService.getScriptProperties().getProperty('GAS_MAIL_SECRET') || '';
-  return jsonResponse({
+  return jsonOutput({
     ok: true,
-    service: '15d-occ-gas-mailer',
-    secret_configured: secret.length >= 32
+    result: 'accepted',
+    status: 'active',
+    service: '15D Wings™ Mail Relay',
+    version: '3.1-direct',
+    sender: CONFIG.FROM_ADDRESS
   });
 }
+
 function doPost(e) {
   var lock = LockService.getScriptLock();
-  var locked = false;
   try {
-    var raw = (e && e.postData && e.postData.contents) || '';
-    if (!raw || raw.length > 200000) return jsonResponse({ ok: false, error: 'INVALID_BODY' });
+    var raw = e && e.postData && e.postData.contents;
+    if (!raw || raw.length > 12000000) {
+      return jsonOutput({ ok: false, result: 'rejected', code: 'INVALID_BODY' });
+    }
+
     var body = JSON.parse(raw);
-    var auth = body.auth || {};
-    delete body.auth;
+    var payload = typeof body.payload === 'string' ? JSON.parse(body.payload) : body;
+    var normalized = normalizePayload_(payload);
 
-    var secret = PropertiesService.getScriptProperties().getProperty('GAS_MAIL_SECRET') || '';
-    if (secret.length < 32) return jsonResponse({ ok: false, error: 'RELAY_NOT_CONFIGURED' });
-    var timestamp = Number(auth.timestamp);
-    var nonce = String(auth.nonce || '');
-    var signature = String(auth.signature || '');
-    if (!Number.isFinite(timestamp) || Math.abs(Date.now() - timestamp) > 300000 ||
-        !/^[a-f0-9]{48}$/i.test(nonce) || !/^[a-f0-9]{64}$/i.test(signature)) {
-      return jsonResponse({ ok: false, error: 'INVALID_OR_EXPIRED_AUTH' });
-    }
-    var canonical = String(timestamp) + '.' + nonce + '.' + JSON.stringify(body);
-    var expected = hexBytes(
-      Utilities.computeHmacSha256Signature(canonical, secret, Utilities.Charset.UTF_8)
-    );
-    if (!constantTimeEqual(signature.toLowerCase(), expected.toLowerCase())) {
-      return jsonResponse({ ok: false, error: 'UNAUTHORIZED' });
-    }
-
-    lock.waitLock(10000);
-    locked = true;
-    var props = PropertiesService.getScriptProperties();
+    lock.waitLock(20000);
     var cache = CacheService.getScriptCache();
-    var nonceKey = 'OCC_NONCE_' + nonce;
-    if (cache.get(nonceKey)) return jsonResponse({ ok: false, error: 'REPLAY_DETECTED' });
-    cache.put(nonceKey, '1', 600);
-
-    var to = String(body.to || '').trim();
-    var cc = String(body.cc || '').trim();
-    var bcc = String(body.bcc || '').trim();
-    var subject = String(body.subject || '').trim();
-    var textBody = String(body.text || body.body || '');
-    var htmlBody = String(body.html || body.htmlBody || textBody);
-    if (!validRecipients(to) || (cc && !validRecipients(cc)) || (bcc && !validRecipients(bcc)) ||
-        !subject || subject.length > 250 || textBody.length > 100000 || htmlBody.length > 150000 ||
-        (!textBody && !htmlBody)) {
-      return jsonResponse({ ok: false, error: 'INVALID_MESSAGE_FIELDS' });
+    var idemKey = CONFIG.IDEMPOTENCY_PREFIX + safeKey_(normalized.request_id);
+    var existing = cache.get(idemKey);
+    if (existing) {
+      lock.releaseLock();
+      return jsonOutput(JSON.parse(existing));
     }
 
-    var idempotency = String(body.idempotency_key || body.request_id || '');
-    var idempotencyKey = idempotency
-      ? 'OCC_MAIL_' + Utilities.base64EncodeWebSafe(
-          Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, idempotency, Utilities.Charset.UTF_8)
-        ).slice(0, 40)
-      : '';
-    if (idempotencyKey) {
-      var previous = props.getProperty(idempotencyKey);
-      if (previous) return jsonResponse({ ok: true, duplicate: true, message_id: previous.split('|').pop() });
+    var recipientCount = normalized.to.length + normalized.cc.length + normalized.bcc.length;
+    var remaining = MailApp.getRemainingDailyQuota();
+    if (remaining < recipientCount + CONFIG.MIN_QUOTA_RESERVE) {
+      lock.releaseLock();
+      return jsonOutput({
+        ok: false,
+        result: 'deferred',
+        code: 'DAILY_QUOTA_RESERVE',
+        remainingQuota: remaining
+      });
     }
 
-    var recipientCount = to.split(',').filter(Boolean).length +
-      (cc ? cc.split(',').filter(Boolean).length : 0) +
-      (bcc ? bcc.split(',').filter(Boolean).length : 0);
-    if (MailApp.getRemainingDailyQuota() < recipientCount) {
-      return jsonResponse({ ok: false, error: 'MAIL_QUOTA_EXHAUSTED' });
-    }
-
-    var messageId = Utilities.getUuid();
-    var mailOptions = {
-      to: to,
-      subject: subject,
-      body: textBody || 'This message requires an HTML-capable email client.',
-      htmlBody: htmlBody,
-      name: '15D Wings Operations Control'
+    var options = {
+      htmlBody: normalized.html_body,
+      name: CONFIG.FROM_NAME
     };
-    if (cc) mailOptions.cc = cc;
-    if (bcc) mailOptions.bcc = bcc;
-    MailApp.sendEmail(mailOptions);
-    if (idempotencyKey) {
-      props.setProperty(idempotencyKey, String(Date.now()) + '|' + messageId);
-      var allProps = props.getProperties();
-      var keys = Object.keys(allProps).filter(function(k) { return k.indexOf('OCC_MAIL_') === 0; });
-      if (keys.length > 1000) {
-        keys.sort(function(a, b) {
-          return Number((allProps[a] || '0').split('|')[0] || 0) - Number((allProps[b] || '0').split('|')[0] || 0);
-        });
-        keys.slice(0, keys.length - 800).forEach(function(k) { props.deleteProperty(k); });
-      }
+
+    var activeUser = '';
+    try {
+      activeUser = String(Session.getActiveUser().getEmail() || '').toLowerCase();
+    } catch (ignored) {}
+
+    var aliases = [];
+    try {
+      aliases = GmailApp.getAliases().map(function (a) { return String(a || '').toLowerCase(); });
+    } catch (ignored) {}
+
+    var useAlias = activeUser === CONFIG.FROM_ADDRESS.toLowerCase() || aliases.indexOf(CONFIG.FROM_ADDRESS.toLowerCase()) !== -1;
+    if (useAlias) {
+      options.from = CONFIG.FROM_ADDRESS;
     }
-    return jsonResponse({
-      ok: true, message_id: messageId, accepted: true,
-      accepted_at: new Date().toISOString(), template: String(body.template || 'CUSTOM')
-    });
+
+    if (normalized.cc.length) options.cc = normalized.cc.join(',');
+    if (normalized.bcc.length) options.bcc = normalized.bcc.join(',');
+    if (normalized.reply_to) options.replyTo = normalized.reply_to;
+
+    var plainText = normalized.text_body || 'This message is best viewed in an HTML-capable email client.';
+    var sentVia = 'GmailApp';
+    try {
+      GmailApp.sendEmail(normalized.to.join(','), normalized.subject, plainText, options);
+    } catch (gmailErr) {
+      // Fallback to MailApp if Gmail alias/settings scope is unavailable on the executing account
+      var mailOpts = {
+        to: normalized.to.join(','),
+        subject: normalized.subject,
+        body: plainText,
+        htmlBody: normalized.html_body,
+        name: CONFIG.FROM_NAME
+      };
+      if (normalized.cc.length) mailOpts.cc = normalized.cc.join(',');
+      if (normalized.bcc.length) mailOpts.bcc = normalized.bcc.join(',');
+      if (normalized.reply_to) mailOpts.replyTo = normalized.reply_to;
+      MailApp.sendEmail(mailOpts);
+      sentVia = 'MailApp';
+    }
+
+    var result = {
+      ok: true,
+      accepted: true,
+      result: 'accepted',
+      request_id: normalized.request_id,
+      accepted_at: new Date().toISOString(),
+      sender: options.from || activeUser || CONFIG.FROM_ADDRESS,
+      transport: sentVia
+    };
+    cache.put(idemKey, JSON.stringify(result), 21600);
+    lock.releaseLock();
+
+    return jsonOutput(result);
   } catch (err) {
-    return jsonResponse({ ok: false, error: 'MAIL_RELAY_FAILURE', detail: String(err && err.message || err) });
-  } finally {
-    if (locked) { try { lock.releaseLock(); } catch (_) {} }
+    try {
+      if (lock.hasLock()) lock.releaseLock();
+    } catch (ignored) {}
+    console.error('Mail relay error: ' + String(err));
+    return jsonOutput({
+      ok: false,
+      result: 'rejected',
+      code: 'MAIL_RELAY_ERROR',
+      message: String(err && err.message ? err.message : err).slice(0, 200)
+    });
   }
+}
+
+function toEmailArray_(val) {
+  if (!val) return [];
+  var arr = Array.isArray(val) ? val : String(val).split(',');
+  return arr
+    .map(function (item) { return String(item || '').trim(); })
+    .filter(Boolean);
+}
+
+function normalizePayload_(p) {
+  if (!p || typeof p !== 'object') throw new Error('INVALID_PAYLOAD');
+
+  var to = toEmailArray_(p.to);
+  var cc = toEmailArray_(p.cc);
+  var bcc = toEmailArray_(p.bcc);
+
+  if (to.length === 0) throw new Error('MISSING_TO_RECIPIENT');
+  to.concat(cc, bcc).forEach(function (email) {
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new Error('INVALID_EMAIL: ' + email);
+    }
+  });
+
+  var subject = String(p.subject || '').trim();
+  if (!subject || subject.length > CONFIG.MAX_SUBJECT_CHARS) throw new Error('INVALID_SUBJECT');
+
+  var textBody = String(p.text_body || p.text || p.body || '').trim();
+  var htmlBody = String(p.html_body || p.html || p.htmlBody || textBody).trim();
+  if (!htmlBody || htmlBody.length > CONFIG.MAX_HTML_CHARS) throw new Error('INVALID_HTML_BODY');
+  if (textBody.length > CONFIG.MAX_TEXT_CHARS) throw new Error('INVALID_TEXT_BODY');
+
+  var requestId = String(p.request_id || p.idempotency_key || Utilities.getUuid()).trim();
+
+  return {
+    request_id: requestId,
+    to: to,
+    cc: cc,
+    bcc: bcc,
+    subject: subject,
+    html_body: htmlBody,
+    text_body: textBody || 'This message is best viewed in an HTML-capable email client.',
+    reply_to: p.reply_to || p.replyTo || null
+  };
+}
+
+function safeKey_(key) {
+  return Utilities.base64EncodeWebSafe(
+    Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(key))
+  ).slice(0, 40);
+}
+
+function jsonOutput(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
 }

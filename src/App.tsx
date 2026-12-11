@@ -342,7 +342,7 @@ export default function App() {
 
         setLoading(false);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to reach 15D Wings services.';
+        const msg = err instanceof Error ? err.message : 'Unable to reach 15D Wings™ services.';
         showToast('Connection Notice', msg, 'crimson');
         setLoading(false);
       }
@@ -514,7 +514,7 @@ export default function App() {
           <div className="flex items-center gap-2.5">
             <span className="w-4 h-1 rounded-full silver-beam-bar" />
             <span className="font-display-syncopate text-sm text-white whitespace-nowrap">
-              15D WINGS
+              15D WINGS™
             </span>
           </div>
 

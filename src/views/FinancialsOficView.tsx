@@ -152,7 +152,7 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
               Set up your company finances.
             </h2>
             <p className="text-xs text-[#B4B2C8] mt-1">
-              To receive payments through 15D Wings, we need to verify your company&apos;s financial information.
+              To receive payments through 15D Wings™, we need to verify your company&apos;s financial information.
             </p>
           </div>
         </div>

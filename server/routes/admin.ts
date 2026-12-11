@@ -352,7 +352,7 @@ adminRouter.post('/missions', async (req: AuthenticatedRequest, res: Response) =
   await notifyOperatorByOrganisation({
     organisationId: org.id,
     title: `New Mission Opportunity: ${departureAirport} → ${arrivalAirport}`,
-    subject: `15D Wings OCC — Mission Offer ${missionRef} (${departureAirport} → ${arrivalAirport})`,
+    subject: `15D Wings™ OCC — Mission Offer ${missionRef} (${departureAirport} → ${arrivalAirport})`,
     summaryLines: [
       `A new charter mission opportunity (${missionRef}) has been published to your command center for review and quoting.`,
     ],
@@ -436,7 +436,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
         action === 'APPROVE_DOCUMENT'
           ? 'Compliance Document Verified'
           : 'Document Requires Resubmission',
-      subject: `15D Wings OCC — ${doc.document_type} ${action === 'APPROVE_DOCUMENT' ? 'Approved' : 'Action Required'}`,
+      subject: `15D Wings™ OCC — ${doc.document_type} ${action === 'APPROVE_DOCUMENT' ? 'Approved' : 'Action Required'}`,
       summaryLines: [
         action === 'APPROVE_DOCUMENT'
           ? `Your compliance document (${doc.document_type}) has been verified by the 15D Aviation Compliance Desk.`
@@ -486,7 +486,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
         action === 'APPROVE_CREW_DOCUMENT'
           ? 'Crew Credential Verified'
           : 'Crew Credential Requires Attention',
-      subject: `15D Wings OCC — Crew Document ${action === 'APPROVE_CREW_DOCUMENT' ? 'Approved' : 'Resubmission Required'}`,
+      subject: `15D Wings™ OCC — Crew Document ${action === 'APPROVE_CREW_DOCUMENT' ? 'Approved' : 'Resubmission Required'}`,
       summaryLines: [
         action === 'APPROVE_CREW_DOCUMENT'
           ? `A crew credential (${cdoc.document_type}) has been verified for dispatch readiness.`
@@ -520,7 +520,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
       organisationId: base.organisation_id,
       title:
         action === 'VERIFY_BASE' ? 'Operating Base Verified' : 'Operating Base Rejected',
-      subject: `15D Wings OCC — Operating Base ${base.airport_icao} ${base.status}`,
+      subject: `15D Wings™ OCC — Operating Base ${base.airport_icao} ${base.status}`,
       summaryLines: [
         action === 'VERIFY_BASE'
           ? `Operating base ${base.airport_icao} (${base.airport_name}) has been verified by 15D Operations.`
@@ -560,7 +560,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
     await notifyOperatorByOrganisation({
       organisationId: ac.organisation_id,
       title: `Fleet Status Updated: ${ac.registration}`,
-      subject: `15D Wings OCC — Aircraft ${ac.registration} (${action.replace(/_/g, ' ')})`,
+      subject: `15D Wings™ OCC — Aircraft ${ac.registration} (${action.replace(/_/g, ' ')})`,
       summaryLines: [
         `Aircraft ${ac.registration} (${ac.manufacturer} ${ac.model}) status has been updated by 15D Flight Operations.`,
       ],
@@ -589,7 +589,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
         await notifyOperatorByOrganisation({
           organisationId: msn.organisation_id,
           title: `Mission Evidence ${ev.status}: ${msn.mission_reference}`,
-          subject: `15D Wings OCC — Mission Evidence ${ev.status} (${msn.mission_reference})`,
+          subject: `15D Wings™ OCC — Mission Evidence ${ev.status} (${msn.mission_reference})`,
           summaryLines: [
             `Submitted post-flight or assurance evidence for mission ${msn.mission_reference} has been reviewed.`,
           ],
@@ -634,7 +634,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
     await notifyOperatorByOrganisation({
       organisationId: kyc.organisation_id,
       title: `OFIC Corporate KYC Update: ${kyc.status}`,
-      subject: `15D Wings OCC — Corporate KYC ${kyc.status}`,
+      subject: `15D Wings™ OCC — Corporate KYC ${kyc.status}`,
       summaryLines: [
         action === 'APPROVE_KYC'
           ? 'Your OFIC Corporate KYC verification has been approved. Settlement and withdrawal capabilities are unlocked.'
@@ -673,7 +673,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
     await notifyOperatorByOrganisation({
       organisationId: dva.organisation_id,
       title: 'Dedicated Virtual Account Issued',
-      subject: `15D Wings OCC — Dedicated Settlement Account Issued (${dva.currency_code})`,
+      subject: `15D Wings™ OCC — Dedicated Settlement Account Issued (${dva.currency_code})`,
       summaryLines: [
         `Your Dedicated Virtual Account (${dva.currency_code}) has been issued and is active for mission settlement.`,
       ],
@@ -705,7 +705,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
     await notifyOperatorByOrganisation({
       organisationId: dest.organisation_id,
       title: `Payout Destination ${dest.status}`,
-      subject: `15D Wings OCC — Payout Destination ${dest.label} (${dest.status})`,
+      subject: `15D Wings™ OCC — Payout Destination ${dest.label} (${dest.status})`,
       summaryLines: [
         action === 'VERIFY_DESTINATION'
           ? `Your payout destination "${dest.label}" (${dest.account_identifier_masked}) has been verified for withdrawals.`
@@ -773,7 +773,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
     await notifyOperatorByOrganisation({
       organisationId: msn.organisation_id,
       title: `Mission Settlement Credited: ${msn.mission_reference}`,
-      subject: `15D Wings OCC — Mission ${msn.mission_reference} Settled (${gross.toFixed(2)} ${msn.currency})`,
+      subject: `15D Wings™ OCC — Mission ${msn.mission_reference} Settled (${gross.toFixed(2)} ${msn.currency})`,
       summaryLines: [
         `Mission ${msn.mission_reference} has been completed and settled. ${gross.toFixed(2)} ${msn.currency} has been credited to your financial ledger.`,
       ],
@@ -833,7 +833,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
         action === 'SETTLE_WITHDRAWAL'
           ? `Withdrawal Settled (${wd.amount} ${wd.currency})`
           : `Withdrawal Failed (${wd.amount} ${wd.currency})`,
-      subject: `15D Wings OCC — Withdrawal ${wd.id} ${wd.status}`,
+      subject: `15D Wings™ OCC — Withdrawal ${wd.id} ${wd.status}`,
       summaryLines: [
         action === 'SETTLE_WITHDRAWAL'
           ? `Your withdrawal request (${wd.id}) for ${wd.amount} ${wd.currency} has been settled.`
