@@ -337,6 +337,7 @@ operatorRouter.post('/access-codes/validate', async (req: AuthenticatedRequest, 
   sendSuccess(res, 200, {
     valid: true,
     operator_category: match.record.operator_category,
+    operator_name: match.metadata?.operatorName || match.record.intended_operator_name || '',
     expires_at: match.record.expires_at,
     existing_workspace: Boolean(match.existingOrganisationId),
     registration_allowed: true,

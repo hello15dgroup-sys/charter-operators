@@ -8,8 +8,13 @@ export interface MailDispatchResult {
   reason?: string;
 }
 
+const DEFAULT_GAS_MAIL_WEBHOOK_URL =
+  'https://script.google.com/macros/s/AKfycbxY9oQOJRkcKYVzqLo7TKEZsrisXp6qn6Iu6tVHs6ozPmy2JJE6-QsPeic4TQWmvG8Lzg/exec';
+const RETIRED_GAS_MAIL_WEBHOOK_URL =
+  'https://script.google.com/macros/s/AKfycby41evvn9L3Byx9YBdj09SYsZZmKSbvKJmsiI6F4WclQB2ylJPC9RhcpcmK0VuZX2HI/exec';
+
 function getGasWebhookUrl(): string {
-  return String(
+  const configured = String(
     process.env.GAS_MAIL_WEBHOOK_URL ||
       process.env.GAS_WEBHOOK_URL ||
       process.env.MAIL_GAS_URL ||
@@ -18,6 +23,10 @@ function getGasWebhookUrl(): string {
       process.env.GAS_URL ||
       '',
   ).trim();
+  if (!configured || configured === RETIRED_GAS_MAIL_WEBHOOK_URL) {
+    return DEFAULT_GAS_MAIL_WEBHOOK_URL;
+  }
+  return configured;
 }
 
 function getAppBaseUrl(): string {

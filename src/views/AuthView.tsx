@@ -186,6 +186,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
         return;
       }
       setNotice('Access code validated. Complete your operator profile and set your password below.');
+      if (validation.operator_name) {
+        setRegCompany(validation.operator_name);
+      }
       setShowFullRegForm(true);
     } catch (err) {
       setShowFullRegForm(false);
@@ -692,10 +695,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <input
                     required
+                    readOnly
                     value={regCompany}
-                    onChange={(e) => setRegCompany(e.target.value)}
                     placeholder="Registered company name"
-                    className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
+                    className="w-full bg-black/40 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-slate-300 cursor-not-allowed select-none"
+                    title="Official registered company name from database (read-only)"
                   />
                   <input
                     required

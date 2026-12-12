@@ -34,8 +34,8 @@ bindings = []
 # ------------------------------------------------------------------------------
 # Runtime Environment Variables (Non-Sensitive)
 # Configure sensitive secrets separately via `wrangler secret put` or Dashboard
-# Secrets (`GAS_MAIL_WEBHOOK_URL`, `GEMINI_API_KEY`, `OCC_FILE_SIGNING_SECRET`,
-# `OCC_SESSION_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`).
+# Secrets (`GEMINI_API_KEY`, `OCC_FILE_SIGNING_SECRET`,
+# `OCC_SESSION_SECRET`, `OCC_MFA_ENCRYPTION_KEY`, `SUPABASE_SERVICE_ROLE_KEY`).
 # ------------------------------------------------------------------------------
 [vars]
 NODE_ENV = "production"
@@ -45,6 +45,7 @@ SUPABASE_STORAGE_BUCKET = "occ-documents"
 VITE_SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
 VITE_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_fmCwwyGOguTjtD7z0CO62Q_6yVE_XDh"
 DOC_INTELLIGENCE_WORKER_URL = "https://document-api.15dwingsltd.workers.dev"
+GAS_MAIL_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxY9oQOJRkcKYVzqLo7TKEZsrisXp6qn6Iu6tVHs6ozPmy2JJE6-QsPeic4TQWmvG8Lzg/exec"
 AIRFIELD_WORKER_URL = ""
 ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"

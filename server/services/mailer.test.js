@@ -20,12 +20,12 @@ describe("GAS direct mail relay payload", () => {
     expect("signature" in payload).toBe(false);
   });
 
-  test("readiness depends only on GAS_MAIL_WEBHOOK_URL", () => {
+  test("readiness defaults cleanly to the working secret-free GAS endpoint", () => {
     const prevUrl = process.env.GAS_MAIL_WEBHOOK_URL;
     const prevSecret = process.env.GAS_HMAC_SECRET;
     try {
       delete process.env.GAS_HMAC_SECRET;
-      process.env.GAS_MAIL_WEBHOOK_URL = "https://script.google.com/macros/s/demo/exec";
+      delete process.env.GAS_MAIL_WEBHOOK_URL;
       const ready = getMailerReadiness();
       expect(ready.urlConfigured).toBe(true);
       expect(ready.configured).toBe(true);

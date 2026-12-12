@@ -332,6 +332,7 @@ export const occApi = {
     request<{
       valid: boolean;
       operator_category: string;
+      operator_name?: string;
       expires_at: string;
       existing_workspace?: boolean;
       registration_allowed: boolean;
