@@ -23,6 +23,56 @@ create unique index if not exists organisations_orm_operator_id_uidx
   on public.organisations (orm_operator_id)
   where orm_operator_id is not null;
 
+-- Safe legacy backfill: require both exact legal-name and exact contact-email
+-- matches, a single ORM match, and no existing organisation link.
+update public.organisations o
+   set orm_operator_id = op.id,
+       payload = jsonb_set(coalesce(o.payload, '{}'::jsonb), '{orm_operator_id}', to_jsonb(op.id), true),
+       updated_at = now()
+  from public.operators op
+ where o.orm_operator_id is null
+   and lower(trim(o.legal_name)) = lower(trim(op.company_name))
+   and lower(trim(o.business_email)) = lower(trim(op.contact_email))
+   and (select count(*) from public.operators op2
+         where lower(trim(op2.company_name)) = lower(trim(o.legal_name))
+           and lower(trim(op2.contact_email)) = lower(trim(o.business_email))) = 1
+   and not exists (select 1 from public.organisations other_org
+                    where other_org.orm_operator_id = op.id and other_org.id <> o.id);
+
+-- Append-only audit trail for identity associations.
+create table if not exists public.occ_orm_identity_link_events (
+  id uuid primary key default gen_random_uuid(),
+  organisation_id text not null references public.organisations(id) on delete restrict,
+  orm_operator_id uuid not null references public.operators(id) on delete restrict,
+  event_type text not null default 'IDENTITY_LINKED' check (event_type = 'IDENTITY_LINKED'),
+  source text not null check (source in ('OCC_ACCESS_CODE_REGISTRATION','ICC_MANUAL_LINK')),
+  actor_user_id text not null,
+  details jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  unique (organisation_id, orm_operator_id, source)
+);
+
+alter table public.occ_orm_identity_link_events enable row level security;
+revoke all on public.occ_orm_identity_link_events from public, anon, authenticated;
+grant select, insert on public.occ_orm_identity_link_events to service_role;
+
+create or replace function public.reject_occ_orm_identity_link_event_mutation()
+returns trigger
+language plpgsql
+set search_path to 'pg_catalog'
+as $function$
+begin
+  raise exception 'OCC ORM identity link events are append-only';
+end;
+$function$;
+
+drop trigger if exists occ_orm_identity_link_events_append_only on public.occ_orm_identity_link_events;
+create trigger occ_orm_identity_link_events_append_only
+before update or delete on public.occ_orm_identity_link_events
+for each row execute function public.reject_occ_orm_identity_link_event_mutation();
+
+revoke all on function public.reject_occ_orm_identity_link_event_mutation() from public, anon, authenticated, service_role;
+
 alter table public.operator_access_codes
   add column if not exists orm_operator_id uuid,
   add column if not exists expires_at timestamptz,
@@ -59,6 +109,20 @@ end $$;
 
 create unique index if not exists operator_access_codes_access_code_uidx
   on public.operator_access_codes (upper(access_code));
+
+-- Bind legacy invitations only where both company name and contact email match
+-- exactly one existing ORM record. Ambiguous/mismatched rows remain unassigned.
+update public.operator_access_codes c
+   set orm_operator_id = op.id
+  from public.operators op
+ where c.orm_operator_id is null
+   and lower(trim(c.company_name)) = lower(trim(op.company_name))
+   and lower(trim(c.email)) = lower(trim(op.contact_email))
+   and (select count(*) from public.operators op2
+         where lower(trim(op2.company_name)) = lower(trim(c.company_name))
+           and lower(trim(op2.contact_email)) = lower(trim(c.email))) = 1
+   and not exists (select 1 from public.organisations org
+                    where org.orm_operator_id = op.id);
 
 alter table public.occ_access_code_claims
   add column if not exists orm_operator_id uuid;
@@ -291,9 +355,75 @@ begin
     );
   end if;
 
+  insert into public.occ_orm_identity_link_events (
+    organisation_id, orm_operator_id, source, actor_user_id, details
+  ) values (
+    p_organisation_id, v_orm_operator_id, 'OCC_ACCESS_CODE_REGISTRATION', p_user_id,
+    jsonb_build_object('email', lower(trim(p_email)))
+  ) on conflict (organisation_id, orm_operator_id, source) do nothing;
+
   return true;
 end;
 $function$;
+
+create or replace function public.occ_link_existing_organisation_to_orm_operator(
+  p_organisation_id text,
+  p_orm_operator_id uuid,
+  p_actor_user_id text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path to ''
+as $function$
+declare
+  v_current_operator_id uuid;
+begin
+  if nullif(trim(p_organisation_id), '') is null
+     or nullif(trim(p_actor_user_id), '') is null
+     or p_orm_operator_id is null then
+    raise exception 'OCC_ORM_LINK_INPUT_INVALID';
+  end if;
+
+  perform 1 from public.operators where id = p_orm_operator_id;
+  if not found then raise exception 'ORM_OPERATOR_NOT_FOUND'; end if;
+
+  select orm_operator_id into v_current_operator_id
+    from public.organisations
+   where id = p_organisation_id
+   for update;
+  if not found then raise exception 'OCC_ORGANISATION_NOT_FOUND'; end if;
+
+  if v_current_operator_id is not null and v_current_operator_id <> p_orm_operator_id then
+    raise exception 'OCC_ORGANISATION_ALREADY_LINKED';
+  end if;
+
+  if exists (
+    select 1 from public.organisations
+     where orm_operator_id = p_orm_operator_id
+       and id <> p_organisation_id
+  ) then
+    raise exception 'ORM_OPERATOR_ALREADY_LINKED';
+  end if;
+
+  update public.organisations
+     set orm_operator_id = p_orm_operator_id,
+         payload = jsonb_set(coalesce(payload, '{}'::jsonb), '{orm_operator_id}', to_jsonb(p_orm_operator_id), true),
+         updated_at = now()
+   where id = p_organisation_id;
+
+  insert into public.occ_orm_identity_link_events (
+    organisation_id, orm_operator_id, source, actor_user_id
+  ) values (
+    p_organisation_id, p_orm_operator_id, 'ICC_MANUAL_LINK', p_actor_user_id
+  ) on conflict (organisation_id, orm_operator_id, source) do nothing;
+
+  return true;
+end;
+$function$;
+
+revoke all on function public.occ_link_existing_organisation_to_orm_operator(text,uuid,text) from public, anon, authenticated;
+grant execute on function public.occ_link_existing_organisation_to_orm_operator(text,uuid,text) to service_role;
 
 revoke all on function public.occ_claim_operator_access_code(text,text,text,text,text) from public, anon, authenticated;
 grant execute on function public.occ_claim_operator_access_code(text,text,text,text,text) to service_role;
