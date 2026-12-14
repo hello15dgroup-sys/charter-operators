@@ -532,7 +532,7 @@ export async function assessMissionIntelligence(params: {
     action_required: 'Reconcile the maintenance status summary with the detailed defect register before relying on this assessment.',
     evidence_refs: [],
   });
-  const nextInspectionDueAt = safeDate(maintenanceStatus?.next_inspection_due_at);
+  const nextInspectionDueAt = safeDate(maintenanceStatus?.next_inspection_due_at || aircraft.next_inspection_due);
   const nextInspectionDueHours = Number(maintenanceStatus?.next_inspection_due_hours);
   if ((nextInspectionDueAt && departureInstant && nextInspectionDueAt <= departureInstant) ||
     (Number.isFinite(nextInspectionDueHours) && nextInspectionDueHours > 0 &&
@@ -543,6 +543,22 @@ export async function assessMissionIntelligence(params: {
     message: 'The aircraft maintenance status indicates that a scheduled inspection time or flight-hour limit may be reached by the planned departure.',
     action_required: 'Ask maintenance control to confirm the applicable inspection interval, projected flight hours and maintenance disposition before the mission.',
     evidence_refs: [],
+  });
+  if (aircraft.reported_defects?.trim()) add({
+    code: 'AIRCRAFT_REPORTED_DEFECTS_NEED_RECONCILIATION',
+    severity: 'ATTENTION',
+    title: 'Aircraft record contains reported defects',
+    message: 'The aircraft profile contains reported defects that must be reconciled with the current maintenance log and approved deferred-defect/MEL register.',
+    action_required: 'Ask maintenance control to confirm the current status of each reported defect and ensure it is represented in the authoritative maintenance records.',
+    evidence_refs: [],
+  });
+  if (Number(maintenanceStatus?.open_mel_count || 0) > openRecords.filter((record: any) => Boolean(record.mel_reference)).length) add({
+    code: 'OPEN_MEL_COUNT_MISMATCH',
+    severity: 'ATTENTION',
+    title: 'Open MEL item count does not reconcile',
+    message: 'The maintenance status summary reports more open MEL items than the detailed maintenance records returned for this aircraft.',
+    action_required: 'Reconcile the current MEL item register with the detailed maintenance records and the latest approved MEL.',
+    evidence_refs: latestMel ? [String(latestMel.id)] : [],
   });
   if (maintenanceStatus?.overdue_maintenance === true) add({
     code: 'OVERDUE_MAINTENANCE_RECORDED', severity: 'CRITICAL_REVIEW',
@@ -707,9 +723,12 @@ export async function assessMissionIntelligence(params: {
   });
 
   const iceTerms = ['anti-ice', 'anti ice', 'de-ice', 'deice', 'ice protection', 'pitot heat', 'windshield heat', 'wing heat', 'engine inlet heat'];
+  const reportedDefectText = String(aircraft.reported_defects || '');
+  const reportedIceDefect = includesAny(reportedDefectText, iceTerms) ? reportedDefectText : '';
+  const reportedTyreDefect = includesAny(reportedDefectText, tyreTerms) ? reportedDefectText : '';
   const iceDefect = openRecords.find((record: any) =>
     includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''} ${JSON.stringify(record.operational_restrictions || {})}`, iceTerms),
-  ) || explicitlyOpenLogEntries.find((record) => includesAny(recordText(record), iceTerms));
+  ) || explicitlyOpenLogEntries.find((record) => includesAny(recordText(record), iceTerms)) || (reportedIceDefect ? { id: 'aircraft-reported-defects', description: reportedIceDefect } : null);
   if (icingPoints.length && iceDefect) add({
     code: 'WEATHER_MEL_ICE_PROTECTION_INTERSECTION', severity: 'CRITICAL_REVIEW',
     title: 'Weather indicator intersects with an open ice-protection defect',
@@ -721,7 +740,7 @@ export async function assessMissionIntelligence(params: {
   const tyreTerms = ['tyre', 'tire', 'brake', 'landing gear', 'anti skid', 'anti-skid'];
   const tyreDefect = openRecords.find((record: any) =>
     includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''}`, tyreTerms),
-  ) || explicitlyOpenLogEntries.find((record) => includesAny(recordText(record), tyreTerms));
+  ) || explicitlyOpenLogEntries.find((record) => includesAny(recordText(record), tyreTerms)) || (reportedTyreDefect ? { id: 'aircraft-reported-defects', description: reportedTyreDefect } : null);
   if ((snowPoints.length || coldWetPoints.length) && tyreDefect) add({
     code: 'WEATHER_MAINTENANCE_GROUND_HANDLING_INTERSECTION', severity: 'CRITICAL_REVIEW',
     title: 'Weather indicator intersects with an open landing-gear or braking item',
