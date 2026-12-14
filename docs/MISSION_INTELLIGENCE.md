@@ -4,7 +4,7 @@
 
 Mission Intelligence is an OCC decision-support capability. For a proposed mission and selected aircraft, it combines the operator's aircraft maintenance evidence with route/date weather screening and records a dated assessment.
 
-It does **not** certify airworthiness, decide MEL dispatchability, determine that de-icing is required, approve a flight, or issue a dispatch release. The operator's appropriately authorised maintenance and flight-operations personnel retain those decisions.
+It does **not** certify airworthiness, decide MEL dispatchability, determine that de-icing is required, approve a flight, or issue a dispatch release. The operator's appropriately authorised maintenance and flight-operations personnel retain those decisions. The scheduled cron is production-only; preview deployments are explicitly skipped.
 
 ## Components
 
@@ -38,12 +38,14 @@ The MEL and latest maintenance log are uploaded once to the aircraft record and 
 - Current aircraft MEL, latest maintenance log and maintenance release evidence.
 - Structured maintenance-log entries returned by Document Intelligence.
 - Airport coordinates from the OCC airfield registry.
-- Open-Meteo hourly temperature, dew point, precipitation, snowfall, cloud cover, visibility and wind indicators.
+- Open-Meteo hourly surface temperature, dew point, precipitation, snowfall, cloud cover, visibility, wind, freezing-level height, WMO weather codes and pressure-level temperature/humidity/cloud indicators from 850 to 150 hPa.
 - NOAA aviation METAR and TAF products for departure and destination stations.
 
 ## Weather screening safeguards
 
 - The initial route sample uses departure, destination and a geographic midpoint. It is a screening sample, not a full route/altitude weather model.
+- Pressure-level indicators cover model pressure surfaces from 850 to 150 hPa. They are not a flight-path vertical profile and do not establish liquid water content, aircraft-specific icing envelopes or exact flight-level conditions.
+- Freezing drizzle/rain WMO codes are escalated for priority operational review; they do not automatically determine that de-icing is required.
 - Open-Meteo is model forecast data, not an approved aviation weather briefing.
 - NOAA METAR/TAF are station products and do not replace en-route SIGMET, AIRMET, NOTAM, upper-air or operator briefing procedures.
 - Possible icing is flagged from temperature/moisture/cloud indicators only. It is not a definitive icing forecast and never automatically means de-icing is required.
