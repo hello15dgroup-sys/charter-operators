@@ -462,7 +462,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   let claimed = Boolean(pendingClaim);
   if (!claimed) {
     registrationStage = 'claim_access_code';
-    claimed = await registrationStep('claim_access_code', () => claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES'));
+    claimed = await registrationStep('claim_access_code', () => claimAccessCode(code, userId, orgId, email, accessRecord.source === 'SUPABASE_OPERATOR_ACCESS_CODES', ormOperatorId));
     if (!claimed) {
       // Close the race where another identical onboarding request claimed the
       // code between lookup and claim. Reuse only the same code+email binding.
