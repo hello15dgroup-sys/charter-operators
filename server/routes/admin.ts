@@ -176,7 +176,10 @@ adminRouter.get('/orm/operators', async (req: AuthenticatedRequest, res: Respons
     ]);
     if (operatorError) throw operatorError;
     if (organisationError) throw organisationError;
-    const linkedByOperator = new Map((organisations || []).filter((row: any) => row.orm_operator_id).map((row: any) => [String(row.orm_operator_id), String(row.id)]));
+    const linkedByOperator = new Map<string, string>();
+    for (const row of organisations || []) {
+      if (row.orm_operator_id) linkedByOperator.set(String(row.orm_operator_id), String(row.id));
+    }
     const items = await Promise.all((operators || []).map(async (operator: any) => {
       const { data: eligible, error: eligibilityError } = await client.rpc('operator_is_orm_eligible', {
         p_operator_id: operator.id,
@@ -265,7 +268,7 @@ adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Respons
     return;
   }
   const { data: ormOperator, error: ormLookupError } = await client.from('operators')
-    .select('id,operator_id,company_name').eq('id', ormOperatorId).maybeSingle();
+    .select('id,operator_id,company_name,contact_email').eq('id', ormOperatorId).maybeSingle();
   if (ormLookupError || !ormOperator) {
     sendError(res, 404, 'ORM_OPERATOR_NOT_FOUND', 'The selected ORM operator identity could not be found.', req.requestId);
     return;
