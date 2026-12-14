@@ -364,6 +364,9 @@ async function extractWithDocumentWorker(params: {
     if (!response.ok) {
       throw new Error(String(payload?.error || `Document Intelligence Worker returned HTTP ${response.status}.`));
     }
+    if (String(payload?.api_version || '') !== '3.2.0') {
+      throw new Error(`Document Intelligence Worker contract mismatch: OCC requires API 3.2.0; received ${String(payload?.api_version || 'unknown')}.`);
+    }
     const result = mapWorkerExtraction(payload);
     if (!result.succeeded) throw new Error(result.errorMessage || 'Document Intelligence Worker returned an incomplete extraction contract.');
     return result;
@@ -449,12 +452,21 @@ export function runDeterministicValidation(
     };
   }
 
-  if (extraction.isDocument === false || !extractedCat || extractedCat === 'UNRELATED_DOCUMENT') {
+  if (extraction.isDocument === false || extractedCat === 'UNRELATED_DOCUMENT') {
     return {
       documentStatus: 'REJECTED',
       validationDecision: 'REJECTED_INVALID_DOCUMENT',
       fieldMatches: { document_category: 'MISMATCH' },
-      reasons: ['The uploaded file is not a readable document of the required class.'],
+      reasons: ['The uploaded file is not a document of an accepted class.'],
+      ...empty,
+    };
+  }
+  if (extraction.isDocument !== true || !extractedCat || extractedCat === 'UNKNOWN_DOCUMENT') {
+    return {
+      documentStatus: 'REVIEW_REQUIRED',
+      validationDecision: 'REVIEW_REQUIRED',
+      fieldMatches: { document_category: 'UNVERIFIABLE' },
+      reasons: ['The Worker could not conclusively identify the uploaded file as the declared document type.'],
       ...empty,
     };
   }
@@ -475,7 +487,16 @@ export function runDeterministicValidation(
       documentStatus: 'REJECTED',
       validationDecision: 'REJECTED_INVALID_DOCUMENT',
       fieldMatches: { ...fieldMatches, aviation_document: 'MISMATCH' },
-      reasons: ['This workflow requires an aviation document, but the Worker did not classify the file as aviation-related.'],
+      reasons: ['This workflow requires an aviation document, but the Worker classified the file as non-aviation evidence.'],
+      ...empty,
+    };
+  }
+  if (requirement.requires_aviation_document !== false && extraction.isAviationDocument !== true) {
+    return {
+      documentStatus: 'REVIEW_REQUIRED',
+      validationDecision: 'REVIEW_REQUIRED',
+      fieldMatches: { ...fieldMatches, aviation_document: 'UNVERIFIABLE' },
+      reasons: ['The Worker did not return a conclusive aviation-document classification.'],
       ...empty,
     };
   }
@@ -514,6 +535,31 @@ export function runDeterministicValidation(
       reasons: missingRequired.map((field) => `Required field '${field}' could not be reliably extracted from the document itself.`),
       ...empty,
     };
+  }
+  const strictDateFields = (requirement.required_fields || []).filter((field) => field === 'issue_date' || field === 'expiry_date');
+  for (const dateField of strictDateFields) {
+    const value = dateField === 'issue_date' ? f.issue_date : f.expiry_date;
+    if (value && !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) {
+      return {
+        documentStatus: 'REVIEW_REQUIRED',
+        validationDecision: 'REVIEW_REQUIRED',
+        fieldMatches: { ...fieldMatches, [dateField]: 'UNVERIFIABLE' },
+        reasons: [`The extracted ${dateField.replace(/_/g, ' ')} is not a valid ISO calendar date.`],
+        ...empty,
+      };
+    }
+    if (value) {
+      const date = new Date(`${value}T00:00:00.000Z`);
+      if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+        return {
+          documentStatus: 'REVIEW_REQUIRED',
+          validationDecision: 'REVIEW_REQUIRED',
+          fieldMatches: { ...fieldMatches, [dateField]: 'UNVERIFIABLE' },
+          reasons: [`The extracted ${dateField.replace(/_/g, ' ')} is not a valid calendar date.`],
+          ...empty,
+        };
+      }
+    }
   }
 
   const resolvedExpiresAt = f.expiry_date || '';
