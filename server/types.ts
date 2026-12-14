@@ -596,6 +596,8 @@ export interface AircraftRecord {
   reported_defects: string | null;
   documents: string[];
   updated_at: string;
+  orm_fleet_aircraft_id?: string | null;
+  media?: Array<Record<string, unknown>>;
 }
 
 export interface PersonnelRecord {
@@ -695,6 +697,7 @@ export interface FinancialAccountApplication {
   currency_code: string;
   network: string;
   status: DvaAppStatus;
+  manual_provisioning?: boolean;
   external_provider_ref: string | null;
   issued_account_number_masked: string | null;
   issued_bank_or_network: string | null;
@@ -706,7 +709,7 @@ export interface FinancialAccountApplication {
 export interface PayoutDestination {
   id: string;
   organisation_id: string;
-  destination_type: 'VIRTUAL_BANK_ACCOUNT' | 'BANK_ACCOUNT' | 'FIAT_WALLET' | 'STABLECOIN_WALLET';
+  destination_type: 'VIRTUAL_BANK_ACCOUNT' | 'BANK_ACCOUNT' | 'FIAT_WALLET' | 'STABLECOIN_WALLET' | 'STABLECOIN_DVA';
   label: string;
   provider_code: string;
   currency: string;
@@ -714,6 +717,11 @@ export interface PayoutDestination {
   network: string | null;
   account_identifier_masked: string;
   beneficiary_name: string;
+  bank_name?: string;
+  bank_code?: string;
+  swift_bic?: string;
+  transfer_rail?: string;
+  review_requested?: boolean;
   status: PayoutDestStatus;
   rejection_reason: string | null;
   verified_at: string | null;
