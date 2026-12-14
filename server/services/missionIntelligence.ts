@@ -346,6 +346,16 @@ export async function assessMissionIntelligence(params: {
     ...structuredRecordList(logStructured.maintenance_entries || logStructured.additional_fields?.maintenance_entries),
     ...structuredRecordList(logStructured.defects || logStructured.additional_fields?.defects),
   ];
+  const latestLogIssueDate = safeDate(String(logStructured.issue_date || logStructured.additional_fields?.issue_date || latestMaintenanceLog?.issue_date || ''));
+  const latestMaintenanceRecordAt = safeDate(maintenanceRecords[0]?.opened_at);
+  if (latestLogIssueDate && latestMaintenanceRecordAt && latestLogIssueDate < latestMaintenanceRecordAt) add({
+    code: 'MAINTENANCE_LOG_PREDATES_LATEST_RECORDED_WORK',
+    severity: 'ATTENTION',
+    title: 'Uploaded maintenance log predates a later recorded maintenance event',
+    message: 'The latest uploaded maintenance log appears older than a maintenance event already recorded in the aircraft maintenance register.',
+    action_required: 'Ask the maintenance department for the most recent log covering the later maintenance event, or confirm that the uploaded log is the current controlled record.',
+    evidence_refs: latestMaintenanceLog?.id ? [String(latestMaintenanceLog.id)] : [],
+  });
   const explicitlyOpenLogEntries = extractedLogEntries.filter(recordIsExplicitlyOpen);
   const unclassifiedLogEntries = extractedLogEntries.filter((record) =>
     Boolean(recordText(record).trim()) && !recordIsExplicitlyOpen(record) &&
