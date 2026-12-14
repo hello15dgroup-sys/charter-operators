@@ -311,6 +311,8 @@ export async function lookupOperatorAccessCode(
           redeemed_at: new Date().toISOString(),
           redeemed_by_email: cleanEmail,
           organisation_id: pendingClaim.organisation_id,
+
+          orm_operator_id: pendingClaim.orm_operator_id,
         },
         existingOrganisationId: membership?.organisation_id || pendingClaim.organisation_id,
         existingUserId: claimedUser.id,
@@ -331,8 +333,10 @@ export async function lookupOperatorAccessCode(
         redeemed_at: new Date().toISOString(),
         redeemed_by_email: cleanEmail,
         organisation_id: pendingClaim.organisation_id,
+
+        orm_operator_id: pendingClaim.orm_operator_id,
       },
-      pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
+      pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id, ormOperatorId: pendingClaim.orm_operator_id },
     };
   }
 
