@@ -298,6 +298,7 @@ async function extractWithGeminiVision(params: {
             aircraft_serial_number: { type: Type.STRING, nullable: true },
             valid_from: { type: Type.STRING, nullable: true },
             valid_until: { type: Type.STRING, nullable: true },
+            next_inspection_due: { type: Type.STRING, nullable: true },
             policy_number: { type: Type.STRING, nullable: true },
             coverage_limit: { type: Type.STRING, nullable: true },
             operational_approvals: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
@@ -353,6 +354,7 @@ async function extractWithGeminiVision(params: {
       aircraft_serial_number?: string | null;
       valid_from?: string | null;
       valid_until?: string | null;
+      next_inspection_due?: string | null;
       policy_number?: string | null;
       coverage_limit?: string | null;
       operational_approvals?: string[] | null;
@@ -399,6 +401,7 @@ async function extractWithGeminiVision(params: {
         aircraft_serial_number: parsed.aircraft_serial_number || null,
         valid_from: parsed.valid_from || null,
         valid_until: parsed.valid_until || null,
+        next_inspection_due: parsed.next_inspection_due || null,
         policy_number: parsed.policy_number || null,
         coverage_limit: parsed.coverage_limit || null,
         operational_approvals: Array.isArray(parsed.operational_approvals) ? parsed.operational_approvals.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : null,
@@ -510,7 +513,7 @@ export function runDeterministicValidation(
   input: DeterministicValidationInput,
 ): DeterministicValidationOutput {
   const { extraction, declaredDocType, requirement, submittedMetadata } = input;
-  const resolvedExpiresAt = extraction.fields?.expiry_date || extraction.fields?.valid_until || '';
+  const resolvedExpiresAt = extraction.fields?.expiry_date || extraction.fields?.valid_until || extraction.fields?.next_inspection_due || '';
   const resolvedNumber = extraction.fields?.document_number || extraction.fields?.policy_number || '';
   const resolvedAuthority = extraction.fields?.issuing_authority || '';
   const review = (
@@ -662,7 +665,7 @@ export function runDeterministicValidation(
   }
 
   const comparisons: Array<{ key: string; expected?: string; actual: string | null | undefined; label: string }> = [
-    { key: 'expiry_date', expected: submittedMetadata.expires_at, actual: f.expiry_date || f.valid_until, label: 'expiry date' },
+    { key: 'expiry_date', expected: submittedMetadata.expires_at, actual: f.expiry_date || f.valid_until || f.next_inspection_due, label: 'expiry date' },
     { key: 'document_number', expected: submittedMetadata.document_number, actual: f.document_number || f.policy_number, label: 'document number' },
     { key: 'holder_name', expected: submittedMetadata.holder_name, actual: f.holder_or_company_name, label: 'holder or company name' },
     { key: 'aircraft_registration', expected: submittedMetadata.aircraft_registration, actual: f.aircraft_registration, label: 'aircraft registration' },
