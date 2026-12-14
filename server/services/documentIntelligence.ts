@@ -223,12 +223,26 @@ function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResult {
     ? extraction.structured_data as Record<string, unknown>
     : {};
   const extras: Record<string, string | null> = {};
+  for (const [key, value] of Object.entries(structured)) {
+    if (key === 'additional_fields' || key === 'repeated_records' || key === 'table_data') continue;
+    if (typeof value === 'string' && value.trim()) {
+      extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = value.trim();
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = String(value);
+    }
+  }
   if (Array.isArray(structured.additional_fields)) {
     for (const item of structured.additional_fields) {
       if (!item || typeof item.name !== 'string' || !item.name.trim()) continue;
       extras[item.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')] =
         typeof item.value === 'string' ? item.value.trim() || null : null;
     }
+  }
+  if (Array.isArray(structured.repeated_records) && structured.repeated_records.length) {
+    extras.repeated_records = JSON.stringify(structured.repeated_records);
+  }
+  if (Array.isArray(structured.table_data) && structured.table_data.length) {
+    extras.table_data = JSON.stringify(structured.table_data);
   }
   const merged = { ...structured, ...extras };
   const rawText = typeof extraction.raw_text === 'string' ? extraction.raw_text : '';
