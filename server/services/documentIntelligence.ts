@@ -242,6 +242,15 @@ async function extractWithGeminiVision(params: {
       'CERTIFICATE_OF_AIRWORTHINESS, AIRCRAFT_REGISTRATION_CERT, RADIO_LICENCE, MAINTENANCE_RELEASE,',
       'PILOT_LICENCE, MEDICAL_CERTIFICATE, TYPE_RATING_ENDORSEMENT, ENGINEER_LICENCE,',
       'OVERFLIGHT_PERMIT, CREW_MANIFEST, FLIGHT_PLAN_FILING, POST_FLIGHT_TECH_LOG, UNRELATED_DOCUMENT.',
+      'For company certificates, extract holder/company name, certificate number, issuing authority, issue date and expiry date.',
+      'For insurance, extract policy number, insurer/authority, coverage limit and the visible policy validity dates.',
+      'For aircraft records, extract registration mark, manufacturer serial number, certificate number, authority and validity dates.',
+      'For crew credentials, extract holder name, licence category, medical class or aircraft type rating as applicable.',
+      'For permits, extract permit number, issuing authority, issuer country, covered jurisdictions, flight reference and validity period.',
+      'For manifests, extract the flight reference and aligned crew member names and crew roles as visible lists.',
+      'For flight plans, extract flight reference, departure airport, arrival airport and filing status.',
+      'For post-flight technical logs, extract aircraft registration, date, signatory name and maintenance action.',
+      'All values must be visible in the file. Do not infer missing fields from the declared document type or uploaded form data.',
       'Format dates as YYYY-MM-DD when clearly readable.',
       'Return readability as CLEAR, PARTIAL, or ILLEGIBLE, and set visual_alterations_detected to true only if tampering/cropping/obscuring is visibly evident.',
     ].join('\n');
@@ -276,6 +285,25 @@ async function extractWithGeminiVision(params: {
             issuer_country: { type: Type.STRING, nullable: true },
             issue_date: { type: Type.STRING, nullable: true },
             expiry_date: { type: Type.STRING, nullable: true },
+            aircraft_serial_number: { type: Type.STRING, nullable: true },
+            valid_from: { type: Type.STRING, nullable: true },
+            valid_until: { type: Type.STRING, nullable: true },
+            policy_number: { type: Type.STRING, nullable: true },
+            coverage_limit: { type: Type.STRING, nullable: true },
+            operational_approvals: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
+            approval_scope: { type: Type.STRING, nullable: true },
+            licence_category: { type: Type.STRING, nullable: true },
+            medical_class: { type: Type.STRING, nullable: true },
+            type_rating: { type: Type.STRING, nullable: true },
+            permit_jurisdictions: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
+            flight_reference: { type: Type.STRING, nullable: true },
+            departure_airport: { type: Type.STRING, nullable: true },
+            arrival_airport: { type: Type.STRING, nullable: true },
+            filing_status: { type: Type.STRING, nullable: true },
+            crew_member_names: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
+            crew_roles: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
+            signatory_name: { type: Type.STRING, nullable: true },
+            maintenance_action: { type: Type.STRING, nullable: true },
             readability: { type: Type.STRING },
             visual_alterations_detected: { type: Type.BOOLEAN },
             confidence: { type: Type.NUMBER },
@@ -312,6 +340,25 @@ async function extractWithGeminiVision(params: {
       issuer_country?: string | null;
       issue_date?: string | null;
       expiry_date?: string | null;
+      aircraft_serial_number?: string | null;
+      valid_from?: string | null;
+      valid_until?: string | null;
+      policy_number?: string | null;
+      coverage_limit?: string | null;
+      operational_approvals?: string[] | null;
+      approval_scope?: string | null;
+      licence_category?: string | null;
+      medical_class?: string | null;
+      type_rating?: string | null;
+      permit_jurisdictions?: string[] | null;
+      flight_reference?: string | null;
+      departure_airport?: string | null;
+      arrival_airport?: string | null;
+      filing_status?: string | null;
+      crew_member_names?: string[] | null;
+      crew_roles?: string[] | null;
+      signatory_name?: string | null;
+      maintenance_action?: string | null;
       readability?: string;
       visual_alterations_detected?: boolean;
       confidence?: number;
@@ -339,6 +386,25 @@ async function extractWithGeminiVision(params: {
         issuer_country: parsed.issuer_country || null,
         issue_date: parsed.issue_date || null,
         expiry_date: parsed.expiry_date || null,
+        aircraft_serial_number: parsed.aircraft_serial_number || null,
+        valid_from: parsed.valid_from || null,
+        valid_until: parsed.valid_until || null,
+        policy_number: parsed.policy_number || null,
+        coverage_limit: parsed.coverage_limit || null,
+        operational_approvals: Array.isArray(parsed.operational_approvals) ? parsed.operational_approvals.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : null,
+        approval_scope: parsed.approval_scope || null,
+        licence_category: parsed.licence_category || null,
+        medical_class: parsed.medical_class || null,
+        type_rating: parsed.type_rating || null,
+        permit_jurisdictions: Array.isArray(parsed.permit_jurisdictions) ? parsed.permit_jurisdictions.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : null,
+        flight_reference: parsed.flight_reference || null,
+        departure_airport: parsed.departure_airport || null,
+        arrival_airport: parsed.arrival_airport || null,
+        filing_status: parsed.filing_status || null,
+        crew_member_names: Array.isArray(parsed.crew_member_names) ? parsed.crew_member_names.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : null,
+        crew_roles: Array.isArray(parsed.crew_roles) ? parsed.crew_roles.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : null,
+        signatory_name: parsed.signatory_name || null,
+        maintenance_action: parsed.maintenance_action || null,
         readability,
         visual_alterations_detected: Boolean(parsed.visual_alterations_detected),
         visible_summary: String(parsed.visible_summary || 'Document processed.'),
