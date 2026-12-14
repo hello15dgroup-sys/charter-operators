@@ -791,7 +791,7 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
   validation: DeterministicValidationOutput;
   publicSummary: DocumentIntelligenceSummaryPublic;
 }> {
-  const eventId = `die_${crypto.randomUUID().slice(0, 10)}`;
+  const eventId = crypto.randomUUID();
   const now = new Date().toISOString();
   const storageKey = buildScopedStorageKey({
     scope: params.scope,
