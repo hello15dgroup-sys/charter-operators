@@ -201,6 +201,7 @@ export async function assessMissionIntelligence(params: {
   requestId: string;
   mission: MissionEngagement;
   aircraft: AircraftRecord;
+  checkpoint?: 'T48' | 'T24' | 'T6';
 }): Promise<Record<string, unknown>> {
   const { mission, aircraft } = params;
   const client = getSupabaseAdmin();
@@ -794,6 +795,7 @@ export async function assessMissionIntelligence(params: {
     source_metadata: {
       weather_sources: ['Open-Meteo Forecast API', 'NOAA Aviation Weather Center METAR/TAF API'],
       weather_assessed_at: now,
+      scheduled_checkpoint: params.checkpoint || null,
       eligibility_snapshot: eligibilitySnapshot,
       crew_source: 'OCC mission crew manifest and operator personnel/credential registries',
       maintenance_source: 'Supabase aircraft maintenance and aircraft document registries',
@@ -820,6 +822,20 @@ export async function assessMissionIntelligence(params: {
     actor_id: 'MISSION_INTELLIGENCE',
     occurred_at: now,
   }));
+  if (params.checkpoint) logRows.push({
+    organisation_id: params.organisationId,
+    mission_id: mission.id,
+    mission_reference: mission.mission_reference,
+    assessment_id: insert.data.id,
+    event_type: `MISSION_INTELLIGENCE_${params.checkpoint}_COMPLETED`,
+    severity: 'SYSTEM',
+    message: `Scheduled ${params.checkpoint} Mission Intelligence checkpoint completed.`,
+    action_required: null,
+    event_payload: { checkpoint: params.checkpoint, aircraft_registration: aircraft.registration },
+    actor_type: 'SYSTEM',
+    actor_id: 'MISSION_INTELLIGENCE_SCHEDULER',
+    occurred_at: now,
+  } as any);
   logRows.push({
     organisation_id: params.organisationId,
     mission_id: mission.id,
@@ -839,6 +855,7 @@ export async function assessMissionIntelligence(params: {
 
   return {
     assessment_id: insert.data.id,
+    assessment_purpose: params.checkpoint ? `SCHEDULED_${params.checkpoint}` : 'MISSION_READINESS_AWARENESS',
     assessment_status: assessmentStatus,
     assessed_at: insert.data.assessed_at,
     mission_reference: mission.mission_reference,
