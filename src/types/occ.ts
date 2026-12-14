@@ -204,6 +204,7 @@ export interface ExtractedDocumentFields {
   expiry_date: string | null;
   valid_from?: string | null;
   valid_until?: string | null;
+  next_inspection_due?: string | null;
   policy_number?: string | null;
   coverage_limit?: string | null;
   operational_approvals?: string[] | null;
