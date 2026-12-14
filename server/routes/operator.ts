@@ -2328,6 +2328,7 @@ operatorRouter.get('/missions/engagements', (req: AuthenticatedRequest, res) => 
   sendSuccess(res, 200, items, req.requestId);
 });
 
+
 operatorRouter.post('/missions/offers/:offer_id/quote', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_QUOTE')) {
@@ -2336,91 +2337,126 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
   }
   const idemp = checkIdempotency(`quote:${auth.organisationId}:${req.params.offer_id}`, req, res, req.requestId!);
   if (idemp.replayed) return;
-
-  const msn = store.missions.find(
-    (m) => m.id === req.params.offer_id && m.organisation_id === auth.organisationId,
-  );
-  if (!msn) {
-    sendError(res, 404, 'OFFER_NOT_FOUND', 'Mission offer not found.', req.requestId);
-    return;
-  }
+  const msn = store.missions.find((m) => m.id === req.params.offer_id && m.organisation_id === auth.organisationId);
+  if (!msn) { sendError(res, 404, 'OFFER_NOT_FOUND', 'Mission offer not found.', req.requestId); return; }
   if (new Date(msn.response_deadline).getTime() < Date.now()) {
-    sendError(res, 422, 'RESPONSE_WINDOW_CLOSED', 'Offer deadline has passed.', req.requestId);
-    return;
+    sendError(res, 422, 'RESPONSE_WINDOW_CLOSED', 'Offer deadline has passed.', req.requestId); return;
   }
   const aircraftId = String(req.body?.aircraft_id || '');
-  const ac = store.aircraft.find(
-    (a) => a.id === aircraftId && a.organisation_id === auth.organisationId,
-  );
+  const ac = store.aircraft.find((a) => a.id === aircraftId && a.organisation_id === auth.organisationId);
   if (!ac || ac.authorisation_status !== 'VERIFIED' || ac.maintenance_status !== 'MAINTENANCE_READY') {
-    sendError(res, 422, 'AIRCRAFT_NOT_ELIGIBLE', 'Selected aircraft must be VERIFIED and MAINTENANCE_READY.', req.requestId);
-    return;
+    sendError(res, 422, 'AIRCRAFT_NOT_ELIGIBLE', 'Selected aircraft must be independently VERIFIED and maintenance-ready.', req.requestId); return;
+  }
+  const quoteValue = Number(req.body?.quoted_amount || 0);
+  const currency = String(req.body?.currency || msn.currency || 'USD').toUpperCase();
+  if (!Number.isFinite(quoteValue) || quoteValue <= 0 || !/^[A-Z]{3}$/.test(currency)) {
+    sendError(res, 400, 'INVALID_QUOTE_AMOUNT', 'Enter a positive quote amount and a valid three-letter currency code.', req.requestId); return;
+  }
+  const quotedAmount = quoteValue.toFixed(2);
+  const now = new Date().toISOString();
+  const validUntil = String(req.body?.valid_until || msn.response_deadline);
+  const validUntilTime = new Date(validUntil).getTime();
+  if (!Number.isFinite(validUntilTime) || validUntilTime <= Date.now()) {
+    sendError(res, 422, 'QUOTE_EXPIRY_INVALID', 'The quote validity deadline must be in the future.', req.requestId); return;
+  }
+  const client = getSupabaseAdmin();
+  let primarySelection: Record<string, unknown> | null = null;
+  if (client) {
+    const link = await resolveDurableOperatorLink(auth);
+    if (!link) { sendError(res, 422, 'OPERATOR_PROFILE_LINK_MISSING', 'Your organisation is not linked to an operator registry record.', req.requestId); return; }
+    const [{ data: asset }, { data: candidates, error: ormError }] = await Promise.all([
+      client.from('financial_assets').select('asset_code').eq('asset_code', currency).eq('asset_status', 'ACTIVE').maybeSingle(),
+      client.rpc('get_orm_candidates', { p_mission_id: msn.id }),
+    ]);
+    if (ormError) { sendError(res, 503, 'ORM_READINESS_UNAVAILABLE', 'Mission readiness and ORM selection could not be evaluated.', req.requestId); return; }
+    if (!asset) { sendError(res, 422, 'QUOTE_CURRENCY_NOT_CONFIGURED', 'The quote currency is not enabled in the financial engine.', req.requestId); return; }
+    const candidate = (candidates || []).find((item: Record<string, unknown>) => String(item.operator_uuid) === link.operator.id);
+    if (!candidate) {
+      sendError(res, 422, 'OPERATOR_NOT_ORM_ELIGIBLE', 'This operator is not currently eligible in ORM for this mission. Check aircraft authorisation, maintenance evidence, operator compliance and mission readiness.', req.requestId);
+      return;
+    }
+    const { data: savedQuote, error: quoteError } = await client.from('operator_quotes').insert({
+      mission_id: msn.id,
+      operator_id: link.operator.operator_id,
+      operator_name: link.operator.company_name,
+      aircraft_tail_number: ac.registration,
+      aircraft_type: ac.model,
+      quote_amount: quotedAmount,
+      quote_currency_code: currency,
+      platform_markup_rate: 0.05,
+      gross_quote_amount: null,
+      suitability_score: 0,
+      fleet_tier_match: true,
+      reputation_rating: Number(candidate.reputation_rating || link.operator.reputation_rating || 0),
+      dispatch_reliability_score: Number(candidate.dispatch_reliability_score || link.operator.dispatch_reliability_score || 0),
+      lead_time_hours: Math.max(0, Math.floor((new Date(msn.operating_window_start).getTime() - Date.now()) / 3600000)),
+      is_selected: false,
+      selection_rank: Number(candidate.priority_rank || 0),
+      status: 'SUBMITTED',
+      notes: String(req.body?.notes || '').slice(0, 2000),
+      valid_until: validUntil,
+      tta_expires_at: validUntil,
+      dispatch_status: 'PENDING_ACK',
+    }).select('*').single();
+    if (quoteError || !savedQuote) {
+      sendError(res, 503, 'QUOTE_PERSISTENCE_FAILED', 'The quote could not be recorded in the mission database.', req.requestId); return;
+    }
+    const { data: selection, error: selectionError } = await client.rpc('refresh_mission_primary_operator_quote', { p_mission_id: msn.id });
+    if (selectionError) {
+      sendError(res, 503, 'ORM_QUOTE_SELECTION_FAILED', 'The quote was recorded but the ORM primary-operator selection did not complete. Contact 15D Operations; do not submit a duplicate quote.', req.requestId); return;
+    }
+    primarySelection = selection as Record<string, unknown>;
+    if (primarySelection?.selected !== true) {
+      sendError(res, 409, 'QUOTE_NOT_SELECTED_BY_ORM', 'Your quote is recorded, but ORM has not selected it as the primary operator quote. No mission award or financial activation has occurred.', req.requestId); return;
+    }
+  } else if (process.env.NODE_ENV === 'production') {
+    sendError(res, 503, 'QUOTE_DATABASE_UNAVAILABLE', 'Mission quotes require the durable ORM and financial database.', req.requestId); return;
   }
 
-  const quotedAmount = Number(req.body?.quoted_amount || msn.disclosed_commercial_amount).toFixed(2);
-  const now = new Date().toISOString();
   const prev = msn.status;
   msn.quotes.push({
     version: msn.quotes.length + 1,
-    currency: String(req.body?.currency || msn.currency),
+    currency,
     quoted_amount: quotedAmount,
     aircraft_id: ac.id,
     estimated_availability_at: String(req.body?.estimated_availability_at || msn.operating_window_start),
-    valid_until: String(req.body?.valid_until || msn.response_deadline),
+    valid_until: validUntil,
     notes: String(req.body?.notes || ''),
     submitted_by: auth.userId,
     submitted_at: now,
   });
   msn.status = 'QUOTED';
   msn.assigned_aircraft_id = ac.id;
-  msn.disclosed_commercial_amount = quotedAmount;
+  // The client-disclosed amount is not overwritten by an operator quote.
   msn.updated_at = now;
   msn.activity_log.unshift({
     id: `act_${crypto.randomUUID().slice(0, 6)}`,
     timestamp: now,
-    event: `Quote v${msn.quotes.length} (${quotedAmount} ${msn.currency}) submitted for ${ac.registration}. Acknowledgement remains separate.`,
+    event: `Quote v${msn.quotes.length} (${quotedAmount} ${currency}) submitted for ${ac.registration}; ORM selected the primary operator quote.`,
     actor: auth.fullName,
   });
-
   createAuditEvent({
-    request_id: req.requestId!,
-    correlation_id: `MSN-${msn.id}`,
-    actor_id: auth.userId,
-    actor_role: auth.role,
-    organisation_id: auth.organisationId,
-    resource_id: msn.id,
-    event_type: 'MISSION_QUOTE_SUBMITTED',
-    previous_state: prev,
-    resulting_state: 'QUOTED',
-    outcome: 'SUCCESS',
-    failure_reason: null,
+    request_id: req.requestId!, correlation_id: `MSN-${msn.id}`, actor_id: auth.userId,
+    actor_role: auth.role, organisation_id: auth.organisationId, resource_id: msn.id,
+    event_type: 'MISSION_QUOTE_SUBMITTED_AND_ORM_SELECTED', previous_state: prev,
+    resulting_state: 'QUOTED', outcome: 'SUCCESS', failure_reason: null,
   });
-
   await notifyOperatorByOrganisation({
     organisationId: auth.organisationId,
-    title: `Mission Quote Submitted: ${msn.mission_reference}`,
-    subject: `15D Wings™ OCC — Quote v${msn.quotes.length} Submitted (${msn.mission_reference})`,
-    summaryLines: [
-      `Quote v${msn.quotes.length} for mission ${msn.mission_reference} (${msn.departure_airport} → ${msn.arrival_airport}) has been logged with ${ac.registration}.`,
-    ],
+    title: `Primary Mission Quote Recorded: ${msn.mission_reference}`,
+    subject: `15D Wings™ OCC — ORM Quote Recorded (${msn.mission_reference})`,
+    summaryLines: [`Your quote for mission ${msn.mission_reference} was stored in Supabase and selected by ORM as the current primary operator quote. Final mission acceptance remains a separate step.`],
     details: [
       { label: 'Mission Reference', value: msn.mission_reference },
-      { label: 'Route', value: `${msn.departure_airport} → ${msn.arrival_airport}` },
       { label: 'Aircraft', value: ac.registration },
-      { label: 'Quoted Amount', value: `${quotedAmount} ${msn.currency}` },
-      { label: 'Submitted By', value: auth.fullName },
+      { label: 'Quote', value: `${quotedAmount} ${currency}` },
+      { label: 'ORM Rank', value: String(primarySelection?.selection_rank ?? '—') },
+      { label: 'Dispatch Acknowledgement', value: 'Pending — not yet accepted' },
     ],
-    ctaLabel: 'Open Missions Desk',
-    ctaPath: '/',
-    template: 'MISSION_QUOTE_SUBMITTED',
-    metadata: { mission_id: msn.id, mission_reference: msn.mission_reference },
+    ctaLabel: 'Open Missions Desk', ctaPath: '/', template: 'MISSION_QUOTE_SUBMITTED',
+    metadata: { mission_id: msn.id, mission_reference: msn.mission_reference, orm_selection: primarySelection },
   });
-
-  const body = {
-    success: true,
-    data: envelopeMission(msn, auth),
-    meta: { request_id: req.requestId!, timestamp: now },
-  };
+  const body = { success: true, data: envelopeMission(msn, auth), meta: { request_id: req.requestId!, timestamp: now } };
   storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 200, body);
   res.status(200).json(body);
 });
