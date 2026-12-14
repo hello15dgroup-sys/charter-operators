@@ -571,7 +571,7 @@ export const store: OccStore = {
       requires_independent_verification: true,
       requires_aviation_document: true,
       active: true,
-      required_fields: ["mission_reference","crew_members"],
+      required_fields: ["mission_reference","crew_member_names","crew_roles"],
       description: 'Assigned crew manifest for this specific mission engagement.',
     },
     {
@@ -726,7 +726,7 @@ export const store: OccStore = {
       minimum_validation_score: 0.68,
       requires_independent_verification: false,
       requires_aviation_document: false,
-      required_fields: ['mission_reference', 'passenger_count', 'passenger_records'],
+      required_fields: ['mission_reference', 'passenger_count', 'repeated_records'],
       active: true,
       description: "Passenger manifest for the specific flight, subject to applicable privacy and border rules.",
     },
