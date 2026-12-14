@@ -341,11 +341,16 @@ export default function App() {
       setTelemetrySeries((prev) => [...prev.slice(1), onbRes.readiness_percentage || 0]);
 
       const failedSections = tasks
-        .filter((_, index) => settled[index]?.status === 'rejected')
-        .map(([label]) => label);
+        .map(([label], index) => {
+          const result = settled[index];
+          if (result?.status !== 'rejected') return null;
+          const reason = result.reason instanceof Error ? result.reason.message : 'request failed';
+          return `${label}: ${reason.slice(0, 240)}`;
+        })
+        .filter((value): value is string => Boolean(value));
 
       if (failedSections.length > 0) {
-        const msg = `Some workspace sections could not be synced: ${failedSections.join(', ')}. Your authenticated operator profile remains available; retry sync before relying on any unavailable status.`;
+        const msg = `Some workspace sections could not be synced: ${failedSections.join(' | ')}. Your authenticated operator profile remains available; retry sync before relying on any unavailable status.`;
         setWorkspaceError(msg);
         showToast('Partial Workspace Sync', msg, 'amber');
       } else {
