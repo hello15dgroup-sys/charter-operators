@@ -851,9 +851,9 @@ export function envelopeKyc(kyc: KycApplication, auth: AuthenticatedContext): Re
   };
 }
 
-export function envelopeDva(dva: FinancialAccountApplication, auth: AuthenticatedContext): ResourceControls<FinancialAccountApplication> {
+export function envelopeDva(dva: FinancialAccountApplication, auth: AuthenticatedContext, kycVerifiedOverride?: boolean): ResourceControls<FinancialAccountApplication> {
   const kyc = store.kycApplications.find((k) => k.organisation_id === dva.organisation_id);
-  const kycVerified = kyc?.status === 'VERIFIED';
+  const kycVerified = typeof kycVerifiedOverride === 'boolean' ? kycVerifiedOverride : kyc?.status === 'VERIFIED';
   const canApply = hasPermission(auth, 'APPLY_FINANCIAL_ACCOUNT');
 
   const permitted_actions: string[] = [];
