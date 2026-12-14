@@ -243,6 +243,24 @@ function mapCatalogueTypeToOccCategory(type: string): 'ULTRA' | 'HEAVY' | 'SUPER
 }
 
 const aircraftMediaUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } }).single('file');
+
+const kycEvidenceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } }).single('file');
+function handleKycEvidenceUpload(req: Request, res: Response, next: NextFunction): void {
+  kycEvidenceUpload(req, res, (error: unknown) => {
+    if (!error) { next(); return; }
+    const authReq = req as AuthenticatedRequest;
+    if ((error as { code?: string })?.code === 'LIMIT_FILE_SIZE') {
+      sendError(res, 413, 'KYC_EVIDENCE_TOO_LARGE', 'Corporate compliance evidence must not exceed 20 MB.', authReq.requestId);
+      return;
+    }
+    sendError(res, 400, 'KYC_EVIDENCE_UPLOAD_FAILED', 'The selected compliance document could not be processed.', authReq.requestId);
+  });
+}
+function kycEvidenceMagicMatches(buffer: Buffer, mime: string): boolean {
+  if (mime === 'application/pdf') return buffer.length > 5 && buffer.toString('ascii', 0, 5) === '%PDF-';
+  return mediaMagicMatches(buffer, mime);
+}
+
 function handleAircraftMediaUpload(req: Request, res: Response, next: NextFunction): void {
   aircraftMediaUpload(req, res, (error: unknown) => {
     if (!error) { next(); return; }
@@ -2907,7 +2925,7 @@ async function loadOperatorKycEnvelope(auth: AuthenticatedRequest['auth']): Prom
       control_basis: String(party.control_basis || ''),
     })),
     source_of_funds: String(providerResult.source_of_funds || ''),
-    evidence_refs: (evidence || []).map((item: Record<string, unknown>) => String(item.storage_object_reference || '')).filter(Boolean),
+    evidence_refs: (evidence || []).map((item: Record<string, unknown>) => String(((item.provider_result || {}) as Record<string, unknown>).file_name || item.evidence_type || 'Evidence document')).filter(Boolean),
     provider_reference: app.provider_application_reference ? String(app.provider_application_reference) : null,
     additional_info_request: app.provider_decision_summary ? String(app.provider_decision_summary) : null,
     rejection_reason: app.provider_decision_code === 'REJECTED' ? String(app.provider_decision_summary || 'Application rejected') : null,
@@ -3035,9 +3053,16 @@ operatorRouter.post('/financial/kyc/applications/:id/parties', async (req: Authe
   sendSuccess(res, 201, await loadOperatorKycEnvelope(auth), req.requestId);
 });
 
-operatorRouter.post('/financial/kyc/applications/:id/evidence', async (req: AuthenticatedRequest, res) => {
+
+operatorRouter.post('/financial/kyc/applications/:id/evidence', handleKycEvidenceUpload, async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_KYC')) { sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC evidence.', req.requestId); return; }
+  const file = req.file;
+  const mime = String(file?.mimetype || '').toLowerCase();
+  const allowed = new Set(['application/pdf','image/jpeg','image/png','image/webp','image/heic','image/heif']);
+  if (!file || !file.buffer?.length || !allowed.has(mime) || !kycEvidenceMagicMatches(file.buffer, mime)) {
+    sendError(res, 400, 'KYC_EVIDENCE_FILE_INVALID', 'Upload a valid PDF or supported image file.', req.requestId); return;
+  }
   const client = getSupabaseAdmin();
   if (!client) { sendError(res, 503, 'KYC_STORAGE_UNAVAILABLE', 'Secure compliance storage is unavailable.', req.requestId); return; }
   const link = await resolveDurableOperatorLink(auth);
@@ -3047,18 +3072,33 @@ operatorRouter.post('/financial/kyc/applications/:id/evidence', async (req: Auth
   if (!app || !['DRAFT','ADDITIONAL_INFORMATION_REQUIRED','RESUBMITTED'].includes(String(app.status))) {
     sendError(res, 404, 'KYC_NOT_EDITABLE', 'This compliance application is unavailable or no longer editable.', req.requestId); return;
   }
-  const evidenceRef = String(req.body?.evidence_ref || '').trim();
   const evidenceType = String(req.body?.evidence_type || 'CORPORATE_REGISTRATION').trim().toUpperCase();
-  const issuerCountry = req.body?.issuer_country_code ? normaliseCountryCode(req.body.issuer_country_code) : null;
-  if (!evidenceRef || /^https?:\/\//i.test(evidenceRef) || !/^[A-Z0-9_]{3,64}$/.test(evidenceType)) {
-    sendError(res, 400, 'KYC_EVIDENCE_REFERENCE_REQUIRED', 'Provide a private storage object reference and a valid evidence type.', req.requestId); return;
-  }
-  const { error } = await client.from('operator_kyc_evidence').insert({
-    kyc_application_id: app.id, evidence_type: evidenceType,
-    issuer_country_code: issuerCountry, storage_object_reference: evidenceRef,
-    evidence_status: 'SUBMITTED', provider_result: { execution_mode: 'MANUAL' },
+  if (!/^[A-Z0-9_]{3,64}$/.test(evidenceType)) { sendError(res, 400, 'KYC_EVIDENCE_TYPE_INVALID', 'Choose a valid evidence category.', req.requestId); return; }
+  const bucket = 'occ-kyc-evidence';
+  const filename = safeMediaFilename(file.originalname || 'compliance-evidence');
+  const storagePath = `${auth.organisationId}/${app.id}/${crypto.randomUUID()}-${filename}`;
+  const { error: uploadError } = await client.storage.from(bucket).upload(storagePath, file.buffer, { contentType: mime, upsert: false });
+  if (uploadError) { sendError(res, 503, 'KYC_EVIDENCE_STORAGE_FAILED', 'The compliance document could not be stored privately.', req.requestId); return; }
+  const contentHash = crypto.createHash('sha256').update(file.buffer).digest('hex');
+  const { error: insertError } = await client.from('operator_kyc_evidence').insert({
+    kyc_application_id: app.id,
+    evidence_type: evidenceType,
+    issuer_country_code: req.body?.issuer_country_code ? normaliseCountryCode(req.body.issuer_country_code) : null,
+    storage_object_reference: `${bucket}/${storagePath}`,
+    content_sha256: contentHash,
+    evidence_status: 'SUBMITTED',
+    provider_result: { execution_mode: 'MANUAL', file_name: filename, mime_type: mime, file_size_bytes: file.size },
   });
-  if (error) { sendError(res, 503, 'KYC_EVIDENCE_SAVE_FAILED', 'The private evidence reference could not be attached.', req.requestId); return; }
+  if (insertError) {
+    await client.storage.from(bucket).remove([storagePath]);
+    sendError(res, 503, 'KYC_EVIDENCE_RECORD_FAILED', 'The private evidence upload could not be attached to the compliance application.', req.requestId); return;
+  }
+  await client.from('operator_kyc_audit_events').insert({
+    operator_id: link.operator.id, kyc_application_id: app.id, actor_type: 'OPERATOR_USER',
+    actor_id: null, event_type: 'MANUAL_KYC_EVIDENCE_UPLOADED', from_status: String(app.status),
+    to_status: String(app.status), event_reference: contentHash,
+    event_metadata: { evidence_type: evidenceType, file_name: filename },
+  });
   sendSuccess(res, 201, await loadOperatorKycEnvelope(auth), req.requestId);
 });
 
