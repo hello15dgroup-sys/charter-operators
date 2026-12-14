@@ -40,9 +40,9 @@ interface FinancialsOficViewProps {
   permissions: string[];
   onAddKycParty: (
     appId: string,
-    payload: { party_type: string; full_name: string; ownership_percentage: number; nationality_code: string },
+    payload: { party_type: string; full_name: string; date_of_birth: string; ownership_percentage: number; nationality_code: string; residence_country_code: string; control_basis: string },
   ) => Promise<void>;
-  onSubmitKycEvidence: (appId: string, evidenceName: string) => Promise<void>;
+  onSubmitKycEvidence: (appId: string, formData: FormData) => Promise<void>;
   onSubmitKycToProvider: (
     appId: string,
     payload: { source_of_funds: string; jurisdiction_code: string },
@@ -55,14 +55,10 @@ interface FinancialsOficViewProps {
     network: string;
   }) => Promise<void>;
   onRegisterDestination: (payload: {
-    destination_type: string;
-    label: string;
-    provider_code: string;
-    currency: string;
-    asset: string;
-    network: string;
-    account_identifier: string;
-    beneficiary_name: string;
+    destination_type: string; label: string; currency: string; asset: string; beneficiary_name: string;
+    jurisdiction_code: string; transfer_rail?: string; bank_name?: string; bank_code?: string;
+    account_number?: string; swift_bic?: string; iban?: string; bank_address?: string; branch_name?: string;
+    routing_number?: string; wallet_address?: string; network_name?: string; chain_id?: string;
   }) => Promise<void>;
   onVerifyDestination: (id: string) => Promise<void>;
   onRequestWithdrawal: (payload: {
@@ -101,13 +97,17 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
     kyc.data.source_of_funds || 'Charter aviation & ACMI revenue',
   );
   const [jurisdictionCode, setJurisdictionCode] = useState(kyc.data.jurisdiction_code || 'NG');
-  const [evidenceDoc, setEvidenceDoc] = useState('Beneficial_Ownership_Attestation_2026.pdf');
+  const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
+  const [evidenceType, setEvidenceType] = useState('CORPORATE_REGISTRATION');
 
   const [showAddParty, setShowAddParty] = useState(false);
   const [partyType, setPartyType] = useState('BENEFICIAL_OWNER');
   const [partyName, setPartyName] = useState('');
   const [partyOwnership, setPartyOwnership] = useState('25');
   const [partyNationality, setPartyNationality] = useState('NG');
+  const [partyDateOfBirth, setPartyDateOfBirth] = useState('');
+  const [partyResidence, setPartyResidence] = useState('NG');
+  const [partyControlBasis, setPartyControlBasis] = useState('Beneficial ownership / control');
 
   const [selectedProductId, setSelectedProductId] = useState(products[0]?.product_id || '');
   const activeProduct =
@@ -351,18 +351,27 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
                   placeholder="Country"
                   className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
                 />
+                <input type="date" value={partyDateOfBirth} onChange={(e) => setPartyDateOfBirth(e.target.value)}
+                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white" />
+                <input value={partyResidence} onChange={(e) => setPartyResidence(e.target.value.toUpperCase())} maxLength={2}
+                  placeholder="Residence country" className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase" />
+                <input value={partyControlBasis} onChange={(e) => setPartyControlBasis(e.target.value)}
+                  placeholder="Control basis" className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white" />
                 <LiquidGlassButton
                   mode="blue"
                   size="xs"
                   onClick={async () => {
-                    if (!partyName.trim()) return;
+                    if (!partyName.trim() || !partyDateOfBirth || !/^[A-Z]{2}$/.test(partyResidence)) return;
                     await onAddKycParty(kyc.data.id, {
                       party_type: partyType,
                       full_name: partyName.trim(),
+                      date_of_birth: partyDateOfBirth,
                       ownership_percentage: Number(partyOwnership) || 0,
                       nationality_code: partyNationality.toUpperCase() || 'NG',
+                      residence_country_code: partyResidence.toUpperCase(),
+                      control_basis: partyControlBasis.trim(),
                     });
-                    setPartyName('');
+                    setPartyName(''); setPartyDateOfBirth('');
                     setShowAddParty(false);
                   }}
                 >
@@ -399,20 +408,24 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
                 placeholder="Primary source of revenue"
                 className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
               />
-              <div className="flex gap-2">
-                <input
-                  value={jurisdictionCode}
-                  onChange={(e) => setJurisdictionCode(e.target.value)}
-                  maxLength={4}
-                  placeholder="Country"
-                  className="w-24 bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
-                />
-                <input
-                  value={evidenceDoc}
-                  onChange={(e) => setEvidenceDoc(e.target.value)}
-                  placeholder="Supporting document"
-                  className="flex-1 bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-                />
+              <div className="flex flex-col gap-2">
+                <input value={jurisdictionCode} onChange={(e) => setJurisdictionCode(e.target.value.toUpperCase())}
+                  maxLength={2} placeholder="Country code" className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase" />
+                <select value={evidenceType} onChange={(e) => setEvidenceType(e.target.value)}
+                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                  <option value="CORPORATE_REGISTRATION">Corporate registration</option>
+                  <option value="PROOF_OF_ADDRESS">Registered address proof</option>
+                  <option value="DIRECTOR_IDENTITY">Director identity</option>
+                  <option value="BENEFICIAL_OWNERSHIP">Beneficial ownership</option>
+                  <option value="BOARD_RESOLUTION">Board resolution / signatory authority</option>
+                  <option value="SOURCE_OF_FUNDS">Source of funds</option>
+                </select>
+                <label className="bg-[#09090D] border border-dashed border-white/20 rounded-xl px-3 py-2 text-xs text-[#B4B2C8] cursor-pointer flex items-center justify-between gap-2">
+                  <span className="truncate">{evidenceFile ? evidenceFile.name : 'Choose private evidence file (PDF or image, max 20 MB)'}</span>
+                  <FileUp className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                  <input type="file" className="hidden" accept="application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
+                    onChange={(e) => setEvidenceFile(e.target.files?.[0] || null)} />
+                </label>
               </div>
               <div className="flex flex-wrap gap-2">
                 {kyc.permitted_actions.includes('SUBMIT_KYC_APPLICATION') && (
@@ -432,8 +445,15 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
                 {kyc.permitted_actions.includes('SUBMIT_KYC_EVIDENCE') && (
                   <LiquidGlassButton
                     mode={canKyc ? 'blue' : 'locked'}
-                    disabled={!canKyc}
-                    onClick={() => onSubmitKycEvidence(kyc.data.id, evidenceDoc)}
+                    disabled={!canKyc || !evidenceFile}
+                    onClick={() => {
+                      if (!evidenceFile) return;
+                      const formData = new FormData();
+                      formData.append('file', evidenceFile);
+                      formData.append('evidence_type', evidenceType);
+                      formData.append('issuer_country_code', jurisdictionCode.toUpperCase());
+                      void onSubmitKycEvidence(kyc.data.id, formData).then(() => setEvidenceFile(null));
+                    }}
                   >
                     Attach document
                   </LiquidGlassButton>
