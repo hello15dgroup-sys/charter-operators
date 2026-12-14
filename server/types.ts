@@ -239,6 +239,7 @@ export interface AccessCodeRecord {
   redeemed_at: string | null;
   redeemed_by_email: string | null;
   organisation_id: string | null;
+  orm_operator_id?: string | null;
   source?: 'CONTROL_DESK' | 'SUPABASE_OPERATOR_ACCESS_CODES';
   external_row_id?: string | null;
 }
@@ -302,6 +303,7 @@ export interface RouteClassification {
 export interface OrganisationProfile {
   id: string;
   uuid: string;
+  orm_operator_id?: string | null;
   legal_name: string;
   trading_name: string;
   registration_number: string;

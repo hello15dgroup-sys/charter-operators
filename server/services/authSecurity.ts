@@ -125,6 +125,7 @@ export interface ExistingAccessCodeClaim {
   user_id: string;
   organisation_id: string;
   email: string;
+  orm_operator_id: string | null;
 }
 
 /**
@@ -141,7 +142,7 @@ export async function findExistingAccessCodeClaim(
   const normalizedEmail = email.trim().toLowerCase();
   const { data, error } = await client
     .from('occ_access_code_claims')
-    .select('user_id, organisation_id, email')
+    .select('user_id, organisation_id, email, orm_operator_id')
     .eq('code_hash', codeHash)
     .eq('email', normalizedEmail)
     .order('claimed_at', { ascending: false })
@@ -153,6 +154,7 @@ export async function findExistingAccessCodeClaim(
     user_id: String(data.user_id),
     organisation_id: String(data.organisation_id),
     email: String(data.email || '').toLowerCase(),
+    orm_operator_id: data.orm_operator_id ? String(data.orm_operator_id) : null,
   };
 }
 
