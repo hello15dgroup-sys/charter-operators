@@ -230,7 +230,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
               <option value="">Select existing ORM operator identity</option>
               {ormOperators.filter((operator) => !operator.linked_organisation_id).map((operator) => (
                 <option key={operator.id} value={operator.id}>
-                  {operator.operator_id} · {operator.company_name} · {operator.contact_email} · {operator.is_orm_eligible ? 'ORM eligible' : 'Not yet eligible'}
+                  {operator.operator_id} · {operator.company_name} · {operator.contact_email} · {operator.status} / {operator.compliance_status} · {operator.is_orm_eligible ? 'ORM eligible' : 'Not yet eligible'}
                 </option>
               ))}
             </select>
@@ -331,7 +331,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
             >
               <option value="">Select existing ORM identity</option>
               {ormOperators.filter((operator) => !operator.linked_organisation_id).map((operator) => (
-                <option key={operator.id} value={operator.id}>{operator.operator_id} · {operator.company_name} · {operator.contact_email} · {operator.is_orm_eligible ? 'Eligible' : 'Not yet eligible'}</option>
+                <option key={operator.id} value={operator.id}>{operator.operator_id} · {operator.company_name} · {operator.contact_email} · {operator.status} / {operator.compliance_status} · {operator.is_orm_eligible ? 'Eligible' : 'Not yet eligible'}</option>
               ))}
             </select>
             <LiquidGlassButton
