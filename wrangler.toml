@@ -57,12 +57,12 @@ AIRFIELD_WORKER_URL = ""
 ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"
 OPEN_METEO_BASE_URL = ""
-OPEN_METEO_BASE_URL = ""
 
 # Isolated values for Cloudflare Workers Builds preview deployments.
 # Do not point preview builds at production Supabase or production workers.
 [previews.vars]
 NODE_ENV = "preview"
+OPEN_METEO_BASE_URL = ""
 APP_URL = "https://preview.invalid"
 SUPABASE_URL = ""
 SUPABASE_STORAGE_BUCKET = "occ-documents-preview"
