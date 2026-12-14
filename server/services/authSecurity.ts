@@ -104,7 +104,7 @@ export function requestIp(req: { headers: Record<string, unknown> }): string {
 }
 
 export async function claimAccessCode(
-  code: string, userId: string, organisationId: string, email: string, upstream = false,
+  code: string, userId: string, organisationId: string, email: string, upstream = false, ormOperatorId: string | null = null,
 ): Promise<boolean> {
   const client = clientOrThrow();
   const codeHash = await sha256Hex(code.trim().toUpperCase());
@@ -115,6 +115,7 @@ export async function claimAccessCode(
       })
     : await client.rpc('occ_claim_access_code', {
         p_code_hash: codeHash, p_user_id: userId, p_organisation_id: organisationId, p_email: email,
+        p_orm_operator_id: ormOperatorId,
       });
   if (error) throw new Error('Access-code redemption authority is unavailable: ' + error.message);
   return data === true;
