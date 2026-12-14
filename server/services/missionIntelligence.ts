@@ -1,7 +1,7 @@
 import type { MissionEngagement, AircraftRecord } from '../types.ts';
 import { getSupabaseAdmin } from './supabase.ts';
 import { store } from '../store.ts';
-import { computeCrewCredentialState, isDocumentCurrentlyValid } from '../stateEngine.ts';
+import { computeCrewCredentialState, isDocNonExpired, isDocumentCurrentlyValid } from '../stateEngine.ts';
 import { resolveAirportByCode } from './airfields.ts';
 
 type FindingSeverity = 'INFO' | 'ATTENTION' | 'CRITICAL_REVIEW';
@@ -212,6 +212,7 @@ export async function assessMissionIntelligence(params: {
   }
   const targetDate = missionDepartureDate(mission);
   const findings: MissionFinding[] = [];
+  const add = (finding: MissionFinding) => findings.push(finding);
   const operatorDocuments = store.documents.filter((doc) =>
     doc.organisation_id === params.organisationId && doc.scope === 'operator' && doc.status !== 'SUPERSEDED',
   );
@@ -276,7 +277,6 @@ export async function assessMissionIntelligence(params: {
     aircraft: aircraftEvidenceSnapshot,
     operator_aircraft_authorization: Boolean(aircraftAuthorization),
   };
-  const add = (finding: MissionFinding) => findings.push(finding);
 
   if (!targetDate) {
     add({
