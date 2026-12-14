@@ -32,6 +32,7 @@ export interface OccWorkerEnv {
   // Encrypted Cloudflare Secrets declared under [secrets] / wrangler secret put
   SUPABASE_SERVICE_ROLE_KEY?: string;
   GEMINI_API_KEY?: string;
+  OPEN_METEO_API_KEY?: string;
   GAS_MAIL_WEBHOOK_URL?: string;
   GAS_WEBHOOK_URL?: string;
   MAIL_GAS_URL?: string;
