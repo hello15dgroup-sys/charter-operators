@@ -486,7 +486,15 @@ export async function assessMissionIntelligence(params: {
       });
     }
   }
-  if (aircraft.maintenance_status !== 'MAINTENANCE_READY') add({
+  if (['AOG_DEFECT', 'DUE_INSPECTION'].includes(String(aircraft.maintenance_status))) add({
+    code: 'AIRCRAFT_MAINTENANCE_STATUS_CRITICAL',
+    severity: 'CRITICAL_REVIEW',
+    title: 'Aircraft maintenance status requires priority review',
+    message: `The OCC aircraft record currently shows ${aircraft.maintenance_status}. This status must be resolved or formally assessed by authorised maintenance personnel.`,
+    action_required: 'Refer the aircraft to maintenance control. Confirm rectification, inspection status and the authorised maintenance disposition before the mission.',
+    evidence_refs: [],
+  });
+  else if (aircraft.maintenance_status !== 'MAINTENANCE_READY') add({
     code: 'AIRCRAFT_MAINTENANCE_STATUS_NOT_READY',
     severity: 'ATTENTION',
     title: 'Aircraft maintenance status is not marked ready',
