@@ -417,6 +417,11 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const accessRecord = match.record;
 
   const pendingClaim = match.pendingClaim;
+  const ormOperatorId = pendingClaim?.ormOperatorId || accessRecord.orm_operator_id || null;
+  if (!ormOperatorId) {
+    sendError(res, 409, 'ORM_OPERATOR_LINK_REQUIRED', 'This OCC invitation is not bound to a permanent ORM operator identity. 15D Operations must link the operator before registration can continue.');
+    return;
+  }
   if (requestedRegistrationNumber && store.organisations.some((o) =>
     o.registration_number.toLowerCase() === requestedRegistrationNumber.toLowerCase() &&
     (!pendingClaim || o.id !== pendingClaim.organisationId)
@@ -484,6 +489,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   if (!store.organisations.some((item) => item.id === orgId)) store.organisations.push({
     id: orgId,
     uuid: crypto.randomUUID(),
+    orm_operator_id: ormOperatorId,
     legal_name: requestedLegalName || 'Pending legal entity details',
     trading_name: requestedLegalName || 'Pending legal entity details',
     registration_number: requestedRegistrationNumber || `PENDING-${orgId}`,
@@ -571,6 +577,11 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   const registrationClient = getSupabaseAdmin();
   if (!registrationClient) throw new Error('Durable registration storage is unavailable.');
   const registrationOrg = store.organisations.find((item) => item.id === orgId);
+  if (registrationOrg) {
+    const existingOrmId = String((registrationOrg as any).orm_operator_id || '');
+    if (existingOrmId && existingOrmId !== ormOperatorId) throw new Error('OCC organisation is already bound to a different ORM operator identity.');
+    (registrationOrg as any).orm_operator_id = ormOperatorId;
+  }
   const registrationUser = store.users.find((item) => item.id === userId);
   const registrationMembership = store.memberships.find((item) => item.user_id === userId && item.organisation_id === orgId);
   if (!registrationOrg || !registrationUser || !registrationMembership) {
