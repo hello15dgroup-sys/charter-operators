@@ -273,7 +273,8 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
   }
   const merged = { ...structured, ...extras };
   const rawText = typeof extraction.raw_text === 'string' ? extraction.raw_text : '';
-  const confidence = Math.max(0, Math.min(1, Number(extraction.confidence ?? 0)));
+  const rawConfidence = Number(extraction.confidence ?? 0);
+  const confidence = Number.isFinite(rawConfidence) ? Math.max(0, Math.min(1, rawConfidence)) : 0;
   const unreadable = Array.isArray(extraction.unreadable_or_uncertain)
     ? extraction.unreadable_or_uncertain.filter((value: unknown) => typeof value === 'string')
     : [];
@@ -292,7 +293,7 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
       'beneficial_owner_name', 'account_holder_name', 'pilot_name', 'passenger_name',
     ]),
     document_number: firstText(merged, [
-      'document_number', 'certificate_number', 'license_number', 'policy_number',
+      'document_number', 'certificate_number', 'license_number', 'licence_number', 'policy_number',
       'permit_number', 'station_licence_number', 'maintenance_release_reference',
       'registration_number', 'passport_number', 'visa_number', 'identity_document_number',
     ]),
@@ -309,7 +310,7 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
     coverage_limit: firstText(merged, ['coverage_limit']),
     operational_approvals: stringArray(merged.operational_approvals),
     approval_scope: firstText(merged, ['approval_scope']),
-    licence_category: firstText(merged, ['licence_category', 'licence_type', 'license_category']),
+    licence_category: firstText(merged, ['licence_category', 'licence_type', 'license_category', 'license_type']),
     medical_class: firstText(merged, ['medical_class']),
     type_rating: firstText(merged, ['type_rating', 'aircraft_type']),
     permit_jurisdictions: stringArray(merged.permit_jurisdictions || merged.route_or_airports),
