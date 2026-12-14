@@ -48,6 +48,9 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
   const [inviteDays, setInviteDays] = useState('14');
   const [ormOperators, setOrmOperators] = useState<Awaited<ReturnType<typeof occApi.getOrmOperators>>['items']>([]);
   const [selectedOrmOperatorId, setSelectedOrmOperatorId] = useState('');
+  const [occOrganisations, setOccOrganisations] = useState<Awaited<ReturnType<typeof occApi.getOrmOperators>>['organisations']>([]);
+  const [selectedLinkOrganisationId, setSelectedLinkOrganisationId] = useState('');
+  const [selectedLinkOrmOperatorId, setSelectedLinkOrmOperatorId] = useState('');
 
   // Publish mission form
   const [msnOrgId, setMsnOrgId] = useState('');
@@ -65,6 +68,13 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
       const [res, ormRegistry] = await Promise.all([occApi.getAdminOverview(), occApi.getOrmOperators()]);
       setData(res);
       setOrmOperators(ormRegistry.items);
+      setOccOrganisations(ormRegistry.organisations);
+      if (!selectedLinkOrganisationId) {
+        setSelectedLinkOrganisationId(ormRegistry.organisations.find((org) => !org.orm_operator_id)?.id || '');
+      }
+      if (!selectedLinkOrmOperatorId) {
+        setSelectedLinkOrmOperatorId(ormRegistry.items.find((operator) => !operator.linked_organisation_id)?.id || '');
+      }
       if (!selectedOrmOperatorId) {
         setSelectedOrmOperatorId(ormRegistry.items.find((item) => !item.linked_organisation_id)?.id || '');
       }
@@ -76,7 +86,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [msnOrgId, selectedOrmOperatorId]);
+  }, [msnOrgId, selectedOrmOperatorId, selectedLinkOrganisationId, selectedLinkOrmOperatorId]);
 
   useEffect(() => {
     void refresh();
@@ -298,6 +308,73 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
               ))}
             </div>
           )}
+        </NeoCard>
+
+        {/* Link existing OCC organisation identities to the canonical ORM registry */}
+        <NeoCard className="space-y-4">
+          <div className="font-display-syncopate text-xs text-white flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-sky-300" />
+            <span>Link Existing OCC Organisations to ORM</span>
+          </div>
+          <p className="text-xs text-[#9E9CB5]">
+            Use this only for organisations that already exist in OCC. The link preserves the existing ORM identity and does not activate or approve the operator.
+          </p>
+          <NeoInset className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+            <select
+              value={selectedLinkOrganisationId}
+              onChange={(e) => setSelectedLinkOrganisationId(e.target.value)}
+              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+            >
+              <option value="">Select existing OCC organisation</option>
+              {occOrganisations.filter((org) => !org.orm_operator_id).map((org) => (
+                <option key={org.id} value={org.id}>{org.legal_name} · {org.business_email}</option>
+              ))}
+            </select>
+            <select
+              value={selectedLinkOrmOperatorId}
+              onChange={(e) => setSelectedLinkOrmOperatorId(e.target.value)}
+              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+            >
+              <option value="">Select existing ORM identity</option>
+              {ormOperators.filter((operator) => !operator.linked_organisation_id).map((operator) => (
+                <option key={operator.id} value={operator.id}>{operator.operator_id} · {operator.company_name} · {operator.is_orm_eligible ? 'Eligible' : 'Not yet eligible'}</option>
+              ))}
+            </select>
+            <LiquidGlassButton
+              mode="blue"
+              disabled={!selectedLinkOrganisationId || !selectedLinkOrmOperatorId}
+              onClick={async () => {
+                setError(null);
+                setNotice(null);
+                try {
+                  await occApi.adminLinkOrmOrganisation({
+                    organisation_id: selectedLinkOrganisationId,
+                    orm_operator_id: selectedLinkOrmOperatorId,
+                  });
+                  setNotice('OCC organisation linked to its existing ORM operator identity. Eligibility status was not changed.');
+                  setSelectedLinkOrganisationId('');
+                  setSelectedLinkOrmOperatorId('');
+                  await refresh();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Could not link OCC organisation to ORM.');
+                }
+              }}
+            >
+              Link identities
+            </LiquidGlassButton>
+          </NeoInset>
+          {occOrganisations.filter((org) => org.orm_operator_id).map((org) => {
+            const linked = ormOperators.find((operator) => operator.id === org.orm_operator_id);
+            return (
+              <NeoInset key={org.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div>
+                  <span className="text-white">{org.legal_name}</span>
+                  <span className="text-[#9E9CB5] ml-3">{linked ? `${linked.operator_id} · ${linked.company_name}` : 'ORM identity linked'}</span>
+                </div>
+                <AuthoritativeStateText status={linked?.is_orm_eligible ? 'ORM_ELIGIBLE' : 'NOT_YET_ELIGIBLE'} />
+              </NeoInset>
+            );
+          })}
         </NeoCard>
 
         {/* 2. Documents, Fleet, Bases & Crew Review Queue */}
