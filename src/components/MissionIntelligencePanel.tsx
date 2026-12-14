@@ -42,8 +42,45 @@ export const MissionIntelligencePanel: React.FC<MissionIntelligencePanelProps> =
   }, [missionReference]);
 
   useEffect(() => {
-    void refreshHistory();
-  }, [refreshHistory]);
+    let active = true;
+    const loadAndRefreshIfNeeded = async () => {
+      setLoadingHistory(true);
+      try {
+        const result = await occApi.getMissionIntelligenceHistory(missionReference, 20);
+        if (!active) return;
+        setHistory(result);
+        const latest = result.assessments?.[0] as unknown as MissionIntelligenceAssessment | undefined;
+        if (latest) setAssessment(latest);
+
+        const latestRow = result.assessments?.[0] as Record<string, unknown> | undefined;
+        const latestAircraftId = String(latestRow?.aircraft_id || (latestRow?.aircraft as any)?.id || '');
+        const assessedAt = Date.parse(String(latestRow?.assessed_at || ''));
+        const stale = !latest || latestAircraftId !== aircraftId ||
+          !Number.isFinite(assessedAt) || Date.now() - assessedAt > 30 * 60 * 1000;
+
+        // On opening a mission, refresh missing, aircraft-mismatched or older-than-30-minute screening.
+        if (active && aircraftId && stale) {
+          setRunning(true);
+          try {
+            const fresh = await occApi.runMissionIntelligenceAssessment(missionReference, aircraftId);
+            if (active) setAssessment(fresh);
+            const refreshed = await occApi.getMissionIntelligenceHistory(missionReference, 20);
+            if (active) setHistory(refreshed);
+          } catch (err) {
+            if (active) setError(err instanceof Error ? err.message : 'Mission Intelligence could not refresh this assessment.');
+          } finally {
+            if (active) setRunning(false);
+          }
+        }
+      } catch {
+        // A history read failure must not prevent an operator from starting a fresh assessment manually.
+      } finally {
+        if (active) setLoadingHistory(false);
+      }
+    };
+    void loadAndRefreshIfNeeded();
+    return () => { active = false; };
+  }, [missionReference, aircraftId]);
 
   const runAssessment = async () => {
     if (!aircraftId || running) return;
