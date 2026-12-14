@@ -172,11 +172,11 @@ adminRouter.get('/orm/operators', async (req: AuthenticatedRequest, res: Respons
       client.from('operators')
         .select('id,operator_id,company_name,contact_email,status,is_active,is_verified,compliance_status,role_state,score_band,integrity_index')
         .order('operator_id', { ascending: true }),
-      client.from('organisations').select('id,orm_operator_id').not('orm_operator_id', 'is', null),
+      client.from('organisations').select('id,legal_name,business_email,orm_operator_id'),
     ]);
     if (operatorError) throw operatorError;
     if (organisationError) throw organisationError;
-    const linkedByOperator = new Map((organisations || []).map((row: any) => [String(row.orm_operator_id), String(row.id)]));
+    const linkedByOperator = new Map((organisations || []).filter((row: any) => row.orm_operator_id).map((row: any) => [String(row.orm_operator_id), String(row.id)]));
     const items = await Promise.all((operators || []).map(async (operator: any) => {
       const { data: eligible, error: eligibilityError } = await client.rpc('operator_is_orm_eligible', {
         p_operator_id: operator.id,
@@ -198,10 +198,53 @@ adminRouter.get('/orm/operators', async (req: AuthenticatedRequest, res: Respons
         linked_organisation_id: linkedByOperator.get(String(operator.id)) || null,
       };
     }));
-    sendSuccess(res, 200, { items }, req.requestId);
+    sendSuccess(res, 200, {
+      items,
+      organisations: (organisations || []).map((row: any) => ({
+        id: String(row.id),
+        legal_name: String(row.legal_name),
+        business_email: String(row.business_email),
+        orm_operator_id: row.orm_operator_id ? String(row.orm_operator_id) : null,
+      })),
+    }, req.requestId);
   } catch (error) {
     sendError(res, 503, 'ORM_REGISTRY_LOOKUP_FAILED', error instanceof Error ? error.message : 'Could not load ORM operator identities.', req.requestId);
   }
+});
+
+adminRouter.post('/orm/link', async (req: AuthenticatedRequest, res: Response) => {
+  const organisationId = String(req.body?.organisation_id || '').trim();
+  const ormOperatorId = String(req.body?.orm_operator_id || '').trim();
+  if (!organisationId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(ormOperatorId)) {
+    sendError(res, 400, 'ORM_LINK_INPUT_INVALID', 'Select one existing OCC organisation and one existing ORM operator.', req.requestId);
+    return;
+  }
+  const client = getSupabaseAdmin();
+  if (!client) {
+    sendError(res, 503, 'ORM_REGISTRY_UNAVAILABLE', 'The ORM operator registry is not available.', req.requestId);
+    return;
+  }
+  const { data, error } = await client.rpc('occ_link_existing_organisation_to_orm_operator', {
+    p_organisation_id: organisationId,
+    p_orm_operator_id: ormOperatorId,
+    p_actor_user_id: req.auth!.userId,
+  });
+  if (error || data !== true) {
+    const message = error?.message || 'The ORM identity link was not confirmed.';
+    const code = message.includes('ORM_OPERATOR_ALREADY_LINKED') ? 'ORM_OPERATOR_ALREADY_LINKED'
+      : message.includes('OCC_ORGANISATION_ALREADY_LINKED') ? 'OCC_ORGANISATION_ALREADY_LINKED'
+      : message.includes('ORM_OPERATOR_NOT_FOUND') ? 'ORM_OPERATOR_NOT_FOUND'
+      : message.includes('OCC_ORGANISATION_NOT_FOUND') ? 'OCC_ORGANISATION_NOT_FOUND'
+      : 'ORM_LINK_FAILED';
+    sendError(res, code.endsWith('NOT_FOUND') ? 404 : code.endsWith('ALREADY_LINKED') ? 409 : 503, code,
+      code === 'ORM_OPERATOR_ALREADY_LINKED' ? 'That ORM operator is already linked to another OCC organisation.'
+        : code === 'OCC_ORGANISATION_ALREADY_LINKED' ? 'That OCC organisation is already linked to a different ORM operator.'
+        : code === 'ORM_OPERATOR_NOT_FOUND' ? 'The selected ORM operator could not be found.'
+        : code === 'OCC_ORGANISATION_NOT_FOUND' ? 'The selected OCC organisation could not be found.'
+        : 'The identity link could not be saved.', req.requestId);
+    return;
+  }
+  sendSuccess(res, 200, { linked: true, organisation_id: organisationId, orm_operator_id: ormOperatorId }, req.requestId);
 });
 
 adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Response) => {
