@@ -98,6 +98,7 @@ export default {
     env: OccWorkerEnv,
     ctx: CloudflareExecutionContext,
   ): Promise<void> {
+    void ctx;
     syncBindingsToProcessEnv(env);
     setDocumentIntelligenceBinding(env.DOCUMENT_INTELLIGENCE);
     try {
