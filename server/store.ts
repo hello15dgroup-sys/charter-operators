@@ -334,7 +334,7 @@ export const store: OccStore = {
       active: true,
       required_fields: ["holder_or_company_name","document_number","issuing_authority","issuer_country","issue_date","expiry_date"],
       reusable_for_missions: true,
-      description: 'Active commercial AOC issued by the operator's competent civil aviation authority.',
+      description: "Active commercial AOC issued by the operator's competent civil aviation authority.",
     },
     {
       id: 'req_op_opspecs',
