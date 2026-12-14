@@ -168,8 +168,9 @@ function recordText(record: Record<string, unknown>): string {
 function extractedStringArray(value: unknown): string[] {
   let candidate = value;
   if (typeof candidate === 'string') {
-    try { candidate = JSON.parse(candidate); } catch {
-      return candidate.split(/[\\n,;]+/).map((item) => item.trim()).filter(Boolean);
+    const textValue = candidate;
+    try { candidate = JSON.parse(textValue); } catch {
+      return textValue.split(/[\\n,;]+/).map((item: string) => item.trim()).filter(Boolean);
     }
   }
   if (!Array.isArray(candidate)) return [];
@@ -272,7 +273,7 @@ export async function assessMissionIntelligence(params: {
   const latestMel = sortedDocuments.find((doc: any) => ['AIRCRAFT_MEL', 'MEL'].includes(String(doc.doc_type).toUpperCase()));
   const latestMaintenanceLog = sortedDocuments.find((doc: any) => ['LATEST_MAINTENANCE_LOG', 'MAINTENANCE_LOG'].includes(String(doc.doc_type).toUpperCase()));
   const latestMaintenanceRelease = sortedDocuments.find((doc: any) => String(doc.doc_type).toUpperCase() === 'MAINTENANCE_RELEASE');
-  const logStructured = latestMaintenanceLog?.intelligence?.structured_data || {};
+  const logStructured = (latestMaintenanceLog?.intelligence?.structured_data || {}) as Record<string, any>;
   const extractedLogEntries = [
     ...structuredRecordList(logStructured.repeated_records || logStructured.additional_fields?.repeated_records),
     ...structuredRecordList(logStructured.table_data || logStructured.additional_fields?.table_data),
@@ -288,7 +289,7 @@ export async function assessMissionIntelligence(params: {
   const crewManifestEvent = crewManifest?.document_intelligence_event_id
     ? store.documentIntelligenceEvents.find((item) => item.event_id === crewManifest.document_intelligence_event_id)
     : null;
-  const crewFields = crewManifestEvent?.structured_extraction || {};
+  const crewFields = (crewManifestEvent?.structured_extraction || {}) as Record<string, any>;
   const crewNames = extractedStringArray(
     crewFields.crew_member_names || crewFields.additional_fields?.crew_member_names,
   );
@@ -314,7 +315,7 @@ export async function assessMissionIntelligence(params: {
     const expectedType = normaliseAircraftType(aircraft.model);
     const matchingTypeRating = typeRatingDocs.some((doc) => {
       const event = store.documentIntelligenceEvents.find((item) => item.event_id === doc.latest_event_id);
-      const fields = event?.structured_extraction || {};
+      const fields = (event?.structured_extraction || {}) as Record<string, any>;
       const rating = normaliseAircraftType(String(
         fields.type_rating || fields.aircraft_type || fields.additional_fields?.type_rating || '',
       ));
@@ -462,7 +463,7 @@ export async function assessMissionIntelligence(params: {
     evidence_refs: latestMaintenanceLog?.id ? [String(latestMaintenanceLog.id)] : [],
   });
 
-  const melFields = latestMel?.intelligence?.structured_data || {};
+  const melFields = (latestMel?.intelligence?.structured_data || {}) as Record<string, any>;
   const extractedMelRegistration = String(
     melFields.aircraft_registration || melFields.additional_fields?.aircraft_registration || '',
   ).toUpperCase().replace(/[^A-Z0-9]/g, '');
