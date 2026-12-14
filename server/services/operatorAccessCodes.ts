@@ -340,6 +340,29 @@ export async function lookupOperatorAccessCode(
     };
   }
 
+  if (localRecord && !localRecord.orm_operator_id) {
+    const client = getSupabaseAdmin();
+    if (client) {
+      const { data: durableInvitation, error: invitationLookupError } = await client
+        .from('operator_access_codes')
+        .select('orm_operator_id,expires_at,status,redeemed_at,occ_organisation_id')
+        .eq('access_code', upperCode)
+        .maybeSingle();
+      if (invitationLookupError) throw new Error('Could not verify the invitation ORM identity assignment.');
+      if (durableInvitation) {
+        localRecord.orm_operator_id = durableInvitation.orm_operator_id ? String(durableInvitation.orm_operator_id) : null;
+        localRecord.source = 'SUPABASE_OPERATOR_ACCESS_CODES';
+        localRecord.external_row_id = upperCode;
+        if (durableInvitation.expires_at) localRecord.expires_at = String(durableInvitation.expires_at);
+        if (durableInvitation.occ_organisation_id) localRecord.organisation_id = String(durableInvitation.occ_organisation_id);
+        if (durableInvitation.redeemed_at) localRecord.redeemed_at = String(durableInvitation.redeemed_at);
+        if (durableInvitation.status === 'REDEEMED' || durableInvitation.redeemed_at) localRecord.status = 'REDEEMED';
+        else if (durableInvitation.status === 'REVOKED') localRecord.status = 'REVOKED';
+        else if (durableInvitation.status === 'EXPIRED') localRecord.status = 'EXPIRED';
+      }
+    }
+  }
+
   if (localRecord) {
     if (localRecord.status === 'REVOKED') {
       return { matched: false, reason: 'REVOKED', record: localRecord };
