@@ -261,6 +261,12 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
       extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = value.trim();
     } else if (typeof value === 'number' && Number.isFinite(value)) {
       extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = String(value);
+    } else if (typeof value === 'boolean') {
+      extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = String(value);
+    } else if (Array.isArray(value) && value.length > 0) {
+      extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = JSON.stringify(value);
+    } else if (value && typeof value === 'object') {
+      extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = JSON.stringify(value);
     }
   }
   if (Array.isArray(structured.additional_fields)) {
@@ -268,7 +274,8 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
       if (!item || typeof item.name !== 'string' || !item.name.trim()) continue;
       extras[item.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')] =
         typeof item.value === 'string' ? item.value.trim() || null :
-        typeof item.value === 'number' ? String(item.value) : null;
+        typeof item.value === 'number' || typeof item.value === 'boolean' ? String(item.value) :
+        item.value && typeof item.value === 'object' ? JSON.stringify(item.value) : null;
     }
   }
   if (Array.isArray(structured.repeated_records) && structured.repeated_records.length) {
