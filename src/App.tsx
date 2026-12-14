@@ -140,7 +140,7 @@ export default function App() {
     setRefreshing(true);
     setWorkspaceError(null);
 
-    const profileForFallback = profile || me;
+    const profileForFallback = profile;
     const emptyOrganisation: OrganisationProfile = {
       id: profileForFallback?.organisation_id || '',
       legal_name: '',
@@ -355,7 +355,7 @@ export default function App() {
       setRefreshing(false);
       setLoading(false);
     }
-  }, [me, showToast]);
+  }, [showToast]);
 
   const handleAuthenticated = useCallback(async () => {
     setLoading(true);
@@ -495,7 +495,7 @@ export default function App() {
   ): Promise<T | undefined> {
     try {
       const res = await action();
-      await loadAllOperatorData();
+      await loadAllOperatorData(me || undefined);
       showToast(successTitle, successMsg, mode);
       return res;
     } catch (err) {
@@ -609,7 +609,7 @@ export default function App() {
                 <LiquidGlassButton
                   mode="blue"
                   size="sm"
-                  onClick={() => void loadAllOperatorData()}
+                  onClick={() => void loadAllOperatorData(me || undefined)}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Retry Workspace</span>
@@ -768,7 +768,7 @@ export default function App() {
               notifications={notifications}
               telemetrySeries={telemetrySeries}
               refreshing={refreshing}
-              onRefresh={loadAllOperatorData}
+              onRefresh={() => loadAllOperatorData(me || undefined)}
               onNavigate={(tab) => setActiveTab(tab as TabId)}
               onMarkNotificationRead={(id) =>
                 runAction(
@@ -849,7 +849,7 @@ export default function App() {
               onBeginMfaEnrollment={() => occApi.beginMfaEnrollment()}
               onConfirmMfaEnrollment={async (code) => {
                 const res = await occApi.confirmMfaEnrollment(code);
-                await loadAllOperatorData();
+                await loadAllOperatorData(me || undefined);
                 showToast('Authenticator Enabled', 'Two-step sign-in is now active for this account.', 'emerald');
                 return res;
               }}
@@ -1194,7 +1194,7 @@ export default function App() {
           activeUserId={me.user_id}
           onSelectPersona={async (userId) => {
             await occApi.switchSandboxPersona(userId);
-            await loadAllOperatorData();
+            await loadAllOperatorData(me || undefined);
             showToast(
               'Workspace Switched',
               'You are now viewing this operator workspace.',
@@ -1214,7 +1214,7 @@ export default function App() {
             const personaRes = await occApi.getSandboxPersonas();
             setPersonas(personaRes.personas);
           }
-          await loadAllOperatorData();
+          await loadAllOperatorData(me || undefined);
           setActiveTab('overview');
         }}
       />
