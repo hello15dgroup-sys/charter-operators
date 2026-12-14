@@ -74,13 +74,23 @@ async function getOpenMeteoPoint(
     start_date: targetDate,
     end_date: targetDate,
     forecast_days: '16',
-    hourly: 'temperature_2m,dew_point_2m,precipitation,snowfall,cloud_cover,visibility,wind_speed_10m,wind_gusts_10m',
+    hourly: [
+      'temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'cloud_cover',
+      'visibility', 'wind_speed_10m', 'wind_gusts_10m', 'weather_code', 'freezing_level_height',
+      ...[850, 700, 600, 500, 400, 300, 250, 200, 150].flatMap((level) => [
+        `temperature_${level}hPa`,
+        `dew_point_${level}hPa`,
+        `relative_humidity_${level}hPa`,
+        `cloud_cover_${level}hPa`,
+      ]),
+    ].join(','),
     timezone: 'UTC',
   });
   try {
     const payload = await fetchJson(`https://api.open-meteo.com/v1/forecast?${params.toString()}`);
     const hourly = payload?.hourly || {};
     const times: string[] = Array.isArray(hourly.time) ? hourly.time : [];
+    const pressureLevels = [850, 700, 600, 500, 400, 300, 250, 200, 150];
     const rows = times.map((time, index) => ({
       time,
       temperature_c: hourly.temperature_2m?.[index] ?? null,
@@ -91,6 +101,15 @@ async function getOpenMeteoPoint(
       visibility_m: hourly.visibility?.[index] ?? null,
       wind_speed_kmh: hourly.wind_speed_10m?.[index] ?? null,
       wind_gusts_kmh: hourly.wind_gusts_10m?.[index] ?? null,
+      weather_code: hourly.weather_code?.[index] ?? null,
+      freezing_level_height_m: hourly.freezing_level_height?.[index] ?? null,
+      pressure_levels: pressureLevels.map((level) => ({
+        pressure_hpa: level,
+        temperature_c: hourly[`temperature_${level}hPa`]?.[index] ?? null,
+        dew_point_c: hourly[`dew_point_${level}hPa`]?.[index] ?? null,
+        relative_humidity_pct: hourly[`relative_humidity_${level}hPa`]?.[index] ?? null,
+        cloud_cover_pct: hourly[`cloud_cover_${level}hPa`]?.[index] ?? null,
+      })),
     }));
     if (!rows.length) throw new Error('No forecast values were returned for the requested mission date.');
     const nums = (key: keyof typeof rows[number]) => rows.map((r) => r[key]).filter((v): v is number => typeof v === 'number');
@@ -100,13 +119,37 @@ async function getOpenMeteoPoint(
     const maxSnow = nums('snowfall_cm').length ? Math.max(...nums('snowfall_cm')) : null;
     const maxCloud = nums('cloud_cover_pct').length ? Math.max(...nums('cloud_cover_pct')) : null;
     const minVisibility = nums('visibility_m').length ? Math.min(...nums('visibility_m')) : null;
-    const possibleIcingHours = rows.filter((r) =>
-      typeof r.temperature_c === 'number' &&
-      r.temperature_c >= -20 && r.temperature_c <= 2 &&
-      ((typeof r.precipitation_mm === 'number' && r.precipitation_mm > 0) ||
-       (typeof r.cloud_cover_pct === 'number' && r.cloud_cover_pct >= 80 &&
-        typeof r.dew_point_c === 'number' && Math.abs(r.temperature_c - r.dew_point_c) <= 3)),
-    ).map((r) => r.time);
+    const pressureLevelIcingIndicators = rows.flatMap((row) =>
+      row.pressure_levels
+        .filter((level) =>
+          typeof level.temperature_c === 'number' &&
+          level.temperature_c >= -20 && level.temperature_c <= 0 &&
+          ((typeof level.relative_humidity_pct === 'number' && level.relative_humidity_pct >= 80) ||
+           (typeof level.cloud_cover_pct === 'number' && level.cloud_cover_pct >= 70 &&
+            typeof level.dew_point_c === 'number' && Math.abs(level.temperature_c - level.dew_point_c) <= 3)),
+        )
+        .map((level) => ({
+          time: row.time,
+          pressure_hpa: level.pressure_hpa,
+          temperature_c: level.temperature_c,
+          relative_humidity_pct: level.relative_humidity_pct,
+          cloud_cover_pct: level.cloud_cover_pct,
+        })),
+    );
+    const surfaceIcingHours = rows.filter((row) =>
+      typeof row.temperature_c === 'number' &&
+      row.temperature_c >= -20 && row.temperature_c <= 2 &&
+      ((typeof row.precipitation_mm === 'number' && row.precipitation_mm > 0) ||
+       (typeof row.cloud_cover_pct === 'number' && row.cloud_cover_pct >= 80 &&
+        typeof row.dew_point_c === 'number' && Math.abs(row.temperature_c - row.dew_point_c) <= 3)),
+    ).map((row) => row.time);
+    const possibleIcingHours = [...new Set([
+      ...surfaceIcingHours,
+      ...pressureLevelIcingIndicators.map((indicator) => indicator.time),
+    ])];
+    const freezingPrecipitationHours = rows
+      .filter((row) => [56, 57, 66, 67].includes(Number(row.weather_code)))
+      .map((row) => row.time);
     return {
       label, latitude, longitude,
       forecast: {
@@ -122,6 +165,9 @@ async function getOpenMeteoPoint(
           maximum_cloud_cover_pct: maxCloud,
           minimum_visibility_m: minVisibility,
           possible_icing_indicator_hours: possibleIcingHours,
+          pressure_level_icing_indicators: pressureLevelIcingIndicators,
+          freezing_precipitation_hours: freezingPrecipitationHours,
+          minimum_freezing_level_height_m: nums('freezing_level_height_m').length ? Math.min(...nums('freezing_level_height_m')) : null,
         },
       },
     };
@@ -662,7 +708,8 @@ export async function assessMissionIntelligence(params: {
     limitations: [
       'Open-Meteo output is model forecast data, not an approved aviation weather briefing.',
       'Surface/airport and sampled route-point indicators do not replace altitude-specific icing, turbulence, wind, SIGMET or NOTAM review.',
-      'A possible icing indicator is a screening signal only; it does not determine that de-icing or anti-icing is required.',
+      'Pressure-level temperature/humidity/cloud indicators and freezing-precipitation codes are screening signals only; they do not determine that de-icing or anti-icing is required.',
+    'Pressure levels are model pressure surfaces, not the aircraft flight path or a route-specific vertical profile. Liquid water content, aircraft-specific icing envelopes and actual flight levels are not established by this screen.',
     ],
   };
   if (targetDate && departureAirport?.lat != null && departureAirport?.lon != null && arrivalAirport?.lat != null && arrivalAirport?.lon != null) {
