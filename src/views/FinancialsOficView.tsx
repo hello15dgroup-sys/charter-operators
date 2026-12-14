@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowDownToLine,
   Building2,
+  FileUp,
   Landmark,
   Plus,
   RefreshCw,
@@ -577,7 +578,12 @@ Add local bank, SWIFT wire or stablecoin receiving details. Every new destinatio
         {showNewDest && (
           <NeoInset className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              <select value={destType} onChange={(e) => setDestType(e.target.value as 'BANK_ACCOUNT' | 'STABLECOIN_DVA')}
+              <select value={destType} onChange={(e) => {
+                  const next = e.target.value as 'BANK_ACCOUNT' | 'STABLECOIN_DVA';
+                  setDestType(next);
+                  setDestCurrency(next === 'BANK_ACCOUNT' ? 'NGN' : 'USDC');
+                  setTransferRail(next === 'BANK_ACCOUNT' ? 'LOCAL' : 'SWIFT_WIRE');
+                }}
                 className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
                 <option value="BANK_ACCOUNT">Bank beneficiary account</option>
                 <option value="STABLECOIN_DVA">Stablecoin receiving wallet</option>
