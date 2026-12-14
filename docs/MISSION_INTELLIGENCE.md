@@ -14,6 +14,12 @@ It does **not** certify airworthiness, decide MEL dispatchability, determine tha
 4. **Mission Intelligence** compares route/date indicators with open maintenance records, extracted maintenance-log entries, the mission crew manifest and operator personnel credentials.
 5. **Mission Operations Log** stores each finding and assessment as an append-only event.
 
+## Minimum evidence used for mission screening
+
+The mission assessment reuses accepted, current operator-level Air Operator Certificate, Operations Specifications and aviation insurance; aircraft registration, Certificate of Airworthiness and radio licence; the aircraft MEL, latest maintenance log and maintenance release; and the assigned crew manifest matched to the operator personnel/credential registry. Existing accepted evidence is reused rather than requested again.
+
+Company incorporation, proof of business address, tax/KYC and other operator onboarding documents remain in the operator verification workflow. They are not re-requested as per-mission flight-readiness uploads. Noise certificates, dangerous-goods training/declarations, permits, airport slots, ground handling and fuel release remain conditional on the aircraft, operation, route and jurisdiction.
+
 ## Required aircraft evidence
 
 - `AIRCRAFT_MEL`: current approved MEL applicable to the airframe/configuration.
@@ -63,7 +69,7 @@ These states are not flight-release statuses.
 
 Every assessment is stored in `mission_intelligence_assessments`. Each finding and assessment completion is appended to `mission_operations_log`. RLS is enabled, direct anon/authenticated access is revoked, and database triggers reject update/delete operations on the operations log.
 
-The log records assessment IDs, mission and aircraft identity, timestamps, finding codes, evidence references, weather-source metadata and action requests. Previous assessments are never overwritten.
+The log records assessment IDs, mission and aircraft identity, timestamps, finding codes, evidence references, weather-source metadata and action requests. When a mission workspace is opened, the panel refreshes an assessment if none exists for the selected aircraft or the latest assessment is more than 30 minutes old. Previous assessments are never overwritten.
 
 ## API
 
