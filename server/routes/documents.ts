@@ -196,18 +196,14 @@ function findRequirement(
   reqScope: 'operator' | 'pilot' | 'fleet' | 'mission',
   docType: string,
 ) {
-  return (
-    store.documentRequirements.find(
-      (r) =>
-        r.active &&
-        r.scope === reqScope &&
-        r.doc_type.toUpperCase() === docType.toUpperCase(),
-    ) ||
-    store.documentRequirements.find(
-      (r) => r.active && r.doc_type.toUpperCase() === docType.toUpperCase(),
-    ) ||
-    null
-  );
+  // A document type is meaningful only inside its declared workflow scope.
+  // Never borrow another module's requirement merely because the type string matches.
+  return store.documentRequirements.find(
+    (r) =>
+      r.active &&
+      r.scope === reqScope &&
+      r.doc_type.toUpperCase() === docType.toUpperCase(),
+  ) || null;
 }
 
 function mapDocStatusToEvidenceStatus(status: DocumentStatus): EvidenceStatus {
