@@ -27,6 +27,7 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'OCC_SEED_DEMO',
     'SUPABASE_SERVICE_ROLE_KEY',
     'GEMINI_API_KEY',
+    'OPEN_METEO_API_KEY',
     'GAS_MAIL_WEBHOOK_URL',
     'GAS_WEBHOOK_URL',
     'MAIL_GAS_URL',
