@@ -21,6 +21,14 @@ Fallbacks are deliberately non-authoritative:
 
 Fallback data is never written to Supabase.
 
+## Document Intelligence service configuration
+
+The OCC server calls the Document Intelligence Worker API v3.2.0. Configure:
+- `DOC_INTELLIGENCE_WORKER_URL` as the Worker base URL.
+- `DOC_INTELLIGENCE_WORKER_TOKEN` as a server-side secret matching the Document API Worker's `DOCUMENT_API_TOKEN`.
+
+If either value is missing, the OCC server records extraction as failed and does not fall back to a separate Gemini implementation. A 200 response is accepted only when it is valid JSON, reports API version `3.2.0`, and contains a successful extraction contract.
+
 ## API response contract
 
 All OCC API endpoints consumed through `occApi` must return the standard envelope:
