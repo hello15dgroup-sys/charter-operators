@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { GoogleGenAI, Type } from '@google/genai';
 import { computeExpiryTier, store } from '../store.ts';
 import {
   downloadPrivateObject,
@@ -197,162 +196,169 @@ export function toPublicIntelligenceSummary(
   };
 }
 
-interface GeminiExtractionResult {
+interface DocumentWorkerExtractionResult {
   succeeded: boolean;
   confidence: number;
   fields: ExtractedDocumentFields | null;
   rawTextSnippet: string | null;
   errorMessage: string | null;
+  isDocument: boolean | null;
+  isAviationDocument: boolean | null;
+  provider: string;
+  model: string;
 }
 
-async function extractWithGeminiVision(params: {
-  fileBuffer: Buffer;
-  mimeType: string;
-  declaredDocType: string;
+function firstText(source: Record<string, unknown>, keys: string[]): string | null {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  }
+  return null;
+}
+
+function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResult {
+  const extraction = payload?.extraction || {};
+  const structured = extraction.structured_data && typeof extraction.structured_data === 'object'
+    ? extraction.structured_data as Record<string, unknown>
+    : {};
+  const extras: Record<string, string | null> = {};
+  if (Array.isArray(structured.additional_fields)) {
+    for (const item of structured.additional_fields) {
+      if (!item || typeof item.name !== 'string' || !item.name.trim()) continue;
+      extras[item.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')] =
+        typeof item.value === 'string' ? item.value.trim() || null : null;
+    }
+  }
+  const merged = { ...structured, ...extras };
+  const rawText = typeof extraction.raw_text === 'string' ? extraction.raw_text : '';
+  const confidence = Math.max(0, Math.min(1, Number(extraction.confidence ?? 0)));
+  const unreadable = Array.isArray(extraction.unreadable_or_uncertain)
+    ? extraction.unreadable_or_uncertain.filter((value: unknown) => typeof value === 'string')
+    : [];
+  const fields: ExtractedDocumentFields = {
+    document_category: firstText(extraction, ['document_type']),
+    holder_or_company_name: firstText(merged, [
+      'operator_name', 'insured_party', 'holder_or_company_name', 'person_name', 'pilot_name', 'passenger_name',
+    ]),
+    document_number: firstText(merged, [
+      'document_number', 'certificate_number', 'license_number', 'policy_number',
+      'permit_number', 'station_licence_number', 'maintenance_release_reference', 'registration_number',
+    ]),
+    aircraft_registration: firstText(merged, ['aircraft_registration', 'aircraft_tail', 'registration_number']),
+    issuing_authority: firstText(merged, ['issuing_authority', 'authority_issuing_body', 'issuer']),
+    issuer_country: firstText(merged, ['country', 'issuer_country', 'issuing_country']),
+    issue_date: firstText(merged, ['issue_date', 'issued_at', 'release_date', 'effective_date']),
+    expiry_date: firstText(merged, ['expiry_date', 'valid_until', 'valid_to', 'expiration_date']),
+    readability: !rawText.trim() || extraction.is_document === false
+      ? 'ILLEGIBLE'
+      : confidence >= 0.82 && unreadable.length === 0 ? 'CLEAR' : 'PARTIAL',
+    visual_alterations_detected: Boolean(extraction.visual_alterations_detected),
+    visible_summary: String(extraction.freeform_description || payload?.message || 'Document extracted.'),
+    additional_fields: Object.keys(extras).length ? extras : undefined,
+  };
+  return {
+    succeeded: payload?.success === true && extraction.status === 'SUCCESS' && Boolean(extraction.structured_data),
+    confidence,
+    fields,
+    rawTextSnippet: rawText.slice(0, 50000) || null,
+    errorMessage: payload?.success === true ? null : String(payload?.error || 'Document Intelligence Worker rejected the request.'),
+    isDocument: typeof extraction.is_document === 'boolean' ? extraction.is_document : null,
+    isAviationDocument: typeof extraction.is_aviation_document === 'boolean' ? extraction.is_aviation_document : null,
+    provider: String(extraction.provider || '15d-document-intelligence-api'),
+    model: String(extraction.model || 'unknown'),
+  };
+}
+
+async function extractWithDocumentWorker(params: {
+  requestId: string;
+  idempotencyKey: string | null;
   scope: DocumentScope;
-}): Promise<GeminiExtractionResult> {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  stakeholderType: StakeholderType;
+  stakeholderId: string;
+  operatorId: string;
+  fleetId?: string | null;
+  missionId?: string | null;
+  workflow: string;
+  declaredDocType: string;
+  originalFilename: string;
+  mimeType: string;
+  fileBuffer: Buffer;
+  submittedMetadata: {
+    document_number?: string;
+    expires_at?: string;
+    holder_name?: string;
+    aircraft_registration?: string;
+    issuing_authority?: string;
+  };
+  requirement: DocumentRequirement | null;
+}): Promise<DocumentWorkerExtractionResult> {
+  const baseUrl = String(process.env.DOC_INTELLIGENCE_WORKER_URL || '').trim().replace(/\/+$/, '');
+  const token = String(process.env.DOC_INTELLIGENCE_WORKER_TOKEN || '').trim();
+  if (!baseUrl || !token) {
     return {
-      succeeded: false,
-      confidence: 0,
-      fields: null,
-      rawTextSnippet: null,
-      errorMessage: 'Document extraction service is not configured with a valid server-side vision key.',
+      succeeded: false, confidence: 0, fields: null, rawTextSnippet: null,
+      errorMessage: 'The Document Intelligence Worker URL and service token must both be configured.',
+      isDocument: null, isAviationDocument: null, provider: '15d-document-intelligence-api', model: 'unavailable',
     };
   }
 
+  const endpoint = /\/v1\/documents\/analyze$/i.test(baseUrl)
+    ? baseUrl
+    : `${baseUrl}/v1/documents/analyze`;
+  const form = new FormData();
+  const fileBlob = new Blob([new Uint8Array(params.fileBuffer)], { type: params.mimeType });
+  form.append('file', fileBlob, sanitizeFilename(params.originalFilename));
+  form.append('scope', params.scope);
+  form.append('stakeholder_type', params.stakeholderType);
+  form.append('stakeholder_id', params.stakeholderId);
+  form.append('operator_id', params.operatorId);
+  form.append('workflow', params.workflow);
+  form.append('doc_type', params.declaredDocType);
+  if (params.fleetId) form.append('fleet_id', params.fleetId);
+  if (params.missionId) form.append('mission_id', params.missionId);
+  const enteredDetails: Record<string, string> = {};
+  if (params.submittedMetadata.holder_name) enteredDetails.operator_name = params.submittedMetadata.holder_name;
+  if (params.submittedMetadata.document_number) enteredDetails.document_number = params.submittedMetadata.document_number;
+  if (params.submittedMetadata.expires_at) enteredDetails.expiry_date = params.submittedMetadata.expires_at;
+  if (params.submittedMetadata.aircraft_registration) enteredDetails.aircraft_registration = params.submittedMetadata.aircraft_registration;
+  if (params.submittedMetadata.issuing_authority) enteredDetails.issuing_authority = params.submittedMetadata.issuing_authority;
+  form.append('entered_details', JSON.stringify(enteredDetails));
+  form.append('validation_context', JSON.stringify({
+    expected_document_type: params.declaredDocType,
+    required_fields: params.requirement?.required_fields || [],
+    requires_aviation_document: params.requirement?.requires_aviation_document !== false,
+    workflow: params.workflow,
+  }));
+
   try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Request-ID': params.requestId,
+        ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}),
       },
+      body: form,
     });
-
-    const prompt = [
-      'You are the 15D Wings™ Aviation Document Intelligence extraction engine.',
-      `The operator declared this upload under scope "${params.scope}" as document type "${params.declaredDocType}".`,
-      'Extract ONLY what is visibly present in the attached file. Do NOT invent, guess, or extrapolate missing values.',
-      'If a field is not clearly visible, return null for that field.',
-      'Classify document_category as one of:',
-      'AIR_OPERATOR_CERTIFICATE, OPERATIONS_SPECIFICATIONS, INSURANCE_CERTIFICATE, DANGEROUS_GOODS_APPROVAL,',
-      'CERTIFICATE_OF_AIRWORTHINESS, AIRCRAFT_REGISTRATION_CERT, RADIO_LICENCE, MAINTENANCE_RELEASE,',
-      'PILOT_LICENCE, MEDICAL_CERTIFICATE, TYPE_RATING_ENDORSEMENT, ENGINEER_LICENCE,',
-      'OVERFLIGHT_PERMIT, CREW_MANIFEST, FLIGHT_PLAN_FILING, POST_FLIGHT_TECH_LOG, UNRELATED_DOCUMENT.',
-      'Format dates as YYYY-MM-DD when clearly readable.',
-      'Return readability as CLEAR, PARTIAL, or ILLEGIBLE, and set visual_alterations_detected to true only if tampering/cropping/obscuring is visibly evident.',
-    ].join('\n');
-
-    const response = await ai.models.generateContent({
-      model: EXTRACTION_MODEL,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType: params.mimeType,
-                data: params.fileBuffer.toString('base64'),
-              },
-            },
-            { text: prompt },
-          ],
-        },
-      ],
-      config: {
-        temperature: 0.1,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            document_category: { type: Type.STRING, nullable: true },
-            holder_or_company_name: { type: Type.STRING, nullable: true },
-            document_number: { type: Type.STRING, nullable: true },
-            aircraft_registration: { type: Type.STRING, nullable: true },
-            issuing_authority: { type: Type.STRING, nullable: true },
-            issuer_country: { type: Type.STRING, nullable: true },
-            issue_date: { type: Type.STRING, nullable: true },
-            expiry_date: { type: Type.STRING, nullable: true },
-            readability: { type: Type.STRING },
-            visual_alterations_detected: { type: Type.BOOLEAN },
-            confidence: { type: Type.NUMBER },
-            visible_summary: { type: Type.STRING },
-            raw_visible_text_excerpt: { type: Type.STRING, nullable: true },
-          },
-          required: [
-            'readability',
-            'visual_alterations_detected',
-            'confidence',
-            'visible_summary',
-          ],
-        },
-      },
-    });
-
-    const rawJson = (response.text || '').trim();
-    if (!rawJson) {
-      return {
-        succeeded: false,
-        confidence: 0,
-        fields: null,
-        rawTextSnippet: null,
-        errorMessage: 'Vision engine returned an empty response.',
-      };
+    const responseText = await response.text();
+    let payload: any;
+    try {
+      payload = JSON.parse(responseText);
+    } catch {
+      throw new Error(`Document Intelligence Worker returned non-JSON HTTP ${response.status}.`);
     }
-
-    const parsed = JSON.parse(rawJson) as {
-      document_category?: string | null;
-      holder_or_company_name?: string | null;
-      document_number?: string | null;
-      aircraft_registration?: string | null;
-      issuing_authority?: string | null;
-      issuer_country?: string | null;
-      issue_date?: string | null;
-      expiry_date?: string | null;
-      readability?: string;
-      visual_alterations_detected?: boolean;
-      confidence?: number;
-      visible_summary?: string;
-      raw_visible_text_excerpt?: string | null;
-    };
-
-    const readabilityRaw = String(parsed.readability || 'PARTIAL').toUpperCase();
-    const readability: ExtractedDocumentFields['readability'] =
-      readabilityRaw === 'CLEAR' || readabilityRaw === 'ILLEGIBLE'
-        ? readabilityRaw
-        : 'PARTIAL';
-
-    const confidence = Math.max(0, Math.min(1, Number(parsed.confidence ?? 0.5)));
-
+    if (!response.ok) {
+      throw new Error(String(payload?.error || `Document Intelligence Worker returned HTTP ${response.status}.`));
+    }
+    const result = mapWorkerExtraction(payload);
+    if (!result.succeeded) throw new Error(result.errorMessage || 'Document Intelligence Worker returned an incomplete extraction contract.');
+    return result;
+  } catch (error) {
     return {
-      succeeded: true,
-      confidence,
-      fields: {
-        document_category: parsed.document_category || null,
-        holder_or_company_name: parsed.holder_or_company_name || null,
-        document_number: parsed.document_number || null,
-        aircraft_registration: parsed.aircraft_registration || null,
-        issuing_authority: parsed.issuing_authority || null,
-        issuer_country: parsed.issuer_country || null,
-        issue_date: parsed.issue_date || null,
-        expiry_date: parsed.expiry_date || null,
-        readability,
-        visual_alterations_detected: Boolean(parsed.visual_alterations_detected),
-        visible_summary: String(parsed.visible_summary || 'Document processed.'),
-      },
-      rawTextSnippet: parsed.raw_visible_text_excerpt || null,
-      errorMessage: null,
-    };
-  } catch (err) {
-    return {
-      succeeded: false,
-      confidence: 0,
-      fields: null,
-      rawTextSnippet: null,
-      errorMessage: err instanceof Error ? err.message : 'Vision extraction failed.',
+      succeeded: false, confidence: 0, fields: null, rawTextSnippet: null,
+      errorMessage: error instanceof Error ? error.message : 'Document Intelligence Worker request failed.',
+      isDocument: null, isAviationDocument: null, provider: '15d-document-intelligence-api', model: 'unavailable',
     };
   }
 }
@@ -372,7 +378,7 @@ function tokensCompatible(expected: string | null | undefined, extracted: string
 }
 
 export interface DeterministicValidationInput {
-  extraction: GeminiExtractionResult;
+  extraction: DocumentWorkerExtractionResult;
   declaredDocType: string;
   requirement: DocumentRequirement | null;
   submittedMetadata: {
@@ -398,157 +404,153 @@ export function runDeterministicValidation(
   input: DeterministicValidationInput,
 ): DeterministicValidationOutput {
   const { extraction, declaredDocType, requirement, submittedMetadata } = input;
-  const fallbackExpiry = submittedMetadata.expires_at || '';
-  const fallbackNumber = submittedMetadata.document_number || '';
-  const fallbackAuthority = submittedMetadata.issuing_authority || 'Civil Aviation Authority';
+  const f = extraction.fields;
+  const empty = {
+    resolvedExpiresAt: f?.expiry_date || '',
+    resolvedDocumentNumber: f?.document_number || '',
+    resolvedIssuingAuthority: f?.issuing_authority || '',
+  };
 
-  if (!extraction.succeeded || !extraction.fields) {
+  if (!extraction.succeeded || !f) {
     return {
       documentStatus: 'PROCESSING_FAILED',
       validationDecision: 'NOT_REQUESTED',
       fieldMatches: {},
-      reasons: [
-        extraction.errorMessage ||
-          'We could not read the uploaded file. Please try again with a clear PDF or image.',
-      ],
-      resolvedExpiresAt: fallbackExpiry,
-      resolvedDocumentNumber: fallbackNumber,
-      resolvedIssuingAuthority: fallbackAuthority,
+      reasons: [extraction.errorMessage || 'Document extraction did not complete.'],
+      ...empty,
     };
   }
 
-  const f = extraction.fields;
   const reasons: string[] = [];
   const fieldMatches: Record<string, 'MATCH' | 'MISMATCH' | 'UNVERIFIABLE'> = {};
+  const extractedCat = String(f.document_category || '').trim().toUpperCase();
+  const declared = String(declaredDocType || '').trim().toUpperCase();
 
-  const extractedCat = (f.document_category || '').toUpperCase();
-  if (extractedCat === 'UNRELATED_DOCUMENT') {
+  if (!requirement) {
+    return {
+      documentStatus: 'REVIEW_REQUIRED',
+      validationDecision: 'REVIEW_REQUIRED',
+      fieldMatches: {},
+      reasons: [`No active server-side requirement exists for ${declaredDocType} in this workflow scope. It cannot pass automatically.`],
+      ...empty,
+    };
+  }
+
+  if (extraction.isDocument === false || !extractedCat || extractedCat === 'UNRELATED_DOCUMENT') {
     return {
       documentStatus: 'REJECTED',
       validationDecision: 'REJECTED_INVALID_DOCUMENT',
       fieldMatches: { document_category: 'MISMATCH' },
-      reasons: ['The uploaded file does not appear to be an aviation or operational document.'],
-      resolvedExpiresAt: f.expiry_date || fallbackExpiry,
-      resolvedDocumentNumber: f.document_number || fallbackNumber,
-      resolvedIssuingAuthority: f.issuing_authority || fallbackAuthority,
+      reasons: ['The uploaded file is not a readable document of the required class.'],
+      ...empty,
     };
   }
 
-  if (extractedCat && extractedCat !== declaredDocType.toUpperCase()) {
-    // Allow close family aliases for mission permits & type checks, reject obvious cross-category mismatch
-    const closeFamily =
-      (declaredDocType === 'TYPE_RATING_ENDORSEMENT' && extractedCat === 'PILOT_LICENCE') ||
-      (declaredDocType === 'AIRCRAFT_READY' && extractedCat === 'MAINTENANCE_RELEASE');
-    if (!closeFamily) {
-      fieldMatches.document_category = 'MISMATCH';
-      return {
-        documentStatus: 'REJECTED',
-        validationDecision: 'REJECTED_INVALID_DOCUMENT',
-        fieldMatches,
-        reasons: [
-          `This document appears to be ${extractedCat.replace(/_/g, ' ')}, which does not match the selected requirement.`,
-        ],
-        resolvedExpiresAt: f.expiry_date || fallbackExpiry,
-        resolvedDocumentNumber: f.document_number || fallbackNumber,
-        resolvedIssuingAuthority: f.issuing_authority || fallbackAuthority,
-      };
-    }
+  if (extractedCat !== declared) {
+    return {
+      documentStatus: 'REJECTED',
+      validationDecision: 'REJECTED_INVALID_DOCUMENT',
+      fieldMatches: { document_category: 'MISMATCH' },
+      reasons: [`The Worker classified this as ${extractedCat.replace(/_/g, ' ')}, not the required ${declared.replace(/_/g, ' ')}.`],
+      ...empty,
+    };
   }
-  fieldMatches.document_category = extractedCat ? 'MATCH' : 'UNVERIFIABLE';
+  fieldMatches.document_category = 'MATCH';
+
+  if (requirement.requires_aviation_document !== false && extraction.isAviationDocument === false) {
+    return {
+      documentStatus: 'REJECTED',
+      validationDecision: 'REJECTED_INVALID_DOCUMENT',
+      fieldMatches: { ...fieldMatches, aviation_document: 'MISMATCH' },
+      reasons: ['This workflow requires an aviation document, but the Worker did not classify the file as aviation-related.'],
+      ...empty,
+    };
+  }
 
   if (f.readability === 'ILLEGIBLE' || f.visual_alterations_detected) {
-    if (f.readability === 'ILLEGIBLE') {
-      reasons.push('The document image or scan is too unclear to read reliably.');
-    }
-    if (f.visual_alterations_detected) {
-      reasons.push('Possible visual alteration or obscured fields detected; compliance team review required.');
-    }
+    if (f.readability === 'ILLEGIBLE') reasons.push('The document image or scan is too unclear to read reliably.');
+    if (f.visual_alterations_detected) reasons.push('Visible alteration or obscuring indicators require human compliance review; they are not proof of fraud.');
     return {
       documentStatus: 'REVIEW_REQUIRED',
       validationDecision: 'REVIEW_REQUIRED',
       fieldMatches,
       reasons,
-      resolvedExpiresAt: f.expiry_date || fallbackExpiry,
-      resolvedDocumentNumber: f.document_number || fallbackNumber,
-      resolvedIssuingAuthority: f.issuing_authority || fallbackAuthority,
+      ...empty,
     };
   }
 
-  const resolvedExpiresAt = f.expiry_date || fallbackExpiry;
-  const resolvedNumber = f.document_number || fallbackNumber;
-  const resolvedAuthority = f.issuing_authority || fallbackAuthority;
-
-  if (requirement?.expiry_required && !resolvedExpiresAt) {
-    reasons.push('An expiry date is required for this document type and could not be confirmed.');
+  const fieldValue = (key: string): string | null => {
+    const direct = (f as any)[key];
+    if (typeof direct === 'string' && direct.trim()) return direct.trim();
+    const extraKey = key.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const extra = f.additional_fields?.[extraKey];
+    return typeof extra === 'string' && extra.trim() ? extra.trim() : null;
+  };
+  const missingRequired: string[] = [];
+  for (const requiredField of requirement.required_fields || []) {
+    if (!fieldValue(requiredField)) missingRequired.push(requiredField);
+  }
+  if (requirement.expiry_required && !f.expiry_date && !missingRequired.includes('expiry_date')) {
+    missingRequired.push('expiry_date');
+  }
+  if (missingRequired.length) {
     return {
       documentStatus: 'REVIEW_REQUIRED',
       validationDecision: 'REVIEW_REQUIRED',
       fieldMatches,
-      reasons,
-      resolvedExpiresAt: '',
-      resolvedDocumentNumber: resolvedNumber,
-      resolvedIssuingAuthority: resolvedAuthority,
+      reasons: missingRequired.map((field) => `Required field '${field}' could not be reliably extracted from the document itself.`),
+      ...empty,
     };
   }
+
+  const resolvedExpiresAt = f.expiry_date || '';
+  const resolvedNumber = f.document_number || '';
+  const resolvedAuthority = f.issuing_authority || '';
 
   if (resolvedExpiresAt) {
-    const expCheck = computeExpiryTier(resolvedExpiresAt);
-    if (expCheck.alertTier === 'EXPIRED') {
-      fieldMatches.expiry_date = 'MISMATCH';
+    const date = new Date(resolvedExpiresAt);
+    if (!Number.isFinite(date.getTime())) {
+      return {
+        documentStatus: 'REVIEW_REQUIRED',
+        validationDecision: 'REVIEW_REQUIRED',
+        fieldMatches: { ...fieldMatches, expiry_date: 'UNVERIFIABLE' },
+        reasons: ['The extracted expiry date is not a valid calendar date.'],
+        resolvedExpiresAt,
+        resolvedDocumentNumber: resolvedNumber,
+        resolvedIssuingAuthority: resolvedAuthority,
+      };
+    }
+    if (computeExpiryTier(resolvedExpiresAt).alertTier === 'EXPIRED') {
       return {
         documentStatus: 'EXPIRED',
         validationDecision: 'MISMATCH_FOUND',
-        fieldMatches,
+        fieldMatches: { ...fieldMatches, expiry_date: 'MISMATCH' },
         reasons: [`The document expiry date (${resolvedExpiresAt}) has already passed.`],
         resolvedExpiresAt,
         resolvedDocumentNumber: resolvedNumber,
         resolvedIssuingAuthority: resolvedAuthority,
       };
     }
-    if (submittedMetadata.expires_at && f.expiry_date) {
-      fieldMatches.expiry_date = tokensCompatible(submittedMetadata.expires_at, f.expiry_date);
-      if (fieldMatches.expiry_date === 'MISMATCH') {
-        reasons.push(
-          `Extracted expiry date (${f.expiry_date}) differs from submitted date (${submittedMetadata.expires_at}).`,
-        );
-      }
-    } else {
-      fieldMatches.expiry_date = 'MATCH';
-    }
   }
 
-  if (submittedMetadata.document_number) {
-    fieldMatches.document_number = tokensCompatible(submittedMetadata.document_number, f.document_number);
-    if (fieldMatches.document_number === 'MISMATCH') {
-      reasons.push(
-        `Document number on file (${f.document_number}) differs from submitted reference (${submittedMetadata.document_number}).`,
-      );
-    }
+  const comparisons: Array<[string, string | undefined, string | null]> = [
+    ['document_number', submittedMetadata.document_number, f.document_number],
+    ['expiry_date', submittedMetadata.expires_at, f.expiry_date],
+    ['holder_name', submittedMetadata.holder_name, f.holder_or_company_name],
+    ['aircraft_registration', submittedMetadata.aircraft_registration, f.aircraft_registration],
+    ['issuing_authority', submittedMetadata.issuing_authority, f.issuing_authority],
+  ];
+  for (const [field, expected, actual] of comparisons) {
+    if (!expected) continue;
+    fieldMatches[field] = tokensCompatible(expected, actual);
+    if (fieldMatches[field] === 'MISMATCH') reasons.push(`The extracted ${field.replace(/_/g, ' ')} differs from the value attached to this submission.`);
+    if (fieldMatches[field] === 'UNVERIFIABLE') reasons.push(`The submitted ${field.replace(/_/g, ' ')} could not be compared because the document field was not readable.`);
   }
 
-  if (submittedMetadata.holder_name) {
-    fieldMatches.holder_name = tokensCompatible(submittedMetadata.holder_name, f.holder_or_company_name);
-    if (fieldMatches.holder_name === 'MISMATCH') {
-      reasons.push('Holder or company name on the document differs from the registered profile.');
-    }
-  }
-
-  if (submittedMetadata.aircraft_registration) {
-    fieldMatches.aircraft_registration = tokensCompatible(
-      submittedMetadata.aircraft_registration,
-      f.aircraft_registration,
-    );
-    if (fieldMatches.aircraft_registration === 'MISMATCH') {
-      reasons.push(
-        `Aircraft registration on document (${f.aircraft_registration}) differs from ${submittedMetadata.aircraft_registration}.`,
-      );
-    }
-  }
-
-  if (Object.values(fieldMatches).includes('MISMATCH')) {
+  if (Object.values(fieldMatches).includes('MISMATCH') || Object.values(fieldMatches).includes('UNVERIFIABLE')) {
     return {
       documentStatus: 'REVIEW_REQUIRED',
-      validationDecision: 'MISMATCH_FOUND',
+      validationDecision: Object.values(fieldMatches).includes('MISMATCH') ? 'MISMATCH_FOUND' : 'REVIEW_REQUIRED',
       fieldMatches,
       reasons,
       resolvedExpiresAt,
@@ -557,14 +559,13 @@ export function runDeterministicValidation(
     };
   }
 
-  const minScore = requirement?.minimum_validation_score ?? 0.7;
+  const minScore = requirement.minimum_validation_score ?? 0.7;
   if (extraction.confidence < minScore || f.readability === 'PARTIAL') {
-    reasons.push('Some fields could not be read with high confidence; manual compliance review is required.');
     return {
       documentStatus: 'REVIEW_REQUIRED',
       validationDecision: 'REVIEW_REQUIRED',
       fieldMatches,
-      reasons,
+      reasons: ['Extraction confidence or readability is below the requirement threshold; manual review is required.'],
       resolvedExpiresAt,
       resolvedDocumentNumber: resolvedNumber,
       resolvedIssuingAuthority: resolvedAuthority,
@@ -575,7 +576,9 @@ export function runDeterministicValidation(
     documentStatus: 'VALIDATION_PASSED',
     validationDecision: 'CONSISTENT_WITH_SUBMITTED_DETAILS',
     fieldMatches,
-    reasons: ['The extracted information matches the submitted records. Pending final compliance acceptance.'],
+    reasons: [requirement.requires_independent_verification
+      ? 'Document fields meet the extraction checks. Independent issuer/authenticity verification and final compliance acceptance are still required.'
+      : 'Document fields meet the extraction checks. This result does not independently prove authenticity.'],
     resolvedExpiresAt,
     resolvedDocumentNumber: resolvedNumber,
     resolvedIssuingAuthority: resolvedAuthority,
@@ -624,18 +627,40 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
   });
 
   let persistenceStatus: PersistenceStatus = 'PERSISTED';
+  let extraction: DocumentWorkerExtractionResult;
   try {
     await writePrivateFile(storageKey, params.fileBuffer, params.mimeType);
-  } catch {
+    extraction = await extractWithDocumentWorker({
+      requestId: params.requestId,
+      idempotencyKey: params.idempotencyKey,
+      scope: params.scope,
+      stakeholderType: params.stakeholderType,
+      stakeholderId: params.stakeholderId,
+      operatorId: params.operatorId,
+      fleetId: params.fleetId,
+      missionId: params.missionId,
+      workflow: params.workflow,
+      declaredDocType: params.declaredDocType,
+      originalFilename: params.originalFilename,
+      mimeType: params.mimeType,
+      fileBuffer: params.fileBuffer,
+      submittedMetadata: params.submittedMetadata,
+      requirement: params.requirement,
+    });
+  } catch (error) {
     persistenceStatus = 'FAILED';
+    extraction = {
+      succeeded: false,
+      confidence: 0,
+      fields: null,
+      rawTextSnippet: null,
+      errorMessage: error instanceof Error ? error.message : 'Original document could not be stored.',
+      isDocument: null,
+      isAviationDocument: null,
+      provider: '15d-document-intelligence-api',
+      model: 'unavailable',
+    };
   }
-
-  const extraction = await extractWithGeminiVision({
-    fileBuffer: params.fileBuffer,
-    mimeType: params.mimeType,
-    declaredDocType: params.declaredDocType,
-    scope: params.scope,
-  });
 
   const validation = runDeterministicValidation({
     extraction,
@@ -660,8 +685,8 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
     mime_type: params.mimeType,
     file_size: params.fileBuffer.length,
     r2_storage_key: storageKey,
-    extraction_provider: 'google-gemini-vision',
-    extraction_model: EXTRACTION_MODEL,
+    extraction_provider: extraction.provider,
+    extraction_model: extraction.model,
     extraction_status: extraction.succeeded ? 'SUCCEEDED' : 'FAILED',
     extracted_doc_type: extraction.fields?.document_category || null,
     structured_extraction: extraction.fields,
