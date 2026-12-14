@@ -975,7 +975,10 @@ export async function assessMissionIntelligence(params: {
     crew_snapshot: crewSnapshot,
     findings,
     source_metadata: {
-      weather_sources: ['Open-Meteo Commercial Forecast API (customer endpoint; CC BY 4.0 attribution)', 'NOAA Aviation Weather Center METAR/TAF API'],
+      weather_sources: [
+        ...(weatherPoints.some((point) => point.forecast) ? ['Open-Meteo self-hosted forecast endpoint (CC BY 4.0 attribution)'] : []),
+        'NOAA Aviation Weather Center METAR/TAF API',
+      ],
       weather_assessed_at: now,
       scheduled_checkpoint: params.checkpoint || null,
       eligibility_snapshot: eligibilitySnapshot,
