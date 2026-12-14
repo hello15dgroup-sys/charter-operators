@@ -106,6 +106,7 @@ export default function App() {
   const [expirations, setExpirations] = useState<DocumentExpirationRecord[]>([]);
   const [bases, setBases] = useState<Array<ResourceControls<OperatingBase>>>([]);
   const [fleet, setFleet] = useState<Array<ResourceControls<AircraftRecord>>>([]);
+  const [aircraftModels, setAircraftModels] = useState<AircraftModelOption[]>([]);
   const [personnel, setPersonnel] = useState<PersonnelRecord[]>([]);
   const [missions, setMissions] = useState<Array<ResourceControls<MissionEngagement>>>([]);
   const [kyc, setKyc] = useState<ResourceControls<KycApplication> | null>(null);
@@ -283,6 +284,7 @@ export default function App() {
       ['audit history', occApi.getAudit()],
       ['active sessions', occApi.getSessions()],
       ['closure status', occApi.getClosureStatus()],
+      ['aircraft model catalogue', occApi.getAircraftModels()],
     ] as const;
 
     try {
@@ -314,6 +316,7 @@ export default function App() {
       const audRes = value(19, [] as AuditEvent[]);
       const sessRes = value(20, [] as ActiveSessionRecord[]);
       const clsRes = value(21, unavailableClosure);
+      const aircraftModelsRes = value(22, [] as AircraftModelOption[]);
 
       setOrganisation(orgRes.data || emptyOrganisation);
       setOnboarding(onbRes);
@@ -955,6 +958,7 @@ export default function App() {
               onboarding={onboarding}
               bases={bases}
               fleet={fleet}
+              aircraftModels={aircraftModels}
               fleetDocuments={documents.filter((d) => d.data.scope === 'fleet')}
               personnel={personnel}
               permissions={me.permissions}
@@ -965,6 +969,15 @@ export default function App() {
                   'Your operating base has been submitted for verification.',
                   'blue',
                 );
+              }}
+              onUploadAircraftMedia={async (aircraftId, formData) => {
+                await runAction(
+                  () => occApi.uploadAircraftMedia(aircraftId, formData),
+                  'Aircraft Media Uploaded',
+                  'The media has been stored against this aircraft and is awaiting review.',
+                  'blue',
+                );
+                await loadAllOperatorData();
               }}
               onRegisterAircraft={async (payload) => {
                 await runAction(
