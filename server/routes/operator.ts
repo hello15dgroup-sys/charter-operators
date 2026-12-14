@@ -3277,22 +3277,40 @@ operatorRouter.get('/financial/dvas/applications', async (req: AuthenticatedRequ
   const { data: providers } = providerIds.length
     ? await client.from('financial_providers').select('id,provider_code,display_name').in('id', providerIds)
     : { data: [] };
+  const providerAccountIds = [...new Set((accounts || []).map((account: Record<string, unknown>) => String(account.financial_provider_account_id || '')).filter(Boolean))];
+  const { data: providerAccounts } = providerAccountIds.length
+    ? await client.from('financial_provider_accounts').select('id,provider_metadata,provider_account_reference,account_status').in('id', providerAccountIds)
+    : { data: [] };
   const items = (apps || []).map((app: Record<string, any>) => {
     const provider = (providers || []).find((item: Record<string, unknown>) => String(item.id) === String(app.financial_provider_id));
     const account = (accounts || []).find((item: Record<string, unknown>) => String(item.dva_application_id) === String(app.id));
     const metadata = (account?.provider_metadata || {}) as Record<string, unknown>;
+    const providerAccount = (providerAccounts || []).find((item: Record<string, unknown>) => String(item.id) === String(account?.financial_provider_account_id || ''));
+    const providerMetadata = (providerAccount?.provider_metadata || {}) as Record<string, unknown>;
+    const accountDetails = { ...providerMetadata, ...metadata };
+    const issuedAccountNumber = String(accountDetails.account_number || accountDetails.accountNumber || '') || null;
+    const issuedBankName = String(accountDetails.bank_name || accountDetails.bankName || '') || null;
+    const issuedSwift = String(accountDetails.swift_bic || accountDetails.swiftBic || '') || null;
+    const issuedIban = String(accountDetails.iban || '') || null;
+    const accountIssued = Boolean(account && ['ISSUED','ACTIVE'].includes(String(account.status || 'ISSUED')));
     const itemData = {
       id: String(app.id), organisation_id: auth.organisationId, kyc_application_id: String(app.kyc_application_id),
       financial_provider_id: String(app.financial_provider_id), provider_code: String(provider?.provider_code || 'INTERNAL_MANUAL'),
       provider_name: String(provider?.display_name || '15D Manual Finance Desk'),
       account_kind: String(app.account_kind), currency_code: String(app.currency_code),
-      network: 'MANUAL_BANK_PROVISIONING', status: String(app.status),
-      external_provider_ref: String(app.provider_application_reference || ''),
-      issued_account_number_masked: account?.account_number_last4 ? `•••• ${account.account_number_last4}` : null,
-      issued_bank_or_network: account ? String(metadata.bank_name || provider?.display_name || 'Bank details pending') : null,
+      network: 'MANUAL_BANK_PROVISIONING', status: accountIssued ? String(account.status || 'ISSUED') : String(app.status),
+      external_provider_ref: String(app.provider_application_reference || account?.provider_account_reference || ''),
+      issued_account_number: issuedAccountNumber,
+      issued_account_number_masked: issuedAccountNumber ? `•••• ${issuedAccountNumber.slice(-4)}` : account?.account_number_last4 ? `•••• ${account.account_number_last4}` : null,
+      issued_account_name: String(account?.account_name || accountDetails.account_name || accountDetails.account_holder_name || '') || null,
+      issued_bank_name: issuedBankName,
+      issued_bank_or_network: account ? String(issuedBankName || provider?.display_name || 'Bank details pending') : null,
+      issued_bank_code: String(accountDetails.bank_code || accountDetails.bankCode || '') || null,
+      issued_swift_bic: issuedSwift,
+      issued_iban: issuedIban,
       issued_at: account?.provider_verified_at ? String(account.provider_verified_at) : null,
       rejection_reason: app.provider_decision_summary ? String(app.provider_decision_summary) : null,
-      manual_provisioning: true,
+      manual_provisioning: !accountIssued,
       updated_at: String(app.updated_at),
     };
     return envelopeDva(itemData as any, auth, kycVerified);
