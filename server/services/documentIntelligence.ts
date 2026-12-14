@@ -606,6 +606,8 @@ export function runDeterministicValidation(
     );
   }
 
+  for (const key of requiredFields) fieldMatches[key] = 'MATCH';
+
   if (expectedType === 'CREW_MANIFEST') {
     const names = f.crew_member_names || [];
     const roles = f.crew_roles || [];
@@ -696,9 +698,12 @@ export function runDeterministicValidation(
     return review(['Extraction confidence or document readability is below the configured requirement threshold.'], fieldMatches);
   }
 
+  const submittedComparisonRequested = comparisons.some((comparison) => Boolean(comparison.expected));
   return {
     documentStatus: 'VALIDATION_PASSED',
-    validationDecision: 'CONSISTENT_WITH_SUBMITTED_DETAILS',
+    validationDecision: submittedComparisonRequested
+      ? 'CONSISTENT_WITH_SUBMITTED_DETAILS'
+      : 'NOT_REQUESTED',
     fieldMatches,
     reasons: ['Required document fields were extracted and matched the configured requirement. Authenticity and regulatory standing remain subject to independent verification.'],
     resolvedExpiresAt,
