@@ -69,7 +69,7 @@ These states are not flight-release statuses.
 
 Every assessment is stored in `mission_intelligence_assessments`. Each finding and assessment completion is appended to `mission_operations_log`. RLS is enabled, direct anon/authenticated access is revoked, and database triggers reject update/delete operations on the operations log.
 
-The log records assessment IDs, mission and aircraft identity, timestamps, finding codes, evidence references, weather-source metadata and action requests. When a mission workspace is opened, the panel refreshes an assessment if none exists for the selected aircraft or the latest assessment is more than 30 minutes old. Previous assessments are never overwritten.
+The log records assessment IDs, mission and aircraft identity, timestamps, finding codes, evidence references, weather-source metadata and action requests. Scheduled checkpoints are recorded as distinct `MISSION_INTELLIGENCE_T48_COMPLETED`, `MISSION_INTELLIGENCE_T24_COMPLETED` and `MISSION_INTELLIGENCE_T6_COMPLETED` events. When a mission workspace is opened, the panel refreshes an assessment if none exists for the selected aircraft or the latest assessment is more than 30 minutes old. A Cloudflare Cron trigger also runs T-48, T-24 and T-6 checks for accepted missions with an assigned aircraft and a timezone-qualified operating-window start. Date-only or timezone-ambiguous departures are not scheduled; the operator must confirm the time and run the assessment. Previous assessments are never overwritten.
 
 ## API
 
