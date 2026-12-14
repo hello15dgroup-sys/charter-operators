@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { runDeterministicValidation } from './documentIntelligence.ts';
+import { mapWorkerExtraction, runDeterministicValidation } from './documentIntelligence.ts';
 
 const requirement = {
   id: 'req_pilot_licence',
@@ -18,9 +18,19 @@ const requirement = {
 };
 
 function extraction(overrides = {}) {
+  const {
+    isDocument = true,
+    isAviationDocument = true,
+    fields: fieldOverrides = {},
+    ...directFieldOverrides
+  } = overrides;
   return {
     succeeded: true,
     confidence: 0.98,
+    isDocument,
+    isAviationDocument,
+    provider: '15d-document-intelligence-api',
+    model: 'test-model',
     rawTextSnippet: null,
     errorMessage: null,
     fields: {
@@ -54,7 +64,9 @@ function extraction(overrides = {}) {
       readability: 'CLEAR',
       visual_alterations_detected: false,
       visible_summary: 'Pilot licence',
-      ...overrides,
+      additional_fields: {},
+      ...directFieldOverrides,
+      ...fieldOverrides,
     },
   };
 }
@@ -139,6 +151,107 @@ describe('deterministic document validation', () => {
       submittedMetadata: {},
     });
     expect(result.documentStatus).toBe('REVIEW_REQUIRED');
+  });
+
+
+  test('requires the server-owned module fields, not merely the declared document class', () => {
+    const strictRequirement = {
+      ...requirement,
+      required_fields: ['holder_or_company_name', 'document_number', 'issuing_authority', 'issuer_country', 'licence_category', 'issue_date', 'expiry_date'],
+    };
+    const result = runDeterministicValidation({
+      extraction: extraction({ additional_fields: { licence_category: null }, licence_category: null }),
+      declaredDocType: 'PILOT_LICENCE',
+      requirement: strictRequirement,
+      submittedMetadata: {},
+    });
+    expect(result.documentStatus).toBe('REVIEW_REQUIRED');
+    expect(result.reasons.join(' ')).toContain('licence_category');
+  });
+
+  test('does not pass when the Worker cannot confirm aviation-document classification', () => {
+    const result = runDeterministicValidation({
+      extraction: extraction({ isAviationDocument: null }),
+      declaredDocType: 'PILOT_LICENCE',
+      requirement,
+      submittedMetadata: {},
+    });
+    expect(result.documentStatus).toBe('REVIEW_REQUIRED');
+  });
+
+  test('does not require aviation classification for financial KYC evidence', () => {
+    const result = runDeterministicValidation({
+      extraction: extraction({
+        fields: {
+          document_category: 'BANK_ACCOUNT_PROOF',
+          holder_or_company_name: 'Example Air Ltd',
+          document_number: null,
+          issuer_country: 'NG',
+          issue_date: null,
+          expiry_date: null,
+          valid_from: null,
+          valid_until: null,
+          readability: 'CLEAR',
+          visual_alterations_detected: false,
+          visible_summary: 'Bank account proof',
+          additional_fields: {
+            account_holder_name: 'Example Air Ltd',
+            bank_name: 'Example Bank',
+            account_number_last4: '1234',
+          },
+        },
+        isAviationDocument: false,
+      }),
+      declaredDocType: 'BANK_ACCOUNT_PROOF',
+      requirement: {
+        ...requirement,
+        document_type: 'BANK_ACCOUNT_PROOF',
+        doc_type: 'BANK_ACCOUNT_PROOF',
+        requires_aviation_document: false,
+        validity_required: false,
+        expiry_required: false,
+        required_fields: ['account_holder_name', 'bank_name', 'account_number_last4', 'issuer_country'],
+      },
+      submittedMetadata: {},
+    });
+    expect(result.documentStatus).toBe('VALIDATION_PASSED');
+    expect(result.validationDecision).toBe('NOT_REQUESTED');
+  });
+
+  test('maps the v3.2 Worker response into the OCC extended field schema', () => {
+    const result = mapWorkerExtraction({
+      api_version: '3.2.0',
+      success: true,
+      message: 'Extraction completed',
+      extraction: {
+        status: 'SUCCESS',
+        provider: 'google-gemini',
+        model: 'test-model',
+        document_type: 'INSURANCE_CERTIFICATE',
+        is_document: true,
+        is_aviation_document: true,
+        confidence: 0.96,
+        raw_text: 'INSURANCE POLICY POL-123',
+        structured_data: {
+          operator_name: 'Example Air Ltd',
+          policy_number: 'POL-123',
+          insurer_name: 'Example Underwriters',
+          coverage_limit: '10000000',
+          coverage_currency: 'USD',
+          country: 'NG',
+          additional_fields: [],
+          repeated_records: [],
+          table_data: [],
+        },
+        unreadable_or_uncertain: [],
+        visual_alterations_detected: false,
+      },
+    });
+    expect(result.succeeded).toBe(true);
+    expect(result.fields?.document_category).toBe('INSURANCE_CERTIFICATE');
+    expect(result.fields?.document_number).toBe('POL-123');
+    expect(result.fields?.additional_fields?.insurer_name).toBe('Example Underwriters');
+    expect(result.fields?.additional_fields?.coverage_currency).toBe('USD');
   });
 
   test('marks expired evidence as expired', () => {

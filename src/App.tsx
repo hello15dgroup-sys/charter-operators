@@ -366,8 +366,15 @@ export default function App() {
     setLoading(true);
     setWorkspaceError(null);
     try {
-      const cfg = await occApi.getAuthConfig();
-      setAuthConfig(cfg);
+      // Public capability/config metadata is not an authentication dependency.
+      // A malformed 200 from /auth/config must never prevent a valid session
+      // from hydrating its own operator profile.
+      try {
+        const cfg = await occApi.getAuthConfig();
+        setAuthConfig(cfg);
+      } catch {
+        // Keep the last known/default UI configuration and continue to /me.
+      }
       const meRes = await occApi.getMe();
       if (meRes.organisation_id === '__PLATFORM__') {
         setMe(meRes);
@@ -441,10 +448,16 @@ export default function App() {
           window.history.replaceState({}, document.title, window.location.pathname);
         }
 
-        const cfg = await occApi.getAuthConfig();
-        setAuthConfig(cfg);
+        let cfg: AuthConfigResponse | null = null;
+        try {
+          cfg = await occApi.getAuthConfig();
+          setAuthConfig(cfg);
+        } catch {
+          // Auth config is optional capability metadata. Session restoration
+          // must continue even if this public endpoint is malformed/unavailable.
+        }
 
-        if (cfg.sandbox_enabled) {
+        if (cfg?.sandbox_enabled) {
           const personaRes = await occApi.getSandboxPersonas();
           setPersonas(personaRes.personas);
           if (
