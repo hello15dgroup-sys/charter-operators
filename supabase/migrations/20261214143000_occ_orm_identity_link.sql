@@ -260,7 +260,7 @@ begin
     raise exception 'ORM_OPERATOR_ALREADY_LINKED: this ORM operator is already linked to another OCC organisation';
   end if;
 
-  insert into public.organisations (
+  insert into public.organisations as existing_org (
     id, uuid, legal_name, trading_name, registration_number,
     incorporation_country, business_email, aoc_number, standing,
     closure_status, payload, orm_operator_id, updated_at
@@ -289,8 +289,8 @@ begin
     payload = excluded.payload,
     orm_operator_id = excluded.orm_operator_id,
     updated_at = now()
-  where public.organisations.orm_operator_id is null
-     or public.organisations.orm_operator_id = excluded.orm_operator_id;
+  where existing_org.orm_operator_id is null
+     or existing_org.orm_operator_id = excluded.orm_operator_id;
 
   if not found then
     raise exception 'OCC organisation already exists with a different ORM operator link';
