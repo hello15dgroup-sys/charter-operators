@@ -41,7 +41,7 @@ bindings = []
 # ------------------------------------------------------------------------------
 # Runtime Environment Variables (Non-Sensitive)
 # Configure sensitive secrets separately via `wrangler secret put` or Dashboard
-# Secrets (`GEMINI_API_KEY`, `OCC_FILE_SIGNING_SECRET`,
+# Secrets (`GEMINI_API_KEY`, `OPEN_METEO_API_KEY`, `OCC_FILE_SIGNING_SECRET`,
 # `OCC_SESSION_SECRET`, `OCC_MFA_ENCRYPTION_KEY`, `SUPABASE_SERVICE_ROLE_KEY`).
 # ------------------------------------------------------------------------------
 [vars]
