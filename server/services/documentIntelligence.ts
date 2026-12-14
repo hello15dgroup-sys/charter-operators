@@ -48,7 +48,6 @@ function getFileSigningSecret(): string {
   return fallbackFileSigningSecret;
 }
 
-const EXTRACTION_MODEL = 'gemini-4-hydrogen';
 
 export function sanitizeFilename(rawName: string): string {
   const base = path.basename(String(rawName || 'document.pdf'));
@@ -217,7 +216,7 @@ function firstText(source: Record<string, unknown>, keys: string[]): string | nu
   return null;
 }
 
-function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResult {
+export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResult {
   const extraction = payload?.extraction || {};
   const structured = extraction.structured_data && typeof extraction.structured_data === 'object'
     ? extraction.structured_data as Record<string, unknown>
