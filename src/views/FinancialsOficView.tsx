@@ -696,6 +696,7 @@ Add local bank, SWIFT wire or stablecoin receiving details. Every new destinatio
                   </div>
                   <div className="text-xs text-[#9E9CB5] mt-0.5">
                     {d.currency} ({d.network}) · Account holder: {d.beneficiary_name}
+                    {d.bank_name ? ` · ${d.bank_name}` : ''}{d.transfer_rail ? ` · ${d.transfer_rail.replace('_',' ')}` : ''}{d.swift_bic ? ` · SWIFT ${d.swift_bic}` : ''}
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
@@ -767,7 +768,7 @@ Add local bank, SWIFT wire or stablecoin receiving details. Every new destinatio
               <span>Withdrawals</span>
             </h3>
             <p className="text-[11px] text-[#9E9CB5] mt-0.5">
-              Request a transfer from your available balance to a verified bank account
+              Request a transfer from your available balance to a verified payout destination
             </p>
           </div>
 
@@ -779,7 +780,7 @@ Add local bank, SWIFT wire or stablecoin receiving details. Every new destinatio
                 className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
               >
                 {verifiedDestinations.length === 0 ? (
-                  <option value="">Verify a bank account first</option>
+                  <option value="">Complete manual verification first</option>
                 ) : (
                   verifiedDestinations.map((d) => (
                     <option key={d.data.id} value={d.data.id}>
