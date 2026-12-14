@@ -247,7 +247,7 @@ export async function assessMissionIntelligence(params: {
     evidenceDate(b).localeCompare(evidenceDate(a)),
   );
   const openRecords = maintenanceRecords.filter((record: any) =>
-    !['CLOSED', 'RECTIFIED', 'CANCELLED'].includes(String(record.record_status || '').toUpperCase()),
+    !['CLOSED', 'RECTIFIED', 'CANCELLED', 'RESOLVED'].includes(String(record.record_status || '').toUpperCase()),
   );
   const latestMel = sortedDocuments.find((doc: any) => ['AIRCRAFT_MEL', 'MEL'].includes(String(doc.doc_type).toUpperCase()));
   const latestMaintenanceLog = sortedDocuments.find((doc: any) => ['LATEST_MAINTENANCE_LOG', 'MAINTENANCE_LOG'].includes(String(doc.doc_type).toUpperCase()));
@@ -284,7 +284,8 @@ export async function assessMissionIntelligence(params: {
     ['latest maintenance log', latestMaintenanceLog],
     ['maintenance release', latestMaintenanceRelease],
   ] as Array<[string, any]>) {
-    if (document && !['VALIDATION_PASSED', 'APPROVED', 'ACCEPTED'].includes(String(document.status || '').toUpperCase())) {
+    if (document && (!['APPROVED', 'ACCEPTED'].includes(String(document.status || '').toUpperCase()) ||
+      document.intelligence?.authenticity_status !== 'REGULATORY_AUTHORITY_VERIFIED')) {
       add({
         code: 'MAINTENANCE_EVIDENCE_REQUIRES_REVIEW',
         severity: 'ATTENTION',
@@ -346,16 +347,50 @@ export async function assessMissionIntelligence(params: {
     evidence_refs: latestMaintenanceLog?.id ? [String(latestMaintenanceLog.id)] : [],
   });
 
-  const melText = JSON.stringify(latestMel || {});
-  if (latestMel && !includesAny(melText, [aircraft.registration.toLowerCase()]) && aircraft.registration) {
+  const melFields = latestMel?.intelligence?.structured_data || {};
+  const extractedMelRegistration = String(
+    melFields.aircraft_registration || melFields.additional_fields?.aircraft_registration || '',
+  ).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const selectedRegistration = String(aircraft.registration || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (latestMel && (!extractedMelRegistration || extractedMelRegistration !== selectedRegistration)) {
     add({
       code: 'MEL_AIRCRAFT_IDENTITY_REVIEW', severity: 'ATTENTION',
       title: 'Confirm MEL aircraft applicability',
-      message: 'The available MEL record does not expose the selected aircraft registration in its indexed metadata. Applicability to this airframe needs confirmation.',
-      action_required: 'Confirm the MEL revision and aircraft/configuration applicability with the operator’s maintenance department.',
+      message: extractedMelRegistration
+        ? 'The aircraft registration extracted from the MEL does not match the selected aircraft.'
+        : 'The aircraft registration could not be confirmed from the MEL extraction.',
+      action_required: 'Confirm the MEL revision and exact aircraft/configuration applicability with the operator’s maintenance department.',
       evidence_refs: [String(latestMel.id)],
     });
   }
+  const extractedMelRevision = String(melFields.mel_revision || melFields.additional_fields?.mel_revision || '').trim();
+  const revisionMismatches = openRecords.filter((record: any) =>
+    record.mel_revision && extractedMelRevision &&
+    String(record.mel_revision).trim().toLowerCase() !== extractedMelRevision.toLowerCase(),
+  );
+  if (revisionMismatches.length) add({
+    code: 'MEL_REVISION_MISMATCH', severity: 'ATTENTION',
+    title: 'Maintenance record and uploaded MEL revisions differ',
+    message: 'One or more open maintenance records reference a different MEL revision from the latest uploaded MEL. The system cannot determine which deferral conditions apply.',
+    action_required: 'Have maintenance control reconcile the MEL revision and each affected deferred item before the mission is assessed further.',
+    evidence_refs: revisionMismatches.map((record: any) => String(record.id)).concat(latestMel ? [String(latestMel.id)] : []),
+  });
+  const departureInstant = safeDate(mission.operating_window_start) || (targetDate ? safeDate(`${targetDate}T00:00:00Z`) : null);
+  const overdueRecords = openRecords.filter((record: any) => {
+    const dueAt = safeDate(record.due_at || record.mel_expires_at);
+    const dueHours = Number(record.due_flight_hours);
+    const dueCycles = Number(record.due_cycles);
+    return Boolean((dueAt && departureInstant && dueAt <= departureInstant) ||
+      (Number.isFinite(dueHours) && dueHours > 0 && Number(maintenanceStatus?.current_flight_hours || 0) >= dueHours) ||
+      (Number.isFinite(dueCycles) && dueCycles > 0 && Number(maintenanceStatus?.current_cycles || 0) >= dueCycles));
+  });
+  if (overdueRecords.length) add({
+    code: 'MAINTENANCE_LIMIT_REACHED_BEFORE_MISSION', severity: 'CRITICAL_REVIEW',
+    title: 'A maintenance or deferral limit may be reached before departure',
+    message: 'At least one open maintenance item appears to have a time, flight-hour or cycle limit at or before the planned departure. This requires confirmation against the approved maintenance programme and MEL.',
+    action_required: 'Escalate to maintenance control to confirm the limit, current hours/cycles, rectification status and approved operational disposition.',
+    evidence_refs: overdueRecords.map((record: any) => String(record.id)),
+  });
 
   const weatherPoints: WeatherPoint[] = [];
   const weatherSnapshot: Record<string, unknown> = {
@@ -385,6 +420,22 @@ export async function assessMissionIntelligence(params: {
     weatherSnapshot.provider_status = weatherPoints.some((point) => point.forecast) ? 'PARTIAL_OR_AVAILABLE' : 'UNAVAILABLE';
     weatherSnapshot.aviation_weather = { departure: depMetar, destination: destMetar };
     weatherSnapshot.route_points = weatherPoints;
+    const usableForecastPoints = weatherPoints.filter((point) => point.forecast).length;
+    if (usableForecastPoints > 0 && usableForecastPoints < points.length) add({
+      code: 'PARTIAL_ROUTE_WEATHER_COVERAGE', severity: 'ATTENTION',
+      title: 'Weather coverage is incomplete along the route sample',
+      message: `Forecast data was available at ${usableForecastPoints} of ${points.length} sampled route points. Missing points have not been treated as favourable conditions.`,
+      action_required: 'Review official aviation weather products for the full route and request a refreshed assessment when missing forecast data becomes available.',
+      evidence_refs: [],
+    });
+    const aviationWeather = weatherSnapshot.aviation_weather as Record<string, any>;
+    if (aviationWeather.departure?.status === 'UNAVAILABLE' || aviationWeather.destination?.status === 'UNAVAILABLE') add({
+      code: 'OFFICIAL_STATION_WEATHER_UNAVAILABLE', severity: 'ATTENTION',
+      title: 'Official METAR/TAF station data is incomplete',
+      message: 'The aviation weather provider did not return both departure and destination station products. The model forecast alone is not a substitute for the operator’s aviation weather briefing.',
+      action_required: 'Obtain current official METAR/TAF and applicable SIGMET/AIRMET products from the operator’s approved briefing source.',
+      evidence_refs: [],
+    });
     if (!weatherPoints.some((point) => point.forecast)) add({
       code: 'WEATHER_FORECAST_UNAVAILABLE', severity: 'ATTENTION',
       title: 'Mission-date weather data unavailable',
