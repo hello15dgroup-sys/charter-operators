@@ -474,12 +474,20 @@ export default function App() {
           <div className="font-display-syncopate text-xs text-white">15D Wings™</div>
           {workspaceError ? (
             <>
+              <div className="rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 text-left space-y-1">
+                <p className="text-[10px] uppercase tracking-[0.18em] text-sky-300">Authenticated operator profile</p>
+                <p className="text-sm font-medium text-white">{me.full_name}</p>
+                <p className="text-xs text-[#B7B5C9]">{me.email}</p>
+                <p className="text-xs text-[#B7B5C9]">{me.organisation_name}</p>
+                <p className="text-[10px] text-emerald-300 pt-1">Sign-in successful · account identity loaded</p>
+              </div>
               <p className="text-xs text-rose-200">{workspaceError}</p>
+              <p className="text-[10px] leading-relaxed text-[#9E9CB5]">Your password and authentication have succeeded. A workspace API response failed while loading the operator profile resources. You do not need to register again.</p>
               <div className="flex items-center justify-center gap-3 pt-2">
                 <LiquidGlassButton
                   mode="blue"
                   size="sm"
-                  onClick={() => void loadAllOperatorData()}
+                  onClick={() => void loadAllOperatorData(me)}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Retry Workspace</span>
