@@ -2,6 +2,10 @@ export interface CloudflareAssetsBinding {
   fetch(request: Request | string, init?: RequestInit): Promise<Response>;
 }
 
+export interface CloudflareServiceBinding {
+  fetch(request: Request | string, init?: RequestInit): Promise<Response>;
+}
+
 export interface CloudflareExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
   passThroughOnException(): void;
@@ -18,6 +22,8 @@ export interface OccWorkerEnv {
   SUPABASE_STORAGE_BUCKET?: string;
   VITE_SUPABASE_URL?: string;
   VITE_SUPABASE_PUBLISHABLE_KEY?: string;
+  DOCUMENT_INTELLIGENCE?: CloudflareServiceBinding;
+  /** Local development compatibility only; production uses DOCUMENT_INTELLIGENCE. */
   DOC_INTELLIGENCE_WORKER_URL?: string;
   AIRFIELD_WORKER_URL?: string;
   ALLOW_SANDBOX_MODE?: string;
@@ -37,5 +43,5 @@ export interface OccWorkerEnv {
   OCC_MFA_ENCRYPTION_KEY?: string;
   OCC_FILE_SIGNING_SECRET?: string;
   OCC_ADMIN_API_KEY?: string;
-  DOC_INTELLIGENCE_WORKER_TOKEN?: string;
+
 }
