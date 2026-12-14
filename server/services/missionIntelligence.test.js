@@ -58,13 +58,13 @@ describe('mission departure-time guards', () => {
     expect(missionDepartureDate({
       operating_window_start: '2026-12-15T09:30:00',
       departure_date: '2026-12-15',
-    } as any)).toBe('2026-12-15');
+    })).toBe('2026-12-15');
   });
 
   test('does not invent a date when both timestamp and mission date are ambiguous', () => {
     expect(missionDepartureDate({
       operating_window_start: '2026-12-15T09:30:00',
       departure_date: '15/12/2026',
-    } as any)).toBeNull();
+    })).toBeNull();
   });
 });
