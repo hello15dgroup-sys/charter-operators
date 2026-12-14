@@ -17,7 +17,7 @@ const requirement = {
   description: 'Pilot licence',
 };
 
-function extraction(overrides: Record<string, unknown> = {}) {
+function extraction(overrides = {}) {
   return {
     succeeded: true,
     confidence: 0.98,
@@ -56,7 +56,7 @@ function extraction(overrides: Record<string, unknown> = {}) {
       visible_summary: 'Pilot licence',
       ...overrides,
     },
-  } as any;
+  };
 }
 
 describe('deterministic document validation', () => {
@@ -135,7 +135,7 @@ describe('deterministic document validation', () => {
         crew_roles: ['PIC'],
       }),
       declaredDocType: 'CREW_MANIFEST',
-      requirement: crewRequirement as any,
+      requirement: crewRequirement,
       submittedMetadata: {},
     });
     expect(result.documentStatus).toBe('REVIEW_REQUIRED');
