@@ -3081,150 +3081,342 @@ operatorRouter.post('/financial/compliance/refresh', async (req: AuthenticatedRe
   sendSuccess(res, 200, await loadOperatorKycEnvelope(auth), req.requestId);
 });
 
-// Financial Products & DVA Applications (§12)
-operatorRouter.get('/financial/accounts/products', (req: AuthenticatedRequest, res) => {
-  sendSuccess(res, 200, store.financialProducts, req.requestId);
+
+function encryptOperatorPayoutDetails(details: Record<string, unknown>) {
+  const masterKey = process.env.OCC_FINANCIAL_DESTINATION_ENCRYPTION_KEY
+    || process.env.OCC_MFA_ENCRYPTION_KEY
+    || process.env.OCC_SESSION_SECRET
+    || '';
+  if (masterKey.length < 32) throw new Error('PAYOUT_ENCRYPTION_KEY_NOT_CONFIGURED');
+  const aadVersion = '15D-OCC-PAYOUT-DESTINATION-V1';
+  const key = crypto.createHash('sha256').update(`15D|PAYOUT-DESTINATION|AES-256-GCM|${masterKey}`).digest();
+  const nonce = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from(aadVersion, 'utf8'));
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(details), 'utf8'), cipher.final(), cipher.getAuthTag()]);
+  return {
+    ciphertext: encrypted.toString('base64'),
+    nonce: nonce.toString('base64'),
+    keyVersion: process.env.OCC_FINANCIAL_DESTINATION_ENCRYPTION_KEY ? 'OCC-FINANCIAL-DESTINATION-KEY-V1' : 'OCC-DERIVED-MFA-KEY-V1',
+    aadVersion,
+  };
+}
+
+function mapPayoutDestinationRow(row: Record<string, any>, auth: NonNullable<AuthenticatedRequest['auth']>) {
+  const metadata = (row.provider_metadata || {}) as Record<string, unknown>;
+  const wallet = row.wallet_address ? String(row.wallet_address) : '';
+  const last4 = row.account_number_last4 ? String(row.account_number_last4) : '';
+  const masked = wallet
+    ? `${wallet.slice(0, 8)}…${wallet.slice(-6)}`
+    : last4 ? `•••• ${last4}` : 'Details on file';
+  const verification = String(row.verification_status || 'PENDING');
+  const status = verification === 'VERIFIED' && row.destination_status === 'ACTIVE' ? 'VERIFIED'
+    : verification === 'REJECTED' ? 'REJECTED'
+    : verification === 'SUSPENDED' ? 'SUSPENDED'
+    : 'VERIFICATION_PENDING';
+  const destination = {
+    id: String(row.id),
+    organisation_id: auth.organisationId,
+    destination_type: String(row.destination_type),
+    label: String(metadata.label || row.bank_name || (wallet ? `${row.currency_code} wallet` : `${row.currency_code} bank account`)),
+    provider_code: 'INTERNAL_MANUAL',
+    currency: String(row.currency_code),
+    asset: String(row.currency_code),
+    network: String(metadata.network_name || metadata.network_code || (row.destination_type === 'BANK_ACCOUNT' ? metadata.transfer_rail || 'BANK' : '')),
+    account_identifier_masked: masked,
+    beneficiary_name: String(row.beneficiary_name || ''),
+    bank_name: String(row.bank_name || ''),
+    bank_code: String(row.bank_code || ''),
+    swift_bic: String(metadata.swift_bic || ''),
+    transfer_rail: String(metadata.transfer_rail || ''),
+    status,
+    rejection_reason: row.provider_decision_summary ? String(row.provider_decision_summary) : null,
+    verified_at: row.verified_at ? String(row.verified_at) : null,
+    updated_at: String(row.updated_at),
+  };
+  return envelopeDestination(destination as any, auth);
+}
+
+operatorRouter.get('/financial/accounts/products', async (req: AuthenticatedRequest, res) => {
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'DVA_CATALOGUE_UNAVAILABLE', 'Financial account products are unavailable.', req.requestId); return; }
+  const [{ data: provider }, { data: assets, error }] = await Promise.all([
+    client.from('financial_providers').select('id,provider_code,display_name,supported_jurisdictions')
+      .eq('provider_code', 'INTERNAL_MANUAL').eq('operating_status', 'ACTIVE').maybeSingle(),
+    client.from('financial_assets').select('id,asset_code,display_name,asset_status')
+      .in('asset_code', ['NGN','USD']).eq('asset_status', 'ACTIVE'),
+  ]);
+  if (error || !provider) { sendError(res, 503, 'DVA_CATALOGUE_UNAVAILABLE', 'The manual DVA provisioning desk or currency products are not configured.', req.requestId); return; }
+  const products = (assets || []).map((asset: Record<string, unknown>) => ({
+    product_id: `MANUAL-DVA-${asset.asset_code}`,
+    financial_provider_id: provider.id,
+    provider_code: provider.provider_code,
+    provider_name: provider.display_name,
+    account_kind: 'VIRTUAL_BANK_ACCOUNT',
+    currency_code: asset.asset_code,
+    network: 'MANUAL_BANK_PROVISIONING',
+    display_name: `${asset.display_name} dedicated virtual account`,
+    supported_jurisdictions: provider.supported_jurisdictions || ['GLOBAL'],
+    execution_mode: 'MANUAL',
+  }));
+  sendSuccess(res, 200, products, req.requestId);
 });
 
-operatorRouter.get('/financial/dvas/applications', (req: AuthenticatedRequest, res) => {
+operatorRouter.get('/financial/dvas/applications', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  const items = store.financialAccounts
-    .filter((f) => f.organisation_id === auth.organisationId)
-    .map((f) => envelopeDva(f, auth));
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'DVA_STORAGE_UNAVAILABLE', 'Virtual account records are unavailable.', req.requestId); return; }
+  const link = await resolveDurableOperatorLink(auth);
+  if (!link) { sendError(res, 422, 'OPERATOR_PROFILE_LINK_MISSING', 'Your organisation is not linked to an operator registry record.', req.requestId); return; }
+  const { data: apps, error } = await client.from('operator_dva_applications').select('*')
+    .eq('operator_id', link.operator.id).order('created_at', { ascending: false });
+  if (error) { sendError(res, 503, 'DVA_STORAGE_UNAVAILABLE', 'Virtual account applications could not be loaded.', req.requestId); return; }
+  const ids = (apps || []).map((app: Record<string, unknown>) => String(app.id));
+  const { data: accounts, error: accountsError } = ids.length
+    ? await client.from('operator_dva_accounts').select('*').eq('operator_id', link.operator.id).in('dva_application_id', ids)
+    : { data: [], error: null };
+  if (accountsError) { sendError(res, 503, 'DVA_STORAGE_UNAVAILABLE', 'Issued virtual account details could not be loaded.', req.requestId); return; }
+  const providerIds = [...new Set((apps || []).map((app: Record<string, unknown>) => String(app.financial_provider_id)))];
+  const { data: providers } = providerIds.length
+    ? await client.from('financial_providers').select('id,provider_code,display_name').in('id', providerIds)
+    : { data: [] };
+  const items = (apps || []).map((app: Record<string, any>) => {
+    const provider = (providers || []).find((item: Record<string, unknown>) => String(item.id) === String(app.financial_provider_id));
+    const account = (accounts || []).find((item: Record<string, unknown>) => String(item.dva_application_id) === String(app.id));
+    const metadata = (account?.provider_metadata || {}) as Record<string, unknown>;
+    const itemData = {
+      id: String(app.id), organisation_id: auth.organisationId, kyc_application_id: String(app.kyc_application_id),
+      financial_provider_id: String(app.financial_provider_id), provider_code: String(provider?.provider_code || 'INTERNAL_MANUAL'),
+      provider_name: String(provider?.display_name || '15D Manual Finance Desk'),
+      account_kind: String(app.account_kind), currency_code: String(app.currency_code),
+      network: 'MANUAL_BANK_PROVISIONING', status: String(app.status),
+      external_provider_ref: String(app.provider_application_reference || ''),
+      issued_account_number_masked: account?.account_number_last4 ? `•••• ${account.account_number_last4}` : null,
+      issued_bank_or_network: account ? String(metadata.bank_name || provider?.display_name || 'Bank details pending') : null,
+      issued_at: account?.provider_verified_at ? String(account.provider_verified_at) : null,
+      rejection_reason: app.provider_decision_summary ? String(app.provider_decision_summary) : null,
+      manual_provisioning: true,
+      updated_at: String(app.updated_at),
+    };
+    return envelopeDva(itemData as any, auth);
+  });
   sendSuccess(res, 200, items, req.requestId);
 });
 
-operatorRouter.post('/financial/dvas/applications', (req: AuthenticatedRequest, res) => {
-  if (process.env.NODE_ENV === 'production') {
-    sendError(res, 503, 'DVA_PROVIDER_NOT_CONFIGURED', 'No external virtual-account provider is configured. No DVA application was created.', req.requestId);
-    return;
-  }
+operatorRouter.post('/financial/dvas/applications', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  if (!hasPermission(auth, 'APPLY_FINANCIAL_ACCOUNT')) {
-    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot apply for DVA accounts.', req.requestId);
-    return;
-  }
-  const idemp = checkIdempotency(`dva:${auth.organisationId}`, req, res, req.requestId!);
-  if (idemp.replayed) return;
-
-  const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
-  if (!kyc || kyc.status !== 'VERIFIED') {
-    sendError(
-      res,
-      422,
-      'KYC_GATE_BLOCKED',
-      'OFIC Corporate KYC must be VERIFIED before applying for a virtual account.',
-      req.requestId,
-    );
-    return;
-  }
-
+  if (!hasPermission(auth, 'APPLY_FINANCIAL_ACCOUNT')) { sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot apply for DVA accounts.', req.requestId); return; }
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'DVA_STORAGE_UNAVAILABLE', 'Virtual account applications require durable database storage.', req.requestId); return; }
+  const link = await resolveDurableOperatorLink(auth);
+  if (!link) { sendError(res, 422, 'OPERATOR_PROFILE_LINK_MISSING', 'Your organisation is not linked to an operator registry record.', req.requestId); return; }
+  const currency = String(req.body?.currency_code || '').toUpperCase();
   const productId = String(req.body?.product_id || '');
-  const product =
-    store.financialProducts.find((p) => p.product_id === productId) ||
-    store.financialProducts[0];
+  if (!['NGN','USD'].includes(currency) || productId !== `MANUAL-DVA-${currency}`) {
+    sendError(res, 400, 'DVA_PRODUCT_INVALID', 'Choose an available NGN or USD dedicated virtual-account product.', req.requestId); return;
+  }
+  const idempotencyKey = String(req.headers['idempotency-key'] || req.body?.idempotency_key || `DVA-${auth.organisationId}-${currency}`).trim();
+  const { data: existing } = await client.from('operator_dva_applications').select('*')
+    .eq('operator_id', link.operator.id).eq('idempotency_key', idempotencyKey).maybeSingle();
+  if (existing) { sendSuccess(res, 200, envelopeDva({ ...existing, organisation_id: auth.organisationId }, auth), req.requestId); return; }
 
+  const { data: kyc } = await client.from('operator_kyc_applications').select('id,jurisdiction_code,status,expires_at')
+    .eq('operator_id', link.operator.id).eq('status', 'VERIFIED')
+    .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
+    .order('verified_at', { ascending: false }).limit(1).maybeSingle();
+  if (!kyc) {
+    sendError(res, 422, 'KYC_GATE_BLOCKED', 'A 15D Compliance VERIFIED OFIC application is required before a dedicated virtual account can be requested. Submitting KYC does not count as verification.', req.requestId);
+    return;
+  }
+  const { data: provider, error: providerError } = await client.from('financial_providers').select('id')
+    .eq('provider_code', 'INTERNAL_MANUAL').eq('operating_status', 'ACTIVE').maybeSingle();
+  if (providerError || !provider) { sendError(res, 503, 'DVA_MANUAL_DESK_UNAVAILABLE', 'The 15D manual virtual-account provisioning desk is not configured.', req.requestId); return; }
+  const { data: asset } = await client.from('financial_assets').select('asset_code')
+    .eq('asset_code', currency).eq('asset_status', 'ACTIVE').maybeSingle();
+  if (!asset) { sendError(res, 422, 'DVA_CURRENCY_UNAVAILABLE', 'The selected currency is not enabled for virtual accounts.', req.requestId); return; }
+  const reference = `MANUAL-DVA-${crypto.randomUUID().slice(0,10).toUpperCase()}`;
   const now = new Date().toISOString();
-  const app = {
-    id: `dva_${crypto.randomUUID().slice(0, 6)}`,
-    organisation_id: auth.organisationId,
-    kyc_application_id: kyc.id,
-    financial_provider_id: product.financial_provider_id,
-    provider_code: product.provider_code,
-    provider_name: product.provider_name,
-    account_kind: req.body?.account_kind || product.account_kind,
-    currency_code: String(req.body?.currency_code || product.currency_code).toUpperCase(),
-    network: String(req.body?.network || product.network),
-    status: 'PROVIDER_REVIEW' as const,
-    external_provider_ref: `PRV-APP-${Math.floor(10000 + Math.random() * 89999)}`,
-    issued_account_number_masked: null,
-    issued_bank_or_network: null,
-    issued_at: null,
-    rejection_reason: null,
-    updated_at: now,
+  const { data: app, error } = await client.from('operator_dva_applications').insert({
+    operator_id: link.operator.id, kyc_application_id: kyc.id, financial_provider_id: provider.id,
+    account_kind: 'VIRTUAL_BANK_ACCOUNT', currency_code: currency,
+    jurisdiction_code: normaliseCountryCode(kyc.jurisdiction_code),
+    status: 'SUBMITTED', provider_application_reference: reference,
+    provider_result: { execution_mode: 'MANUAL', review_owner: '15D_FINANCE_OPS', provisioning_required: true },
+    submitted_at: now, idempotency_key: idempotencyKey,
+  }).select('*').single();
+  if (error || !app) { sendError(res, 503, 'DVA_APPLICATION_FAILED', 'The dedicated virtual-account request could not be recorded.', req.requestId); return; }
+  await client.from('operator_kyc_audit_events').insert({
+    operator_id: link.operator.id, kyc_application_id: kyc.id, actor_type: 'OPERATOR_USER',
+    actor_id: null, event_type: 'MANUAL_DVA_REQUESTED', from_status: null, to_status: 'SUBMITTED',
+    event_reference: reference, event_metadata: { dva_application_id: app.id, currency_code: currency },
+  });
+  const itemData = {
+    id: String(app.id), organisation_id: auth.organisationId, kyc_application_id: String(app.kyc_application_id),
+    financial_provider_id: String(app.financial_provider_id), provider_code: 'INTERNAL_MANUAL',
+    provider_name: '15D Manual Finance Desk', account_kind: String(app.account_kind),
+    currency_code: String(app.currency_code), network: 'MANUAL_BANK_PROVISIONING',
+    status: String(app.status), external_provider_ref: reference,
+    issued_account_number_masked: null, issued_bank_or_network: null, issued_at: null,
+    rejection_reason: null, manual_provisioning: true, updated_at: String(app.updated_at),
   };
-
-  store.financialAccounts.push(app);
-  const body = {
-    success: true,
-    data: envelopeDva(app, auth),
-    meta: { request_id: req.requestId!, timestamp: now },
-  };
-  storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 201, body);
-  res.status(201).json(body);
+  sendSuccess(res, 201, envelopeDva(itemData as any, auth), req.requestId);
 });
 
 // Payout Destinations (§12.6)
-operatorRouter.get('/financial/destinations', (req: AuthenticatedRequest, res) => {
+operatorRouter.get('/financial/destinations', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  const items = store.payoutDestinations
-    .filter((d) => d.organisation_id === auth.organisationId)
-    .map((d) => envelopeDestination(d, auth));
-  sendSuccess(res, 200, items, req.requestId);
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'PAYOUT_DESTINATION_STORAGE_UNAVAILABLE', 'Payout destinations are unavailable.', req.requestId); return; }
+  const link = await resolveDurableOperatorLink(auth);
+  if (!link) { sendError(res, 422, 'OPERATOR_PROFILE_LINK_MISSING', 'Your organisation is not linked to an operator registry record.', req.requestId); return; }
+  const { data, error } = await client.from('operator_payout_destinations').select('*')
+    .eq('operator_id', link.operator.id).order('created_at', { ascending: false });
+  if (error) { sendError(res, 503, 'PAYOUT_DESTINATION_STORAGE_UNAVAILABLE', 'Payout destinations could not be loaded.', req.requestId); return; }
+  sendSuccess(res, 200, (data || []).map((row: Record<string, any>) => mapPayoutDestinationRow(row, auth)), req.requestId);
 });
 
-operatorRouter.post('/financial/destinations', (req: AuthenticatedRequest, res) => {
-  if (process.env.NODE_ENV === 'production') {
-    sendError(res, 503, 'PAYOUT_DESTINATION_STORAGE_NOT_CONFIGURED', 'Secure provider-backed payout destination registration is not available. No bank or wallet details were stored.', req.requestId);
-    return;
-  }
+operatorRouter.post('/financial/destinations', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) {
-    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot register payout destinations.', req.requestId);
-    return;
+  if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) { sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot register payout destinations.', req.requestId); return; }
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'PAYOUT_DESTINATION_STORAGE_UNAVAILABLE', 'Secure payout destination storage is unavailable.', req.requestId); return; }
+  const link = await resolveDurableOperatorLink(auth);
+  if (!link) { sendError(res, 422, 'OPERATOR_PROFILE_LINK_MISSING', 'Your organisation is not linked to an operator registry record.', req.requestId); return; }
+  const destinationType = String(req.body?.destination_type || 'BANK_ACCOUNT').toUpperCase();
+  const assetCode = String(req.body?.asset || req.body?.currency || '').toUpperCase();
+  const jurisdiction = normaliseCountryCode(req.body?.jurisdiction_code || link.organisation.incorporation_country);
+  const beneficiaryName = String(req.body?.beneficiary_name || '').trim();
+  const { data: provider, error: providerError } = await client.from('financial_providers').select('id')
+    .eq('provider_code', 'INTERNAL_MANUAL').eq('operating_status', 'ACTIVE').maybeSingle();
+  if (providerError || !provider) { sendError(res, 503, 'MANUAL_FINANCE_DESK_UNAVAILABLE', 'The 15D manual finance desk is not configured.', req.requestId); return; }
+  const { data: asset, error: assetError } = await client.from('financial_assets').select('id,asset_code,default_decimals,asset_class,asset_status')
+    .eq('asset_code', assetCode).maybeSingle();
+  if (assetError || !asset || asset.asset_status !== 'ACTIVE' && asset.asset_class !== 'STABLECOIN') {
+    sendError(res, 422, 'PAYOUT_ASSET_UNAVAILABLE', 'The selected currency or digital asset is not configured for payout onboarding.', req.requestId); return;
   }
-  const label = String(req.body?.label || '').trim();
-  const rawIdentifier = String(req.body?.account_identifier || '').trim();
-  const beneficiary = String(req.body?.beneficiary_name || '').trim();
-  if (!label || !rawIdentifier || !beneficiary) {
-    sendError(res, 400, 'INVALID_DESTINATION_INPUT', 'Label, account identifier, and beneficiary are required.', req.requestId);
-    return;
-  }
-  const masked =
-    rawIdentifier.length > 8
-      ? `${rawIdentifier.slice(0, 4)} •••• ${rawIdentifier.slice(-4)}`
-      : `•••• ${rawIdentifier.slice(-4)}`;
 
-  const dest = {
-    id: `dest_${crypto.randomUUID().slice(0, 6)}`,
-    organisation_id: auth.organisationId,
-    destination_type: req.body?.destination_type || 'BANK_ACCOUNT',
-    label,
-    provider_code: String(req.body?.provider_code || 'SWIFT_WIRE'),
-    currency: String(req.body?.currency || 'USD').toUpperCase(),
-    asset: String(req.body?.asset || 'USD').toUpperCase(),
-    network: req.body?.network ? String(req.body.network) : 'SWIFT',
-    account_identifier_masked: masked,
-    beneficiary_name: beneficiary,
-    status: 'UNVERIFIED' as const,
-    rejection_reason: null,
-    verified_at: null,
-    updated_at: new Date().toISOString(),
-  };
-  store.payoutDestinations.push(dest);
-  sendSuccess(res, 201, envelopeDestination(dest, auth), req.requestId);
+  let networkId: string | null = null;
+  let walletAddress: string | null = null;
+  let bankCode: string | null = null;
+  let bankName: string | null = null;
+  let accountLast4: string | null = null;
+  let secret: ReturnType<typeof encryptOperatorPayoutDetails> | null = null;
+  let metadata: Record<string, unknown> = { manual_review_required: true, execution_mode: 'MANUAL' };
+
+  if (destinationType === 'BANK_ACCOUNT') {
+    const transferRail = String(req.body?.transfer_rail || (assetCode === 'NGN' ? 'LOCAL' : 'SWIFT_WIRE')).toUpperCase();
+    bankName = String(req.body?.bank_name || '').trim();
+    bankCode = String(req.body?.bank_code || '').trim() || null;
+    const accountNumber = String(req.body?.account_number || '').replace(/\s+/g, '');
+    const swiftBic = String(req.body?.swift_bic || '').trim().toUpperCase();
+    const iban = String(req.body?.iban || '').replace(/\s+/g, '').toUpperCase();
+    const bankAddress = String(req.body?.bank_address || '').trim();
+    const branchName = String(req.body?.branch_name || '').trim();
+    const routingNumber = String(req.body?.routing_number || '').trim();
+    if (!beneficiaryName || !bankName || !/^\d{6,34}$/.test(accountNumber)
+        || (assetCode === 'NGN' && (!/^\d{10}$/.test(accountNumber) || !bankCode))
+        || !['LOCAL','SWIFT_WIRE'].includes(transferRail)
+        || (transferRail === 'SWIFT_WIRE' && (!/^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(swiftBic) || !bankAddress))) {
+      sendError(res, 400, 'INVALID_BANK_DESTINATION', 'Enter the beneficiary, bank name and account number. Nigerian local transfers require a 10-digit account number and bank code; SWIFT wires require a valid BIC/SWIFT code and bank address.', req.requestId); return;
+    }
+    try {
+      secret = encryptOperatorPayoutDetails({ account_number: accountNumber, iban, swift_bic: swiftBic, bank_address: bankAddress, branch_name: branchName, routing_number: routingNumber });
+    } catch {
+      sendError(res, 503, 'PAYOUT_ENCRYPTION_KEY_NOT_CONFIGURED', 'Secure bank-detail encryption is not configured. No bank details were stored.', req.requestId); return;
+    }
+    accountLast4 = accountNumber.slice(-4);
+    metadata = { ...metadata, label: String(req.body?.label || `${assetCode} ${transferRail === 'LOCAL' ? 'local' : 'wire'} account`),
+      transfer_rail: transferRail, swift_bic: swiftBic || null, bank_address_on_file: Boolean(bankAddress),
+      branch_name: branchName || null, iban_on_file: Boolean(iban), submitted_at: new Date().toISOString() };
+  } else if (destinationType === 'STABLECOIN_DVA') {
+    walletAddress = String(req.body?.wallet_address || '').trim();
+    const networkName = String(req.body?.network_name || req.body?.network || '').trim();
+    if (!['USDC','USDT'].includes(assetCode) || !walletAddress || !networkName || !beneficiaryName) {
+      sendError(res, 400, 'INVALID_STABLECOIN_DESTINATION', 'Choose USDC or USDT and provide the receiving wallet address and blockchain network.', req.requestId); return;
+    }
+    const networkCode = networkName.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0,32);
+    const { data: existingNetwork } = await client.from('financial_networks').select('id,network_status')
+      .eq('network_code', networkCode).maybeSingle();
+    if (existingNetwork) networkId = String(existingNetwork.id);
+    else {
+      const { data: createdNetwork, error: networkError } = await client.from('financial_networks').insert({
+        network_code: networkCode, display_name: networkName, network_status: 'PENDING_REVIEW',
+        chain_id: req.body?.chain_id ? String(req.body.chain_id) : null,
+      }).select('id').single();
+      if (networkError || !createdNetwork) { sendError(res, 503, 'STABLECOIN_NETWORK_REGISTRATION_FAILED', 'The requested blockchain network could not be recorded for manual review.', req.requestId); return; }
+      networkId = String(createdNetwork.id);
+    }
+    const { data: mapping } = await client.from('financial_asset_networks').select('id')
+      .eq('asset_id', asset.id).eq('network_id', networkId).maybeSingle();
+    if (!mapping) {
+      const { error: mappingError } = await client.from('financial_asset_networks').insert({
+        asset_id: asset.id, network_id: networkId, token_decimals: asset.default_decimals,
+        regulatory_status: 'PENDING_REVIEW', deposit_enabled: false, withdrawal_enabled: false, conversion_enabled: false,
+      });
+      if (mappingError) { sendError(res, 503, 'STABLECOIN_NETWORK_REVIEW_FAILED', 'The asset/network combination could not be queued for compliance review.', req.requestId); return; }
+    }
+    metadata = { ...metadata, label: String(req.body?.label || `${assetCode} ${networkName} wallet`),
+      network_code: networkCode, network_name: networkName, network_review_required: true };
+  } else {
+    sendError(res, 400, 'PAYOUT_DESTINATION_TYPE_INVALID', 'Use a bank account or stablecoin wallet destination.', req.requestId); return;
+  }
+
+  const { data: destinationId, error: registerError } = await client.rpc('operator_register_payout_destination', {
+    p_operator_id: link.operator.id,
+    p_destination_type: destinationType,
+    p_provider_id: provider.id,
+    p_asset_code: assetCode,
+    p_currency_code: assetCode,
+    p_jurisdiction_code: jurisdiction,
+    p_provider_account_reference: null,
+    p_provider_beneficiary_reference: null,
+    p_bank_code: bankCode,
+    p_bank_name: bankName,
+    p_beneficiary_name: beneficiaryName,
+    p_account_number_last4: accountLast4,
+    p_wallet_address: walletAddress,
+    p_network_id: networkId,
+    p_verification_status: 'PENDING',
+    p_verification_reference: null,
+    p_is_default: false,
+    p_provider_metadata: metadata,
+    p_secret_ciphertext: secret?.ciphertext || null,
+    p_secret_nonce: secret?.nonce || null,
+    p_secret_key_version: secret?.keyVersion || null,
+    p_secret_aad_version: secret?.aadVersion || null,
+  });
+  if (registerError || !destinationId) {
+    sendError(res, 422, 'PAYOUT_DESTINATION_REGISTRATION_FAILED', 'The payout destination could not be stored. Check the details and try again.', req.requestId); return;
+  }
+  const { data: saved } = await client.from('operator_payout_destinations').select('*').eq('id', destinationId).single();
+  if (!saved) { sendError(res, 503, 'PAYOUT_DESTINATION_LOOKUP_FAILED', 'The destination was stored but its confirmation could not be loaded.', req.requestId); return; }
+  createAuditEvent({ request_id: req.requestId!, correlation_id: `PAYOUT-DEST-${destinationId}`, actor_id: auth.userId,
+    actor_role: auth.role, organisation_id: auth.organisationId, resource_id: String(destinationId),
+    event_type: 'OPERATOR_PAYOUT_DESTINATION_SUBMITTED', previous_state: 'NONE', resulting_state: 'PENDING',
+    outcome: 'SUCCESS', failure_reason: null });
+  sendSuccess(res, 201, mapPayoutDestinationRow(saved, auth), req.requestId);
 });
 
-operatorRouter.post('/financial/destinations/:id/verify', (req: AuthenticatedRequest, res) => {
-  if (process.env.NODE_ENV === 'production') {
-    sendError(res, 503, 'PAYOUT_DESTINATION_VERIFICATION_NOT_CONFIGURED', 'No provider verification adapter is configured. The destination was not marked verified.', req.requestId);
-    return;
-  }
+operatorRouter.post('/financial/destinations/:id/verify', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) {
-    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot verify destinations.', req.requestId);
-    return;
-  }
-  const dest = store.payoutDestinations.find(
-    (d) => d.id === req.params.id && d.organisation_id === auth.organisationId,
-  );
-  if (!dest) {
-    sendError(res, 404, 'DESTINATION_NOT_FOUND', 'Destination not found.', req.requestId);
-    return;
-  }
-  dest.status = 'VERIFICATION_PENDING';
-  dest.updated_at = new Date().toISOString();
-  sendSuccess(res, 200, envelopeDestination(dest, auth), req.requestId);
+  if (!hasPermission(auth, 'EDIT_PAYOUT_DESTINATION')) { sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot request destination review.', req.requestId); return; }
+  const client = getSupabaseAdmin();
+  const link = await resolveDurableOperatorLink(auth);
+  if (!client || !link) { sendError(res, 503, 'PAYOUT_DESTINATION_STORAGE_UNAVAILABLE', 'Payout destination review is unavailable.', req.requestId); return; }
+  const { data: destination } = await client.from('operator_payout_destinations').select('*')
+    .eq('id', req.params.id).eq('operator_id', link.operator.id).maybeSingle();
+  if (!destination) { sendError(res, 404, 'DESTINATION_NOT_FOUND', 'Destination not found.', req.requestId); return; }
+  if (destination.verification_status === 'VERIFIED') { sendError(res, 409, 'DESTINATION_ALREADY_VERIFIED', 'This destination is already verified.', req.requestId); return; }
+  const metadata = { ...(destination.provider_metadata || {}), manual_review_requested_at: new Date().toISOString(), manual_review_requested_by: auth.userId };
+  const { data: updated, error } = await client.from('operator_payout_destinations').update({
+    verification_status: 'REVIEW_REQUIRED', destination_status: 'PENDING', provider_metadata: metadata, updated_at: new Date().toISOString(),
+  }).eq('id', destination.id).eq('operator_id', link.operator.id).select('*').single();
+  if (error || !updated) { sendError(res, 503, 'DESTINATION_REVIEW_REQUEST_FAILED', 'The manual review request could not be recorded.', req.requestId); return; }
+  createAuditEvent({ request_id: req.requestId!, correlation_id: `PAYOUT-REVIEW-${destination.id}`, actor_id: auth.userId,
+    actor_role: auth.role, organisation_id: auth.organisationId, resource_id: String(destination.id),
+    event_type: 'OPERATOR_PAYOUT_DESTINATION_REVIEW_REQUESTED', previous_state: String(destination.verification_status),
+    resulting_state: 'REVIEW_REQUIRED', outcome: 'SUCCESS', failure_reason: null });
+  sendSuccess(res, 200, mapPayoutDestinationRow(updated, auth), req.requestId);
 });
 
 // ============================================================================
