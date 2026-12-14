@@ -1,15 +1,15 @@
 import { describe, expect, test } from 'bun:test';
 import { normalizeDocumentType, resolveDocumentRequirement } from './documentRequirements.ts';
 
-function requirement(scope: 'operator' | 'pilot' | 'fleet' | 'mission', docType: string, active = true) {
+function requirement(scope, docType, active = true) {
   return {
     id: `req_${scope}_${docType}`,
     scope,
     document_type: docType,
     doc_type: docType,
     mandatory: true,
-    requirement_level: 'MANDATORY' as const,
-    applies_to: scope === 'pilot' ? 'PILOT' as const : scope === 'fleet' ? 'AIRCRAFT' as const : scope === 'mission' ? 'MISSION' as const : 'OPERATOR' as const,
+    requirement_level: 'MANDATORY',
+    applies_to: scope === 'pilot' ? 'PILOT' : scope === 'fleet' ? 'AIRCRAFT' : scope === 'mission' ? 'MISSION' : 'OPERATOR',
     validity_required: true,
     expiry_required: true,
     minimum_validation_score: 0.7,
