@@ -46,6 +46,8 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
   const [inviteDays, setInviteDays] = useState('14');
+  const [ormOperators, setOrmOperators] = useState<Awaited<ReturnType<typeof occApi.getOrmOperators>>['items']>([]);
+  const [selectedOrmOperatorId, setSelectedOrmOperatorId] = useState('');
 
   // Publish mission form
   const [msnOrgId, setMsnOrgId] = useState('');
@@ -60,8 +62,12 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await occApi.getAdminOverview();
+      const [res, ormRegistry] = await Promise.all([occApi.getAdminOverview(), occApi.getOrmOperators()]);
       setData(res);
+      setOrmOperators(ormRegistry.items);
+      if (!selectedOrmOperatorId) {
+        setSelectedOrmOperatorId(ormRegistry.items.find((item) => !item.linked_organisation_id)?.id || '');
+      }
       if (!msnOrgId && res.organisations.length > 0) {
         setMsnOrgId(res.organisations[0].organisation.id);
       }
@@ -70,7 +76,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [msnOrgId]);
+  }, [msnOrgId, selectedOrmOperatorId]);
 
   useEffect(() => {
     void refresh();
@@ -198,7 +204,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
             <KeyRound className="w-4 h-4 text-sky-300" />
             <span>Issue Airline Invitation Access Code</span>
           </div>
-          <NeoInset className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-center">
+          <NeoInset className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-center">
             <input
               value={inviteName}
               onChange={(e) => setInviteName(e.target.value)}
@@ -212,6 +218,18 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
               placeholder="Operator email (sends via GAS)"
               className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
             />
+            <select
+              value={selectedOrmOperatorId}
+              onChange={(e) => setSelectedOrmOperatorId(e.target.value)}
+              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+            >
+              <option value="">Select existing ORM operator identity</option>
+              {ormOperators.filter((operator) => !operator.linked_organisation_id).map((operator) => (
+                <option key={operator.id} value={operator.id}>
+                  {operator.operator_id} · {operator.company_name} · {operator.is_orm_eligible ? 'ORM eligible' : 'Not yet eligible'}
+                </option>
+              ))}
+            </select>
             <input
               type="number"
               value={inviteDays}
@@ -221,6 +239,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
             />
             <LiquidGlassButton
               mode="blue"
+              disabled={!selectedOrmOperatorId}
               onClick={async () => {
                 setError(null);
                 setNotice(null);
@@ -228,6 +247,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
                   const res = await occApi.adminIssueAccessCode({
                     intended_email: inviteEmail.trim() || undefined,
                     intended_operator_name: inviteName.trim() || undefined,
+                    orm_operator_id: selectedOrmOperatorId,
                     valid_days: Number(inviteDays || 14),
                   });
                   await refresh();
