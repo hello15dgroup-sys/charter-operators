@@ -112,7 +112,8 @@ export default {
           mission.status === 'ACCEPTED' &&
           Boolean(mission.assigned_aircraft_id) &&
           typeof mission.operating_window_start === 'string' &&
-          mission.operating_window_start.includes('T'),
+          mission.operating_window_start.includes('T') &&
+          /(?:Z|[+-]\\d{2}:\\d{2})$/i.test(mission.operating_window_start),
         )
         .map((mission) => ({
           mission,
