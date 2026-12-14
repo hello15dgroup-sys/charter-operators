@@ -189,7 +189,7 @@ export async function revokeSession(sessionId: string): Promise<void> {
   const session = store.sessions.find(s => s.sid === sessionId); if (session) session.revoked = true;
 }
 
-export interface AuthenticatedContext { sessionId: string; userId: string; organisationId: string; role: OperatorRole; permissions: Permission[]; email: string; fullName: string; isPlatformAdmin?: boolean; }
+export interface AuthenticatedContext { sessionId: string; userId: string; organisationId: string; ormOperatorUuid?: string | null; ormOperatorCode?: string | null; role: OperatorRole; permissions: Permission[]; email: string; fullName: string; isPlatformAdmin?: boolean; }
 export interface AuthenticatedRequest extends Request { auth?: AuthenticatedContext; requestId?: string; }
 
 export async function requireOperatorAuth(req: AuthenticatedRequest,res: Response,next: NextFunction): Promise<void> {
@@ -242,11 +242,11 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
       if (membershipIndex >= 0) store.memberships[membershipIndex] = normalizedMembership;
       else store.memberships.push(normalizedMembership);
       const { data: dbOrganisation, error: organisationError } = await client.from('organisations')
-        .select('id,uuid,legal_name,trading_name,registration_number,incorporation_country,business_email,aoc_number,standing,closure_status,payload,updated_at')
+        .select('id,uuid,legal_name,trading_name,registration_number,incorporation_country,business_email,aoc_number,standing,closure_status,payload,orm_operator_id,updated_at')
         .eq('id', membership.organisation_id).maybeSingle();
       if (organisationError) { sendError(res,503,'ORGANISATION_LOOKUP_UNAVAILABLE','Organisation access could not be verified.',requestId); return; }
       if (dbOrganisation) {
-        const organisation = (dbOrganisation.payload || {
+        const organisation = ({ ...(dbOrganisation.payload || {
           id: String(dbOrganisation.id),
           uuid: String(dbOrganisation.uuid || dbOrganisation.id),
           legal_name: String(dbOrganisation.legal_name || 'Pending legal entity details'),
@@ -273,14 +273,22 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
           closure_requested_effective_date: null,
           closure_blockers: [],
           updated_at: String(dbOrganisation.updated_at || new Date().toISOString()),
-        }) as any;
+        }), orm_operator_id: dbOrganisation.orm_operator_id || null }) as any;
         const organisationIndex = store.organisations.findIndex((item) => item.id === organisation.id);
         if (organisationIndex >= 0) store.organisations[organisationIndex] = organisation;
         else store.organisations.push(organisation);
       }
+      const ormOperatorUuid = dbOrganisation?.orm_operator_id ? String(dbOrganisation.orm_operator_id) : null;
+      let ormOperatorCode: string | null = null;
+      if (ormOperatorUuid) {
+        const { data: ormIdentity, error: ormIdentityError } = await client.from('operators')
+          .select('id,operator_id').eq('id', ormOperatorUuid).maybeSingle();
+        if (ormIdentityError || !ormIdentity) { sendError(res,503,'ORM_IDENTITY_LOOKUP_UNAVAILABLE','The organisation ORM identity could not be verified.',requestId); return; }
+        ormOperatorCode = String(ormIdentity.operator_id);
+      }
       const role = membership.role as OperatorRole;
       if (!ROLE_PERMISSIONS[role]) { sendError(res,403,'INVALID_MEMBERSHIP_ROLE','Membership role is not recognised.',requestId); return; }
-      req.auth = { sessionId:payload.sid,userId:dbUser.id,organisationId:membership.organisation_id,role,permissions:ROLE_PERMISSIONS[role],email:dbUser.email,fullName:dbUser.full_name,isPlatformAdmin:Boolean(dbUser.is_platform_admin) };
+      req.auth = { sessionId:payload.sid,userId:dbUser.id,organisationId:membership.organisation_id,ormOperatorUuid,ormOperatorCode,role,permissions:ROLE_PERMISSIONS[role],email:dbUser.email,fullName:dbUser.full_name,isPlatformAdmin:Boolean(dbUser.is_platform_admin) };
       next(); return;
     }
     if (process.env.NODE_ENV === 'production') { sendError(res,503,'AUTHENTICATION_STORAGE_UNAVAILABLE','Durable authentication storage is unavailable.',requestId); return; }
