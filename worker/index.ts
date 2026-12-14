@@ -101,6 +101,10 @@ export default {
     void ctx;
     syncBindingsToProcessEnv(env);
     setDocumentIntelligenceBinding(env.DOCUMENT_INTELLIGENCE);
+    if ((env as unknown as { NODE_ENV?: string }).NODE_ENV !== 'production') {
+      console.info('[15D OCC] Mission Intelligence scheduler skipped outside production.');
+      return;
+    }
     try {
       await ensurePersistenceReady();
       const client = getSupabaseAdmin();
