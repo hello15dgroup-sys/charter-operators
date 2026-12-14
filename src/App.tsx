@@ -1178,16 +1178,16 @@ export default function App() {
               onRegisterDestination={async (payload) => {
                 await runAction(
                   () => occApi.registerDestination(payload),
-                  'Bank Account Saved',
-                  'Verify your bank account before requesting withdrawals.',
+                  'Payout Details Saved',
+                  'Your bank or wallet details are stored securely and await 15D manual review.',
                   'amber',
                 );
               }}
               onVerifyDestination={async (id) => {
                 await runAction(
                   () => occApi.verifyDestination(id),
-                  'Verification Started',
-                  'We are verifying your bank account details.',
+                  'Review Requested',
+                  'Your payout destination has been submitted to 15D Finance Ops for manual verification.',
                   'blue',
                 );
               }}
