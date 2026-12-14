@@ -23,6 +23,8 @@ interface AuthViewProps {
   initialEmail?: string;
   initialToken?: string;
   initialAccessCode?: string;
+  sessionError?: string | null;
+  onRetrySession?: () => Promise<void>;
   onAuthenticated: () => Promise<void>;
 }
 
@@ -31,6 +33,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   initialEmail = '',
   initialToken = '',
   initialAccessCode = '',
+  sessionError = null,
+  onRetrySession,
   onAuthenticated,
 }) => {
   const resolvedDefaultMode: 'paired' | 'login' | 'verify' | 'reset' | 'mfa-setup' =
@@ -515,6 +519,38 @@ export const AuthView: React.FC<AuthViewProps> = ({
         />
       )}
 
+      {sessionError && onRetrySession && (
+        <div className="w-full max-w-xl relative z-20 mb-4">
+          <NeoCard className="space-y-3 border border-rose-400/20 bg-[#151018]/95 p-4">
+            <div className="text-[11px] font-semibold tracking-wide text-rose-200">
+              SESSION ACTIVE — PROFILE SYNC INTERRUPTED
+            </div>
+            <p className="text-xs leading-relaxed text-[#C8C3D3]">{sessionError}</p>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[10px] text-[#817C90]">
+                Your authenticated session has been preserved.
+              </span>
+              <LiquidGlassButton
+                mode="blue"
+                size="sm"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setError(null);
+                  try {
+                    await onRetrySession();
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+                <span>Retry profile access</span>
+              </LiquidGlassButton>
+            </div>
+          </NeoCard>
+        </div>
+      )}
       <div
         className={`w-full max-w-xl space-y-5 relative z-10 pointer-events-none transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           exploreBackdrop ? 'opacity-0 scale-95' : 'opacity-100 scale-100'
