@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { GoogleGenAI, Type } from '@google/genai';
 import { computeExpiryTier, store } from '../store.ts';
 import {
   downloadPrivateObject,
@@ -50,7 +49,6 @@ function getFileSigningSecret(): string {
   return fallbackFileSigningSecret;
 }
 
-const EXTRACTION_MODEL = 'gemini-4-hydrogen';
 
 export function sanitizeFilename(rawName: string): string {
   const base = path.basename(String(rawName || 'document.pdf'));
@@ -207,231 +205,233 @@ export function toPublicIntelligenceSummary(
   };
 }
 
-interface GeminiExtractionResult {
+interface DocumentWorkerExtractionResult {
   succeeded: boolean;
   confidence: number;
   fields: ExtractedDocumentFields | null;
   rawTextSnippet: string | null;
   errorMessage: string | null;
+  isDocument: boolean | null;
+  isAviationDocument: boolean | null;
+  provider: string;
+  model: string;
 }
 
-async function extractWithGeminiVision(params: {
-  fileBuffer: Buffer;
-  mimeType: string;
-  declaredDocType: string;
+function firstText(source: Record<string, unknown>, keys: string[]): string | null {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  }
+  return null;
+}
+
+function stringArray(value: unknown): string[] | null {
+  if (Array.isArray(value)) {
+    const values = value.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map((item) => item.trim());
+    return values.length ? values : null;
+  }
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return stringArray(parsed);
+  } catch {
+    // A plain OCR line list is also accepted as extracted content.
+  }
+  const values = value.split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean);
+  return values.length ? values : null;
+}
+
+export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResult {
+  const extraction = payload?.extraction || {};
+  const structured = extraction.structured_data && typeof extraction.structured_data === 'object'
+    ? extraction.structured_data as Record<string, unknown>
+    : {};
+  const extras: Record<string, string | null> = {};
+
+  for (const [key, value] of Object.entries(structured)) {
+    if (key === 'additional_fields' || key === 'repeated_records' || key === 'table_data') continue;
+    if (typeof value === 'string' && value.trim()) {
+      extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = value.trim();
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = String(value);
+    }
+  }
+  if (Array.isArray(structured.additional_fields)) {
+    for (const item of structured.additional_fields) {
+      if (!item || typeof item.name !== 'string' || !item.name.trim()) continue;
+      extras[item.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')] =
+        typeof item.value === 'string' ? item.value.trim() || null :
+        typeof item.value === 'number' ? String(item.value) : null;
+    }
+  }
+  if (Array.isArray(structured.repeated_records) && structured.repeated_records.length) {
+    extras.repeated_records = JSON.stringify(structured.repeated_records);
+  }
+  if (Array.isArray(structured.table_data) && structured.table_data.length) {
+    extras.table_data = JSON.stringify(structured.table_data);
+  }
+  const merged = { ...structured, ...extras };
+  const rawText = typeof extraction.raw_text === 'string' ? extraction.raw_text : '';
+  const confidence = Math.max(0, Math.min(1, Number(extraction.confidence ?? 0)));
+  const unreadable = Array.isArray(extraction.unreadable_or_uncertain)
+    ? extraction.unreadable_or_uncertain.filter((value: unknown) => typeof value === 'string')
+    : [];
+  const readabilityRaw = String(extraction.readability || '').toUpperCase();
+  const readability: ExtractedDocumentFields['readability'] =
+    readabilityRaw === 'CLEAR' || readabilityRaw === 'ILLEGIBLE'
+      ? readabilityRaw
+      : !rawText.trim() || extraction.is_document === false
+        ? 'ILLEGIBLE'
+        : confidence >= 0.82 && unreadable.length === 0 ? 'CLEAR' : 'PARTIAL';
+
+  const fields: ExtractedDocumentFields = {
+    document_category: firstText(extraction, ['document_type']),
+    holder_or_company_name: firstText(merged, [
+      'operator_name', 'insured_party', 'holder_or_company_name', 'person_name',
+      'beneficial_owner_name', 'account_holder_name', 'pilot_name', 'passenger_name',
+    ]),
+    document_number: firstText(merged, [
+      'document_number', 'certificate_number', 'license_number', 'policy_number',
+      'permit_number', 'station_licence_number', 'maintenance_release_reference',
+      'registration_number', 'passport_number', 'visa_number', 'identity_document_number',
+    ]),
+    aircraft_registration: firstText(merged, ['aircraft_registration', 'aircraft_tail', 'registration_number']),
+    aircraft_serial_number: firstText(merged, ['aircraft_serial_number', 'serial_number']),
+    issuing_authority: firstText(merged, ['issuing_authority', 'authority_issuing_body', 'issuer']),
+    issuer_country: firstText(merged, ['issuer_country', 'country', 'issuing_country']),
+    issue_date: firstText(merged, ['issue_date', 'issued_at', 'release_date', 'effective_date']),
+    expiry_date: firstText(merged, ['expiry_date', 'valid_until', 'valid_to', 'expiration_date', 'validity_end']),
+    valid_from: firstText(merged, ['valid_from', 'validity_start']),
+    valid_until: firstText(merged, ['valid_until', 'valid_to', 'validity_end', 'expiry_date']),
+    next_inspection_due: firstText(merged, ['next_inspection_due']),
+    policy_number: firstText(merged, ['policy_number']),
+    coverage_limit: firstText(merged, ['coverage_limit']),
+    operational_approvals: stringArray(merged.operational_approvals),
+    approval_scope: firstText(merged, ['approval_scope']),
+    licence_category: firstText(merged, ['licence_category', 'licence_type', 'license_category']),
+    medical_class: firstText(merged, ['medical_class']),
+    type_rating: firstText(merged, ['type_rating', 'aircraft_type']),
+    permit_jurisdictions: stringArray(merged.permit_jurisdictions || merged.route_or_airports),
+    flight_reference: firstText(merged, ['flight_reference', 'mission_reference', 'flight_number']),
+    departure_airport: firstText(merged, ['departure_airport', 'departure_location']),
+    arrival_airport: firstText(merged, ['arrival_airport', 'arrival_location']),
+    filing_status: firstText(merged, ['filing_status']),
+    crew_member_names: stringArray(merged.crew_member_names || merged.crew_members),
+    crew_roles: stringArray(merged.crew_roles),
+    signatory_name: firstText(merged, ['signatory_name', 'certifying_engineer_name', 'examiner_name']),
+    maintenance_action: firstText(merged, ['maintenance_action', 'maintenance_release_reference']),
+    readability,
+    visual_alterations_detected: Boolean(extraction.visual_alterations_detected),
+    visible_summary: String(extraction.freeform_description || payload?.message || 'Document extracted.'),
+    additional_fields: Object.keys(extras).length ? extras : undefined,
+  };
+
+  return {
+    succeeded: payload?.success === true && extraction.status === 'SUCCESS' && Boolean(extraction.structured_data),
+    confidence,
+    fields,
+    rawTextSnippet: rawText.slice(0, 50000) || null,
+    errorMessage: payload?.success === true ? null : String(payload?.error || 'Document Intelligence Worker rejected the request.'),
+    isDocument: typeof extraction.is_document === 'boolean' ? extraction.is_document : null,
+    isAviationDocument: typeof extraction.is_aviation_document === 'boolean' ? extraction.is_aviation_document : null,
+    provider: String(extraction.provider || '15d-document-intelligence-api'),
+    model: String(extraction.model || 'unknown'),
+  };
+}
+
+async function extractWithDocumentWorker(params: {
+  requestId: string;
+  idempotencyKey: string | null;
   scope: DocumentScope;
-}): Promise<GeminiExtractionResult> {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  stakeholderType: StakeholderType;
+  stakeholderId: string;
+  operatorId: string;
+  fleetId?: string | null;
+  missionId?: string | null;
+  workflow: string;
+  declaredDocType: string;
+  originalFilename: string;
+  mimeType: string;
+  fileBuffer: Buffer;
+  submittedMetadata: {
+    document_number?: string;
+    expires_at?: string;
+    holder_name?: string;
+    aircraft_registration?: string;
+    issuing_authority?: string;
+  };
+  requirement: DocumentRequirement | null;
+}): Promise<DocumentWorkerExtractionResult> {
+  const baseUrl = String(process.env.DOC_INTELLIGENCE_WORKER_URL || '').trim().replace(/\/+$/, '');
+  const token = String(process.env.DOC_INTELLIGENCE_WORKER_TOKEN || '').trim();
+  if (!baseUrl || !token) {
     return {
-      succeeded: false,
-      confidence: 0,
-      fields: null,
-      rawTextSnippet: null,
-      errorMessage: 'Document extraction service is not configured with a valid server-side vision key.',
+      succeeded: false, confidence: 0, fields: null, rawTextSnippet: null,
+      errorMessage: 'The Document Intelligence Worker URL and service token must both be configured.',
+      isDocument: null, isAviationDocument: null, provider: '15d-document-intelligence-api', model: 'unavailable',
     };
   }
+  const endpoint = /\/v1\/documents\/analyze$/i.test(baseUrl)
+    ? baseUrl
+    : `${baseUrl}/v1/documents/analyze`;
+  const form = new FormData();
+  const fileBlob = new Blob([new Uint8Array(params.fileBuffer)], { type: params.mimeType });
+  form.append('file', fileBlob, sanitizeFilename(params.originalFilename));
+  form.append('scope', params.scope);
+  form.append('stakeholder_type', params.stakeholderType);
+  form.append('stakeholder_id', params.stakeholderId);
+  form.append('operator_id', params.operatorId);
+  form.append('workflow', params.workflow);
+  form.append('doc_type', params.declaredDocType);
+  if (params.fleetId) form.append('fleet_id', params.fleetId);
+  if (params.missionId) form.append('mission_id', params.missionId);
+
+  const enteredDetails: Record<string, string> = {};
+  if (params.submittedMetadata.holder_name) enteredDetails.operator_name = params.submittedMetadata.holder_name;
+  if (params.submittedMetadata.document_number) enteredDetails.document_number = params.submittedMetadata.document_number;
+  if (params.submittedMetadata.expires_at) enteredDetails.expiry_date = params.submittedMetadata.expires_at;
+  if (params.submittedMetadata.aircraft_registration) enteredDetails.aircraft_registration = params.submittedMetadata.aircraft_registration;
+  if (params.submittedMetadata.issuing_authority) enteredDetails.issuing_authority = params.submittedMetadata.issuing_authority;
+  form.append('entered_details', JSON.stringify(enteredDetails));
+  form.append('validation_context', JSON.stringify({
+    expected_document_type: params.declaredDocType,
+    required_fields: params.requirement?.required_fields || [],
+    requires_aviation_document: params.requirement?.requires_aviation_document !== false,
+    workflow: params.workflow,
+  }));
 
   try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Request-ID': params.requestId,
+        ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}),
       },
+      body: form,
     });
-
-    const prompt = [
-      'You are the 15D Wings™ Aviation Document Intelligence extraction engine.',
-      `The operator declared this upload under scope "${params.scope}" as document type "${params.declaredDocType}".`,
-      'Extract ONLY what is visibly present in the attached file. Do NOT invent, guess, or extrapolate missing values.',
-      'If a field is not clearly visible, return null for that field.',
-      'Classify document_category as one of:',
-      'AIR_OPERATOR_CERTIFICATE, OPERATIONS_SPECIFICATIONS, INSURANCE_CERTIFICATE, DANGEROUS_GOODS_APPROVAL,',
-      'CERTIFICATE_OF_AIRWORTHINESS, AIRCRAFT_REGISTRATION_CERT, RADIO_LICENCE, MAINTENANCE_RELEASE,',
-      'PILOT_LICENCE, MEDICAL_CERTIFICATE, TYPE_RATING_ENDORSEMENT, ENGINEER_LICENCE,',
-      'OVERFLIGHT_PERMIT, CREW_MANIFEST, FLIGHT_PLAN_FILING, POST_FLIGHT_TECH_LOG, UNRELATED_DOCUMENT.',
-      'For company certificates, extract holder/company name, certificate number, issuing authority, issue date and expiry date.',
-      'For insurance, extract policy number, insurer/authority, coverage limit and the visible policy validity dates.',
-      'For aircraft records, extract registration mark, manufacturer serial number, certificate number, authority and validity dates.',
-      'For crew credentials, extract holder name, licence category, medical class or aircraft type rating as applicable.',
-      'For permits, extract permit number, issuing authority, issuer country, covered jurisdictions, flight reference and validity period.',
-      'For manifests, extract the flight reference and aligned crew member names and crew roles as visible lists.',
-      'For flight plans, extract flight reference, departure airport, arrival airport and filing status.',
-      'For post-flight technical logs, extract aircraft registration, date, signatory name and maintenance action.',
-      'All values must be visible in the file. Do not infer missing fields from the declared document type or uploaded form data.',
-      'Format dates as YYYY-MM-DD when clearly readable.',
-      'Return readability as CLEAR, PARTIAL, or ILLEGIBLE, and set visual_alterations_detected to true only if tampering/cropping/obscuring is visibly evident.',
-    ].join('\n');
-
-    const response = await ai.models.generateContent({
-      model: EXTRACTION_MODEL,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType: params.mimeType,
-                data: params.fileBuffer.toString('base64'),
-              },
-            },
-            { text: prompt },
-          ],
-        },
-      ],
-      config: {
-        temperature: 0.1,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            document_category: { type: Type.STRING, nullable: true },
-            holder_or_company_name: { type: Type.STRING, nullable: true },
-            document_number: { type: Type.STRING, nullable: true },
-            aircraft_registration: { type: Type.STRING, nullable: true },
-            issuing_authority: { type: Type.STRING, nullable: true },
-            issuer_country: { type: Type.STRING, nullable: true },
-            issue_date: { type: Type.STRING, nullable: true },
-            expiry_date: { type: Type.STRING, nullable: true },
-            aircraft_serial_number: { type: Type.STRING, nullable: true },
-            valid_from: { type: Type.STRING, nullable: true },
-            valid_until: { type: Type.STRING, nullable: true },
-            next_inspection_due: { type: Type.STRING, nullable: true },
-            policy_number: { type: Type.STRING, nullable: true },
-            coverage_limit: { type: Type.STRING, nullable: true },
-            operational_approvals: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
-            approval_scope: { type: Type.STRING, nullable: true },
-            licence_category: { type: Type.STRING, nullable: true },
-            medical_class: { type: Type.STRING, nullable: true },
-            type_rating: { type: Type.STRING, nullable: true },
-            permit_jurisdictions: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
-            flight_reference: { type: Type.STRING, nullable: true },
-            departure_airport: { type: Type.STRING, nullable: true },
-            arrival_airport: { type: Type.STRING, nullable: true },
-            filing_status: { type: Type.STRING, nullable: true },
-            crew_member_names: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
-            crew_roles: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
-            signatory_name: { type: Type.STRING, nullable: true },
-            maintenance_action: { type: Type.STRING, nullable: true },
-            readability: { type: Type.STRING },
-            visual_alterations_detected: { type: Type.BOOLEAN },
-            confidence: { type: Type.NUMBER },
-            visible_summary: { type: Type.STRING },
-            raw_visible_text_excerpt: { type: Type.STRING, nullable: true },
-          },
-          required: [
-            'readability',
-            'visual_alterations_detected',
-            'confidence',
-            'visible_summary',
-          ],
-        },
-      },
-    });
-
-    const rawJson = (response.text || '').trim();
-    if (!rawJson) {
-      return {
-        succeeded: false,
-        confidence: 0,
-        fields: null,
-        rawTextSnippet: null,
-        errorMessage: 'Vision engine returned an empty response.',
-      };
+    const responseText = await response.text();
+    let payload: any;
+    try {
+      payload = JSON.parse(responseText);
+    } catch {
+      throw new Error(`Document Intelligence Worker returned non-JSON HTTP ${response.status}.`);
     }
-
-    const parsed = JSON.parse(rawJson) as {
-      document_category?: string | null;
-      holder_or_company_name?: string | null;
-      document_number?: string | null;
-      aircraft_registration?: string | null;
-      issuing_authority?: string | null;
-      issuer_country?: string | null;
-      issue_date?: string | null;
-      expiry_date?: string | null;
-      aircraft_serial_number?: string | null;
-      valid_from?: string | null;
-      valid_until?: string | null;
-      next_inspection_due?: string | null;
-      policy_number?: string | null;
-      coverage_limit?: string | null;
-      operational_approvals?: string[] | null;
-      approval_scope?: string | null;
-      licence_category?: string | null;
-      medical_class?: string | null;
-      type_rating?: string | null;
-      permit_jurisdictions?: string[] | null;
-      flight_reference?: string | null;
-      departure_airport?: string | null;
-      arrival_airport?: string | null;
-      filing_status?: string | null;
-      crew_member_names?: string[] | null;
-      crew_roles?: string[] | null;
-      signatory_name?: string | null;
-      maintenance_action?: string | null;
-      readability?: string;
-      visual_alterations_detected?: boolean;
-      confidence?: number;
-      visible_summary?: string;
-      raw_visible_text_excerpt?: string | null;
-    };
-
-    const readabilityRaw = String(parsed.readability || 'PARTIAL').toUpperCase();
-    const readability: ExtractedDocumentFields['readability'] =
-      readabilityRaw === 'CLEAR' || readabilityRaw === 'ILLEGIBLE'
-        ? readabilityRaw
-        : 'PARTIAL';
-
-    const confidence = Math.max(0, Math.min(1, Number(parsed.confidence ?? 0.5)));
-
+    if (!response.ok) {
+      throw new Error(String(payload?.error || `Document Intelligence Worker returned HTTP ${response.status}.`));
+    }
+    if (String(payload?.api_version || '') !== '3.2.0') {
+      throw new Error(`Document Intelligence Worker contract mismatch: OCC requires API 3.2.0; received ${String(payload?.api_version || 'unknown')}.`);
+    }
+    const result = mapWorkerExtraction(payload);
+    if (!result.succeeded) throw new Error(result.errorMessage || 'Document Intelligence Worker returned an incomplete extraction contract.');
+    return result;
+  } catch (error) {
     return {
-      succeeded: true,
-      confidence,
-      fields: {
-        document_category: parsed.document_category || null,
-        holder_or_company_name: parsed.holder_or_company_name || null,
-        document_number: parsed.document_number || null,
-        aircraft_registration: parsed.aircraft_registration || null,
-        issuing_authority: parsed.issuing_authority || null,
-        issuer_country: parsed.issuer_country || null,
-        issue_date: parsed.issue_date || null,
-        expiry_date: parsed.expiry_date || null,
-        aircraft_serial_number: parsed.aircraft_serial_number || null,
-        valid_from: parsed.valid_from || null,
-        valid_until: parsed.valid_until || null,
-        next_inspection_due: parsed.next_inspection_due || null,
-        policy_number: parsed.policy_number || null,
-        coverage_limit: parsed.coverage_limit || null,
-        operational_approvals: Array.isArray(parsed.operational_approvals) ? parsed.operational_approvals.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : null,
-        approval_scope: parsed.approval_scope || null,
-        licence_category: parsed.licence_category || null,
-        medical_class: parsed.medical_class || null,
-        type_rating: parsed.type_rating || null,
-        permit_jurisdictions: Array.isArray(parsed.permit_jurisdictions) ? parsed.permit_jurisdictions.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : null,
-        flight_reference: parsed.flight_reference || null,
-        departure_airport: parsed.departure_airport || null,
-        arrival_airport: parsed.arrival_airport || null,
-        filing_status: parsed.filing_status || null,
-        crew_member_names: Array.isArray(parsed.crew_member_names) ? parsed.crew_member_names.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : null,
-        crew_roles: Array.isArray(parsed.crew_roles) ? parsed.crew_roles.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : null,
-        signatory_name: parsed.signatory_name || null,
-        maintenance_action: parsed.maintenance_action || null,
-        readability,
-        visual_alterations_detected: Boolean(parsed.visual_alterations_detected),
-        visible_summary: String(parsed.visible_summary || 'Document processed.'),
-      },
-      rawTextSnippet: parsed.raw_visible_text_excerpt || null,
-      errorMessage: null,
-    };
-  } catch (err) {
-    return {
-      succeeded: false,
-      confidence: 0,
-      fields: null,
-      rawTextSnippet: null,
-      errorMessage: err instanceof Error ? err.message : 'Vision extraction failed.',
+      succeeded: false, confidence: 0, fields: null, rawTextSnippet: null,
+      errorMessage: error instanceof Error ? error.message : 'Document Intelligence Worker request failed.',
+      isDocument: null, isAviationDocument: null, provider: '15d-document-intelligence-api', model: 'unavailable',
     };
   }
 }
