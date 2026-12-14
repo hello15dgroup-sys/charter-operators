@@ -136,12 +136,15 @@ export default function App() {
     [],
   );
 
-  const loadAllOperatorData = useCallback(async () => {
+  const loadAllOperatorData = useCallback(async (profileSnapshot?: MeResponse) => {
     setRefreshing(true);
     setWorkspaceError(null);
     try {
+      // Hydrate the authenticated operator profile before any secondary workspace
+      // request. A failed dashboard endpoint must not erase a valid identity session.
+      const meRes = profileSnapshot || await occApi.getMe();
+      setMe(meRes);
       const [
-        meRes,
         orgRes,
         onbRes,
         reqRes,
@@ -165,7 +168,6 @@ export default function App() {
         sessRes,
         clsRes,
       ] = await Promise.all([
-        occApi.getMe(),
         occApi.getOrganisation(),
         occApi.getOnboardingStatus(),
         occApi.getDocumentRequirements(),
@@ -251,7 +253,7 @@ export default function App() {
         return;
       }
       setMe(meRes);
-      await loadAllOperatorData();
+      await loadAllOperatorData(meRes);
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Unable to initialize your session.';
       setAuthToken(null);
@@ -341,7 +343,7 @@ export default function App() {
               return;
             }
             setMe(meRes);
-            await loadAllOperatorData();
+            await loadAllOperatorData(meRes);
             return;
           } catch {
             setAuthToken(null);
