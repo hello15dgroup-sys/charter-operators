@@ -248,7 +248,6 @@ describe('deterministic document validation', () => {
           repeated_records: [],
           table_data: [],
         },
-        unreadable_or_uncertain: [],
         visual_alterations_detected: false,
       },
     });
