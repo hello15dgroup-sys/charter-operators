@@ -1,5 +1,6 @@
 import type { MissionEngagement, AircraftRecord } from '../types.ts';
 import { getSupabaseAdmin } from './supabase.ts';
+import { store } from '../store.ts';
 import { resolveAirportByCode } from './airfields.ts';
 
 type FindingSeverity = 'INFO' | 'ATTENTION' | 'CRITICAL_REVIEW';
@@ -202,39 +203,41 @@ export async function assessMissionIntelligence(params: {
     });
   }
 
-  const [departureAirport, arrivalAirport, maintenanceResult, maintenanceStatusResult, aircraftDocsResult] = await Promise.all([
+  const [departureAirport, arrivalAirport, maintenanceResult, maintenanceStatusResult] = await Promise.all([
     resolveAirportByCode(mission.departure_airport),
     resolveAirportByCode(mission.arrival_airport),
     client.from('aircraft_maintenance_records').select('*').eq('aircraft_id', aircraftUuid).order('opened_at', { ascending: false }).limit(100),
     client.from('aircraft_maintenance_status').select('*').eq('aircraft_id', aircraftUuid).maybeSingle(),
-    client.from('aircraft_documents').select('id,doc_type,validation_score,risk_score,expiry_date,document_event_id,created_at').eq('aircraft_id', aircraftUuid).order('created_at', { ascending: false }).limit(100),
   ]);
   if (maintenanceResult.error) throw new Error('MAINTENANCE_RECORD_LOOKUP_FAILED: ' + maintenanceResult.error.message);
   if (maintenanceStatusResult.error) throw new Error('MAINTENANCE_STATUS_LOOKUP_FAILED: ' + maintenanceStatusResult.error.message);
-  if (aircraftDocsResult.error) throw new Error('AIRCRAFT_DOCUMENT_LOOKUP_FAILED: ' + aircraftDocsResult.error.message);
 
   const maintenanceRecords = maintenanceResult.data || [];
   const maintenanceStatus = maintenanceStatusResult.data || null;
-  const aircraftDocuments = aircraftDocsResult.data || [];
-  const documentEventIds = aircraftDocuments.map((doc: any) => doc.document_event_id).filter(Boolean);
-  const documentEventsResult = documentEventIds.length
-    ? await client.from('document_intelligence_events')
-        .select('event_id,structured_data,created_at,validation_decision,authenticity_status')
-        .in('event_id', documentEventIds)
-    : { data: [], error: null };
-  if (documentEventsResult.error) throw new Error('MAINTENANCE_DOCUMENT_INTELLIGENCE_LOOKUP_FAILED: ' + documentEventsResult.error.message);
-  const documentEvents = new Map((documentEventsResult.data || []).map((event: any) => [String(event.event_id), event]));
-  const enrichedDocuments = aircraftDocuments.map((doc: any) => ({
-    ...doc,
-    intelligence: doc.document_event_id ? documentEvents.get(String(doc.document_event_id)) || null : null,
-  }));
-  const evidenceDate = (doc: any) => {
-    const fields = doc.intelligence?.structured_data || {};
-    const date = safeDate(String(fields.issue_date || fields.effective_date || fields.log_date || ''));
-    return date || safeDate(doc.created_at) || '';
-  };
-  const newestFirst = (a: any, b: any) => evidenceDate(b).localeCompare(evidenceDate(a));
-  const sortedDocuments = [...enrichedDocuments].sort(newestFirst);
+  const aircraftDocuments = store.documents
+    .filter((doc) =>
+      doc.organisation_id === params.organisationId &&
+      doc.scope === 'fleet' &&
+      doc.aircraft_uuid === aircraftUuid &&
+      doc.status !== 'SUPERSEDED',
+    )
+    .map((doc) => {
+      const event = store.documentIntelligenceEvents.find((item) => item.event_id === doc.latest_event_id) || null;
+      return {
+        id: doc.id,
+        doc_type: doc.document_type,
+        status: doc.status,
+        document_event_id: doc.latest_event_id,
+        created_at: doc.updated_at,
+        issue_date: doc.issued_at,
+        intelligence: event ? {
+          structured_data: event.structured_extraction || {},
+          created_at: event.created_at,
+          validation_decision: event.validation_decision,
+          authenticity_status: event.authenticity_status,
+        } : null,
+      };
+    });
   const openRecords = maintenanceRecords.filter((record: any) =>
     !['CLOSED', 'RECTIFIED', 'CANCELLED'].includes(String(record.record_status || '').toUpperCase()),
   );
