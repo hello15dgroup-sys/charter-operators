@@ -485,6 +485,45 @@ export interface PayoutDestination {
   updated_at: string;
 }
 
+
+export interface MissionIntelligenceFinding {
+  code: string;
+  severity: 'INFO' | 'ATTENTION' | 'CRITICAL_REVIEW';
+  title: string;
+  message: string;
+  action_required: string | null;
+  evidence_refs: string[];
+}
+
+export interface MissionIntelligenceAssessment {
+  assessment_id: string;
+  assessment_status: 'INFORMATION' | 'ATTENTION' | 'CRITICAL_REVIEW' | 'DATA_INCOMPLETE';
+  assessed_at: string;
+  mission_reference: string;
+  aircraft: { id: string; registration: string; model: string };
+  route: Record<string, unknown>;
+  weather: Record<string, unknown>;
+  maintenance: Record<string, unknown>;
+  findings: MissionIntelligenceFinding[];
+  operations_log_entries_created: number;
+  decision_authority: 'OPERATOR_AUTHORISED_PERSONNEL';
+  operational_release: false;
+  note: string;
+}
+
+export interface MissionIntelligenceHistory {
+  assessments: Array<Record<string, unknown>>;
+  operations_log: Array<{
+    id: string;
+    event_type: string;
+    severity: 'INFO' | 'ATTENTION' | 'CRITICAL_REVIEW' | 'SYSTEM';
+    message: string;
+    action_required: string | null;
+    occurred_at: string;
+    event_payload: Record<string, unknown>;
+  }>;
+}
+
 export interface MissionReusableDocument {
   document_type: string;
   source_scope: 'operator' | 'fleet';
