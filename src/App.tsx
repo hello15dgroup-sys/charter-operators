@@ -26,6 +26,7 @@ import {
 import type {
   ActiveSessionRecord,
   AircraftRecord,
+  AircraftModelOption,
   AuditEvent,
   AuthConfigResponse,
   ClosureStatusInfo,
@@ -341,6 +342,7 @@ export default function App() {
       setAuditEvents(audRes);
       setSessions(sessRes);
       setClosureStatus(clsRes);
+      setAircraftModels(aircraftModelsRes || []);
       setTelemetrySeries((prev) => [...prev.slice(1), onbRes.readiness_percentage || 0]);
 
       const failedSections = tasks
