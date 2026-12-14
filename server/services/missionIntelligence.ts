@@ -73,6 +73,7 @@ async function getOpenMeteoPoint(
     longitude: String(longitude),
     start_date: targetDate,
     end_date: targetDate,
+    forecast_days: '16',
     hourly: 'temperature_2m,dew_point_2m,precipitation,snowfall,cloud_cover,visibility,wind_speed_10m,wind_gusts_10m',
     timezone: 'UTC',
   });
