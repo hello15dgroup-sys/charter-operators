@@ -472,6 +472,9 @@ export interface OperatorDocument {
     | 'AIRCRAFT_REGISTRATION_CERT'
     | 'RADIO_LICENCE'
     | 'MAINTENANCE_RELEASE'
+    | 'AIRCRAFT_MEL'
+    | 'LATEST_MAINTENANCE_LOG'
+    | 'DEFERRED_DEFECT_REGISTER'
     | 'NOISE_CERTIFICATE'
     | 'DANGEROUS_GOODS_APPROVAL';
   title: string;
@@ -739,6 +742,8 @@ export interface MissionEvidenceItem {
     | 'FLIGHT_PLAN_FILING'
     | 'OVERFLIGHT_PERMIT'
     | 'LANDING_PERMIT'
+    | 'SLOT_CONFIRMATION'
+    | 'GROUND_HANDLING_CONFIRMATION'
     | 'FUEL_RELEASE'
     | 'PASSENGER_MANIFEST'
     | 'LOADSHEET'
