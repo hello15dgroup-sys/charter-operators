@@ -212,7 +212,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
             <input
               value={inviteName}
               onChange={(e) => setInviteName(e.target.value)}
-              placeholder="Airline company name"
+              placeholder="Invitation display name (optional)"
               className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
             />
             <input
