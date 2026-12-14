@@ -254,9 +254,10 @@ export default function App() {
       await loadAllOperatorData();
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Unable to initialize your session.';
-      setAuthToken(null);
+      // Keep the newly issued session token. A profile/bootstrap transport
+      // failure must not silently destroy a valid authenticated session.
       setMe(null);
-      setWorkspaceError(null);
+      setWorkspaceError(msg);
       showToast('Sign-In Notice', msg, 'crimson');
       setLoading(false);
     }
@@ -437,6 +438,8 @@ export default function App() {
           initialEmail={authDeepLink.email}
           initialToken={authDeepLink.token}
           initialAccessCode={authDeepLink.accessCode}
+          sessionError={getAuthToken() ? workspaceError : null}
+          onRetrySession={handleAuthenticated}
           onAuthenticated={handleAuthenticated}
         />
       </>
