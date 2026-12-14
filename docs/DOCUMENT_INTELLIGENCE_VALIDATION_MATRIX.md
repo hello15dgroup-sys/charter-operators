@@ -31,7 +31,10 @@ The matrix below lists the principal code-owned document requirements. Condition
 | `AIRCRAFT_REGISTRATION_CERT` | Mandatory | 0.70 | Aircraft registration, manufacturer serial number, certificate number, issuing authority |
 | `CERTIFICATE_OF_AIRWORTHINESS` | Mandatory | 0.72 | Aircraft registration, manufacturer serial number, certificate number, issuing authority, issue date, expiry date |
 | `RADIO_LICENCE` | Mandatory | 0.70 | Aircraft registration, radio licence number, issuing authority, issue date, expiry date |
-| `MAINTENANCE_RELEASE` | Mandatory | 0.70 | Aircraft registration, release/document number, certifying signatory, maintenance action, issue date, next inspection due / valid-until date |\n| `AIRCRAFT_MEL` | Mandatory | 0.74 | Aircraft registration, manufacturer serial number, document number, issuing authority, MEL revision, effective date / applicability |\n| `LATEST_MAINTENANCE_LOG` | Mandatory | 0.70 | Aircraft registration, log issue date, certifying/signatory identity, maintenance action, recorded defects and rectification status where present |\n| `DEFERRED_DEFECT_REGISTER` | Conditional | 0.70 | Aircraft registration, register issue date, deferred defect entries, MEL references and rectification limits where present |
+| `MAINTENANCE_RELEASE` | Mandatory | 0.70 | Aircraft registration, release/document number, certifying signatory, maintenance action, issue date, next inspection due / valid-until date |
+| `AIRCRAFT_MEL` | Mandatory | 0.74 | Aircraft registration, manufacturer serial number, document number, issuing authority, MEL revision, effective date / applicability |
+| `LATEST_MAINTENANCE_LOG` | Mandatory | 0.70 | Aircraft registration, log issue date, certifying/signatory identity, maintenance action, recorded defects and rectification status where present |
+| `DEFERRED_DEFECT_REGISTER` | Conditional | 0.70 | Aircraft registration, register issue date, deferred defect entries, MEL references and rectification limits where present |
 
 ## Mission documents
 
