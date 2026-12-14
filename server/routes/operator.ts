@@ -2896,8 +2896,22 @@ async function loadOperatorKycEnvelope(auth: AuthenticatedRequest['auth']): Prom
   const { data: apps, error } = await client.from('operator_kyc_applications').select('*')
     .eq('operator_id', link.operator.id).order('created_at', { ascending: false }).limit(1);
   if (error) throw new Error('OPERATOR_KYC_LOOKUP_FAILED');
-  const app = apps?.[0];
-  if (!app) return envelopeKyc(buildDefaultNotStartedKyc(auth.organisationId), auth);
+  let app = apps?.[0];
+  if (!app) {
+    const { data: manualProvider } = await client.from('operator_kyc_providers').select('id')
+      .eq('provider_code', '15D_MANUAL_REVIEW').eq('provider_status', 'ACTIVE').maybeSingle();
+    if (!manualProvider) return envelopeKyc(buildDefaultNotStartedKyc(auth.organisationId), auth);
+    const { data: createdDraft, error: draftError } = await client.from('operator_kyc_applications').insert({
+      operator_id: link.operator.id, kyc_provider_id: manualProvider.id,
+      jurisdiction_code: normaliseCountryCode(link.organisation.incorporation_country),
+      legal_entity_name: link.organisation.legal_name || link.operator.company_name,
+      registration_number: '', application_purpose: 'OPERATOR_DVA',
+      status: 'DRAFT', risk_level: 'UNASSESSED',
+      provider_result: { execution_mode: 'MANUAL', review_owner: '15D_COMPLIANCE' }, version: 1,
+    }).select('*').single();
+    if (draftError || !createdDraft) return envelopeKyc(buildDefaultNotStartedKyc(auth.organisationId), auth);
+    app = createdDraft;
+  }
   const [{ data: provider }, { data: parties }, { data: evidence }] = await Promise.all([
     client.from('operator_kyc_providers').select('provider_code,display_name').eq('id', app.kyc_provider_id).maybeSingle(),
     client.from('operator_kyc_parties').select('*').eq('kyc_application_id', app.id).order('created_at'),
@@ -3029,7 +3043,7 @@ operatorRouter.post('/financial/kyc/applications/:id/parties', async (req: Authe
     sendError(res, 404, 'KYC_NOT_EDITABLE', 'This compliance application is unavailable or no longer editable.', req.requestId); return;
   }
   const partyTypeRaw = String(req.body?.party_type || '');
-  const partyType = partyTypeRaw === 'SIGNATORY' ? 'ACCOUNT_SIGNATORY' : partyTypeRaw;
+  const partyType = ['SIGNATORY','AUTHORIZED_SIGNATORY'].includes(partyTypeRaw) ? 'ACCOUNT_SIGNATORY' : partyTypeRaw;
   const fullName = String(req.body?.full_name || '').trim();
   const dateOfBirth = String(req.body?.date_of_birth || '');
   const nationalityCode = String(req.body?.nationality_code || '').toUpperCase();
