@@ -340,6 +340,8 @@ export interface DocumentRequirement {
   expiry_required: boolean;
   minimum_validation_score: number;
   requires_independent_verification: boolean;
+  requires_aviation_document?: boolean;
+  required_fields?: string[];
   active: boolean;
   reusable_for_missions?: boolean;
   applicable_roles?: string[];
@@ -378,6 +380,7 @@ export interface ExtractedDocumentFields {
   readability: 'CLEAR' | 'PARTIAL' | 'ILLEGIBLE';
   visual_alterations_detected: boolean;
   visible_summary: string;
+  additional_fields?: Record<string, string | null>;
 }
 
 export interface DocumentIntelligenceEvent {
