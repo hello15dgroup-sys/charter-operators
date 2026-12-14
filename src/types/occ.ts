@@ -503,6 +503,11 @@ export interface PayoutDestination {
   network: string | null;
   account_identifier_masked: string;
   beneficiary_name: string;
+  bank_name?: string;
+  bank_code?: string;
+  swift_bic?: string;
+  transfer_rail?: string;
+  review_requested?: boolean;
   status: string;
   rejection_reason: string | null;
   verified_at: string | null;
