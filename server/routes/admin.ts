@@ -250,14 +250,22 @@ adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Respons
     return;
   }
 
+  const targetEmail = intendedEmail || String(ormOperator.contact_email || '').trim().toLowerCase();
+  const operatorDisplayName = intendedOperatorName === 'Invited Airline Operator'
+    ? String(ormOperator.company_name || intendedOperatorName)
+    : intendedOperatorName;
+  if (!targetEmail) {
+    sendError(res, 400, 'OPERATOR_EMAIL_REQUIRED', 'The selected ORM operator has no contact email. Supply an invitation email before issuing the code.', req.requestId);
+    return;
+  }
   const expiresAt = new Date(Date.now() + validDays * 86400_000).toISOString();
   const record = {
     id: `ac_code_${crypto.randomUUID().slice(0, 8)}`,
     code: generated,
     operator_category: operatorCategory,
     status: 'ISSUED' as const,
-    intended_email: intendedEmail,
-    intended_operator_name: intendedOperatorName,
+    intended_email: targetEmail,
+    intended_operator_name: operatorDisplayName,
     issuing_authority_ref: `ADM-${req.auth!.userId}`,
     broker_id: null,
     expires_at: expiresAt,
@@ -266,9 +274,9 @@ adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Respons
     organisation_id: null,
   };
   const { error: invitationInsertError } = await client.from('operator_access_codes').insert({
-    email: intendedEmail || String(ormOperator.contact_email || '').trim().toLowerCase(),
+    email: targetEmail,
     access_code: generated,
-    company_name: intendedOperatorName || String(ormOperator.company_name),
+    company_name: operatorDisplayName,
     created_at: new Date().toISOString(),
     broker_id: null,
     redeemed_at: null,
@@ -293,10 +301,10 @@ adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Respons
   store.accessCodes.unshift(record);
 
   let mailResult = { dispatched: false, reason: 'No recipient email supplied' };
-  if (intendedEmail) {
+  if (targetEmail) {
     const sent = await sendAccessCodeInvitationEmail({
-      to: intendedEmail,
-      operatorName: intendedOperatorName,
+      to: targetEmail,
+      operatorName: operatorDisplayName,
       accessCode: generated,
       expiresAt,
       category: operatorCategory,
@@ -311,7 +319,7 @@ adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Respons
       access_code: record,
       mail_dispatched: mailResult.dispatched,
       mail_notice: mailResult.dispatched
-        ? `Invitation emailed to ${intendedEmail}.`
+        ? `Invitation emailed to ${targetEmail}.`
         : mailResult.reason || 'Share the access code directly with the operator.',
     },
     req.requestId,
