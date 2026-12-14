@@ -336,7 +336,7 @@ export async function analyzeAndPersistDocument(params: {
     resolvedStakeholderId = auth.organisationId;
     holderNameForComparison = org.legal_name;
   } else if (scopeRaw === 'fleet') {
-    const isMaint = declaredDocType === 'MAINTENANCE_RELEASE';
+    const isMaint = ['MAINTENANCE_RELEASE', 'AIRCRAFT_MEL', 'LATEST_MAINTENANCE_LOG', 'DEFERRED_DEFECT_REGISTER'].includes(declaredDocType);
     if (
       (isMaint && !hasPermission(auth, 'SUBMIT_MAINTENANCE') && !hasPermission(auth, 'MANAGE_FLEET')) ||
       (!isMaint && !hasPermission(auth, 'MANAGE_FLEET') && !hasPermission(auth, 'SUBMIT_DOCUMENTS'))
@@ -1048,7 +1048,9 @@ export async function maintenanceRecordHandler(
       forcedScope: 'fleet',
       forcedStakeholderType: 'fleet',
       forcedStakeholderId: String(req.params.id),
-      forcedWorkflow: 'aircraft_maintenance_release',
+      forcedWorkflow: requestedType === 'MAINTENANCE_RELEASE'
+        ? 'aircraft_maintenance_release'
+        : `aircraft_${requestedType.toLowerCase()}_upload`,
     });
     return;
   }
