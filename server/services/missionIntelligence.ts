@@ -279,6 +279,30 @@ export async function assessMissionIntelligence(params: {
     action_required: 'Ask the maintenance department to provide the most recent aircraft maintenance log. A new upload is only needed when the record is updated.',
     evidence_refs: [],
   });
+  for (const [label, document] of [
+    ['approved MEL', latestMel],
+    ['latest maintenance log', latestMaintenanceLog],
+    ['maintenance release', latestMaintenanceRelease],
+  ] as Array<[string, any]>) {
+    if (document && !['VALIDATION_PASSED', 'APPROVED', 'ACCEPTED'].includes(String(document.status || '').toUpperCase())) {
+      add({
+        code: 'MAINTENANCE_EVIDENCE_REQUIRES_REVIEW',
+        severity: 'ATTENTION',
+        title: `${label} requires document review`,
+        message: `The latest ${label} is on file but its current OCC document status is ${String(document.status || 'UNKNOWN')}. Presence alone does not establish that the evidence is accepted or current.`,
+        action_required: 'Review the extraction findings and have the operator’s authorised maintenance/compliance personnel confirm the evidence and its applicability.',
+        evidence_refs: [String(document.id)],
+      });
+    }
+  }
+  if (aircraft.maintenance_status !== 'MAINTENANCE_READY') add({
+    code: 'AIRCRAFT_MAINTENANCE_STATUS_NOT_READY',
+    severity: 'ATTENTION',
+    title: 'Aircraft maintenance status is not marked ready',
+    message: `The OCC aircraft record currently shows maintenance status ${aircraft.maintenance_status}. Mission Intelligence does not change this status.`,
+    action_required: 'Ask the operator’s maintenance department to review and update the authoritative aircraft maintenance status when appropriate.',
+    evidence_refs: [],
+  });
   if (!latestMaintenanceRelease) add({
     code: 'MAINTENANCE_RELEASE_NOT_ON_FILE', severity: 'ATTENTION',
     title: 'Maintenance release evidence not found',
@@ -550,5 +574,17 @@ export async function getMissionIntelligenceHistory(params: {
   ]);
   if (assessments.error) throw new Error('MISSION_ASSESSMENT_HISTORY_FAILED: ' + assessments.error.message);
   if (log.error) throw new Error('MISSION_OPERATIONS_LOG_READ_FAILED: ' + log.error.message);
-  return { assessments: assessments.data || [], operations_log: log.data || [] };
+  const assessmentRows = (assessments.data || []).map((row: any) => ({
+    ...row,
+    aircraft: row.route_snapshot?.aircraft || {
+      id: row.aircraft_id,
+      registration: row.aircraft_registration,
+    },
+    route: row.route_snapshot || {},
+    weather: row.weather_snapshot || {},
+    maintenance: row.maintenance_snapshot || {},
+    note: 'Historical decision-support screening only; it is not an airworthiness determination or flight release.',
+    operational_release: false,
+  }));
+  return { assessments: assessmentRows, operations_log: log.data || [] };
 }
