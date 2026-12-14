@@ -581,7 +581,7 @@ export interface AircraftRecord {
   registration: string;
   manufacturer: string;
   model: string;
-  aircraft_category: 'ULTRA' | 'HEAVY' | 'SUPER_MIDSIZE' | 'AIRLINER';
+  aircraft_category: 'ULTRA' | 'HEAVY' | 'SUPER_MIDSIZE' | 'AIRLINER' | 'LIGHT' | 'MIDSIZE' | 'TURBOPROP';
   manufacturing_year: number;
   serial_number: string;
   passenger_capacity: number;
