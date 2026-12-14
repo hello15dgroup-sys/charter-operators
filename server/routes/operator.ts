@@ -2830,204 +2830,255 @@ function getOrCreateDraftKyc(organisationId: string, requestedId?: string): KycA
   return created;
 }
 
-operatorRouter.get('/financial/kyc/status', (req: AuthenticatedRequest, res) => {
-  const auth = req.auth!;
-  const kyc =
-    store.kycApplications.find((k) => k.organisation_id === auth.organisationId) ||
-    buildDefaultNotStartedKyc(auth.organisationId);
-  sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
+
+async function loadOperatorKycEnvelope(auth: AuthenticatedRequest['auth']): Promise<any> {
+  if (!auth) return null;
+  const client = getSupabaseAdmin();
+  const link = await resolveDurableOperatorLink(auth);
+  if (!client || !link) return envelopeKyc(
+    store.kycApplications.find((item) => item.organisation_id === auth.organisationId) || buildDefaultNotStartedKyc(auth.organisationId),
+    auth,
+  );
+  const { data: apps, error } = await client.from('operator_kyc_applications').select('*')
+    .eq('operator_id', link.operator.id).order('created_at', { ascending: false }).limit(1);
+  if (error) throw new Error('OPERATOR_KYC_LOOKUP_FAILED');
+  const app = apps?.[0];
+  if (!app) return envelopeKyc(buildDefaultNotStartedKyc(auth.organisationId), auth);
+  const [{ data: provider }, { data: parties }, { data: evidence }] = await Promise.all([
+    client.from('operator_kyc_providers').select('provider_code,display_name').eq('id', app.kyc_provider_id).maybeSingle(),
+    client.from('operator_kyc_parties').select('*').eq('kyc_application_id', app.id).order('created_at'),
+    client.from('operator_kyc_evidence').select('*').eq('kyc_application_id', app.id).order('created_at'),
+  ]);
+  const providerResult = (app.provider_result || {}) as Record<string, unknown>;
+  const mapped: KycApplication = {
+    id: String(app.id),
+    organisation_id: auth.organisationId,
+    provider_code: String(provider?.provider_code || '15D_MANUAL_REVIEW'),
+    provider_name: String(provider?.display_name || '15D Manual Compliance Desk'),
+    status: String(app.status),
+    jurisdiction_code: String(app.jurisdiction_code),
+    legal_entity_name: String(app.legal_entity_name),
+    registration_number: String(app.registration_number || ''),
+    application_purpose: String(app.application_purpose || 'OPERATOR_DVA'),
+    parties: (parties || []).map((party: Record<string, unknown>) => ({
+      id: String(party.id),
+      party_type: String(party.party_type) === 'ACCOUNT_SIGNATORY' ? 'SIGNATORY' : String(party.party_type),
+      full_name: String(party.full_name),
+      date_of_birth: String(party.date_of_birth || ''),
+      nationality_code: String(party.nationality_code || ''),
+      residence_country_code: String(party.residence_country_code || ''),
+      ownership_percentage: Number(party.ownership_percentage || 0),
+      control_basis: String(party.control_basis || ''),
+    })),
+    source_of_funds: String(providerResult.source_of_funds || ''),
+    evidence_refs: (evidence || []).map((item: Record<string, unknown>) => String(item.storage_object_reference || '')).filter(Boolean),
+    provider_reference: app.provider_application_reference ? String(app.provider_application_reference) : null,
+    additional_info_request: app.provider_decision_summary ? String(app.provider_decision_summary) : null,
+    rejection_reason: app.provider_decision_code === 'REJECTED' ? String(app.provider_decision_summary || 'Application rejected') : null,
+    submitted_at: app.submitted_at ? String(app.submitted_at) : null,
+    decided_at: app.verified_at ? String(app.verified_at) : null,
+    expires_at: app.expires_at ? String(app.expires_at) : null,
+    updated_at: String(app.updated_at),
+  };
+  return envelopeKyc(mapped, auth);
+}
+
+function normaliseCountryCode(value: unknown): string {
+  const raw = String(value || '').trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(raw)) return raw;
+  if (raw.includes('NIGERIA')) return 'NG';
+  if (raw.includes('UNITED STATES') || raw === 'USA') return 'US';
+  if (raw.includes('UNITED KINGDOM') || raw === 'UK') return 'GB';
+  return 'NG';
+}
+
+operatorRouter.get('/financial/kyc/status', async (req: AuthenticatedRequest, res) => {
+  try {
+    const kyc = await loadOperatorKycEnvelope(req.auth);
+    sendSuccess(res, 200, kyc, req.requestId);
+  } catch {
+    sendError(res, 503, 'OPERATOR_KYC_LOOKUP_FAILED', 'Your compliance application could not be loaded from the secure finance database.', req.requestId);
+  }
 });
 
 operatorRouter.get('/financial/kyc/requirements', (req: AuthenticatedRequest, res) => {
-  sendSuccess(
-    res,
-    200,
-    {
-      requirements: [
-        'CAC / Corporate Registration Extract',
-        'Registered Business Address Proof',
-        'Directors & Identity Verification',
-        'Beneficial Ownership (>=25%) & Control Structure',
-        'Authorised Signatories & Board Resolution',
-        'Source of Funds & Charter Revenue Profile',
-      ],
-    },
-    req.requestId,
-  );
+  sendSuccess(res, 200, {
+    requirements: [
+      'CAC / Corporate Registration Extract',
+      'Registered Business Address Proof',
+      'Directors & Identity Verification',
+      'Beneficial Ownership (>=25%) & Control Structure',
+      'Authorised Signatories & Board Resolution',
+      'Source of Funds & Charter Revenue Profile',
+    ],
+    review_mode: 'MANUAL_15D_COMPLIANCE_REVIEW',
+    note: 'Submitting an application places it in the 15D Compliance review queue. Submission is not verification.',
+  }, req.requestId);
 });
 
-operatorRouter.post('/financial/kyc/applications', (req: AuthenticatedRequest, res) => {
-  if (process.env.NODE_ENV === 'production') {
-    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'No verified corporate KYC provider adapter is configured. The application has not been submitted.', req.requestId);
-    return;
-  }
+operatorRouter.post('/financial/kyc/applications', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  if (!hasPermission(auth, 'SUBMIT_KYC')) {
-    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot create KYC applications.', req.requestId);
-    return;
+  if (!hasPermission(auth, 'SUBMIT_KYC')) { sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot create KYC applications.', req.requestId); return; }
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'KYC_STORAGE_UNAVAILABLE', 'Secure compliance storage is unavailable.', req.requestId); return; }
+  const link = await resolveDurableOperatorLink(auth);
+  if (!link) { sendError(res, 422, 'OPERATOR_PROFILE_LINK_MISSING', 'Your organisation is not linked to an operator registry record.', req.requestId); return; }
+  const { data: provider, error: providerError } = await client.from('operator_kyc_providers')
+    .select('id').eq('provider_code', '15D_MANUAL_REVIEW').eq('provider_status', 'ACTIVE').maybeSingle();
+  if (providerError || !provider) { sendError(res, 503, 'MANUAL_KYC_REVIEW_NOT_CONFIGURED', 'The 15D manual compliance review desk is not configured.', req.requestId); return; }
+  const jurisdiction = normaliseCountryCode(req.body?.jurisdiction_code || link.organisation.incorporation_country);
+  const { data: existingRows, error: existingError } = await client.from('operator_kyc_applications').select('*')
+    .eq('operator_id', link.operator.id).in('status', ['DRAFT','ADDITIONAL_INFORMATION_REQUIRED','RESUBMITTED'])
+    .order('created_at', { ascending: false }).limit(1);
+  if (existingError) { sendError(res, 503, 'KYC_STORAGE_UNAVAILABLE', 'The compliance application could not be checked.', req.requestId); return; }
+  const sourceOfFunds = String(req.body?.source_of_funds || '').trim();
+  let application = existingRows?.[0];
+  if (application) {
+    const providerResult = { ...(application.provider_result || {}), source_of_funds: sourceOfFunds, execution_mode: 'MANUAL' };
+    const { data, error } = await client.from('operator_kyc_applications').update({
+      jurisdiction_code: jurisdiction,
+      provider_result: providerResult,
+      updated_at: new Date().toISOString(),
+    }).eq('id', application.id).select('*').single();
+    if (error) { sendError(res, 503, 'KYC_STORAGE_UNAVAILABLE', 'The compliance application could not be updated.', req.requestId); return; }
+    application = data;
+  } else {
+    const { data, error } = await client.from('operator_kyc_applications').insert({
+      operator_id: link.operator.id,
+      kyc_provider_id: provider.id,
+      jurisdiction_code: jurisdiction,
+      legal_entity_name: link.organisation.legal_name || link.operator.company_name,
+      registration_number: String(req.body?.registration_number || ''),
+      application_purpose: 'OPERATOR_DVA',
+      status: 'DRAFT',
+      risk_level: 'UNASSESSED',
+      provider_result: { source_of_funds: sourceOfFunds, execution_mode: 'MANUAL', review_owner: '15D_COMPLIANCE' },
+      version: 1,
+    }).select('*').single();
+    if (error || !data) { sendError(res, 503, 'KYC_STORAGE_UNAVAILABLE', 'The compliance application could not be created.', req.requestId); return; }
+    application = data;
   }
-  const kyc = getOrCreateDraftKyc(auth.organisationId);
-  if (!kyc) {
-    sendError(res, 404, 'KYC_NOT_FOUND', 'OFIC record not found.', req.requestId);
-    return;
-  }
-  if (req.body?.source_of_funds) kyc.source_of_funds = String(req.body.source_of_funds);
-  if (req.body?.jurisdiction_code) kyc.jurisdiction_code = String(req.body.jurisdiction_code);
-  if (kyc.status === 'NOT_STARTED') kyc.status = 'DRAFT';
-  kyc.updated_at = new Date().toISOString();
-  sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
+  const response = await loadOperatorKycEnvelope(auth);
+  sendSuccess(res, 200, response, req.requestId);
 });
 
-operatorRouter.post('/financial/kyc/applications/:id/parties', (req: AuthenticatedRequest, res) => {
-  if (process.env.NODE_ENV === 'production') {
-    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'Corporate KYC is unavailable until a provider adapter is configured.', req.requestId);
-    return;
-  }
+operatorRouter.post('/financial/kyc/applications/:id/parties', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  if (!hasPermission(auth, 'SUBMIT_KYC')) {
-    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot modify KYC parties.', req.requestId);
-    return;
+  if (!hasPermission(auth, 'SUBMIT_KYC')) { sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot modify KYC parties.', req.requestId); return; }
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'KYC_STORAGE_UNAVAILABLE', 'Secure compliance storage is unavailable.', req.requestId); return; }
+  const link = await resolveDurableOperatorLink(auth);
+  if (!link) { sendError(res, 422, 'OPERATOR_PROFILE_LINK_MISSING', 'Your organisation is not linked to an operator registry record.', req.requestId); return; }
+  const { data: app } = await client.from('operator_kyc_applications').select('id,status')
+    .eq('id', req.params.id).eq('operator_id', link.operator.id).maybeSingle();
+  if (!app || !['DRAFT','ADDITIONAL_INFORMATION_REQUIRED','RESUBMITTED'].includes(String(app.status))) {
+    sendError(res, 404, 'KYC_NOT_EDITABLE', 'This compliance application is unavailable or no longer editable.', req.requestId); return;
   }
-  const kyc = getOrCreateDraftKyc(auth.organisationId, String(req.params.id));
-  if (!kyc) {
-    sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
-    return;
-  }
-  const partyType = String(req.body?.party_type || '');
+  const partyTypeRaw = String(req.body?.party_type || '');
+  const partyType = partyTypeRaw === 'SIGNATORY' ? 'ACCOUNT_SIGNATORY' : partyTypeRaw;
+  const fullName = String(req.body?.full_name || '').trim();
   const dateOfBirth = String(req.body?.date_of_birth || '');
   const nationalityCode = String(req.body?.nationality_code || '').toUpperCase();
   const residenceCountryCode = String(req.body?.residence_country_code || '').toUpperCase();
-  const ownershipPercentage = Number(req.body?.ownership_percentage);
+  const ownership = Number(req.body?.ownership_percentage);
   const controlBasis = String(req.body?.control_basis || '').trim();
-  const party = {
-    id: `pty_${crypto.randomUUID().slice(0, 6)}`,
-    party_type: partyType as 'DIRECTOR' | 'BENEFICIAL_OWNER' | 'AUTHORISED_REPRESENTATIVE' | 'SIGNATORY',
-    full_name: String(req.body?.full_name || '').trim(),
-    date_of_birth: dateOfBirth,
-    nationality_code: nationalityCode,
-    residence_country_code: residenceCountryCode,
-    ownership_percentage: ownershipPercentage,
-    control_basis: controlBasis,
-  };
-  if (!['DIRECTOR','BENEFICIAL_OWNER','AUTHORISED_REPRESENTATIVE','SIGNATORY'].includes(partyType)
-      || !party.full_name || !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)
+  if (!['DIRECTOR','BENEFICIAL_OWNER','AUTHORISED_REPRESENTATIVE','ACCOUNT_SIGNATORY','CONTROL_PERSON'].includes(partyType)
+      || !fullName || !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)
       || !/^[A-Z]{2}$/.test(nationalityCode) || !/^[A-Z]{2}$/.test(residenceCountryCode)
-      || !Number.isFinite(ownershipPercentage) || ownershipPercentage < 0 || ownershipPercentage > 100
-      || !controlBasis) {
-    sendError(res, 400, 'INVALID_KYC_PARTY', 'Party type, full name, date of birth, nationality, residence country, ownership percentage and control basis must be supplied accurately.', req.requestId);
-    return;
+      || !Number.isFinite(ownership) || ownership < 0 || ownership > 100 || !controlBasis) {
+    sendError(res, 400, 'INVALID_KYC_PARTY', 'Party details are incomplete or invalid.', req.requestId); return;
   }
-  kyc.parties.push(party);
-  kyc.updated_at = new Date().toISOString();
-  sendSuccess(res, 201, envelopeKyc(kyc, auth), req.requestId);
+  const { error } = await client.from('operator_kyc_parties').insert({
+    kyc_application_id: app.id, party_type: partyType, full_name: fullName,
+    date_of_birth: dateOfBirth, nationality_code: nationalityCode,
+    residence_country_code: residenceCountryCode, ownership_percentage: ownership,
+    control_basis: controlBasis, verification_status: 'PENDING', screening_status: 'PENDING',
+    provider_result: { execution_mode: 'MANUAL' },
+  });
+  if (error) { sendError(res, 503, 'KYC_PARTY_SAVE_FAILED', 'The authorised person could not be added to the compliance application.', req.requestId); return; }
+  sendSuccess(res, 201, await loadOperatorKycEnvelope(auth), req.requestId);
 });
 
-operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: AuthenticatedRequest, res) => {
-  if (process.env.NODE_ENV === 'production') {
-    sendError(res, 503, 'KYC_EVIDENCE_STORAGE_NOT_CONFIGURED', 'Private KYC evidence storage is not configured. No evidence reference was recorded.', req.requestId);
-    return;
-  }
+operatorRouter.post('/financial/kyc/applications/:id/evidence', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  if (!hasPermission(auth, 'SUBMIT_KYC')) {
-    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC evidence.', req.requestId);
-    return;
+  if (!hasPermission(auth, 'SUBMIT_KYC')) { sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC evidence.', req.requestId); return; }
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'KYC_STORAGE_UNAVAILABLE', 'Secure compliance storage is unavailable.', req.requestId); return; }
+  const link = await resolveDurableOperatorLink(auth);
+  if (!link) { sendError(res, 422, 'OPERATOR_PROFILE_LINK_MISSING', 'Your organisation is not linked to an operator registry record.', req.requestId); return; }
+  const { data: app } = await client.from('operator_kyc_applications').select('id,status')
+    .eq('id', req.params.id).eq('operator_id', link.operator.id).maybeSingle();
+  if (!app || !['DRAFT','ADDITIONAL_INFORMATION_REQUIRED','RESUBMITTED'].includes(String(app.status))) {
+    sendError(res, 404, 'KYC_NOT_EDITABLE', 'This compliance application is unavailable or no longer editable.', req.requestId); return;
   }
-  const kyc = getOrCreateDraftKyc(auth.organisationId, String(req.params.id));
-  if (!kyc) {
-    sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
-    return;
+  const evidenceRef = String(req.body?.evidence_ref || '').trim();
+  const evidenceType = String(req.body?.evidence_type || 'CORPORATE_REGISTRATION').trim().toUpperCase();
+  const issuerCountry = req.body?.issuer_country_code ? normaliseCountryCode(req.body.issuer_country_code) : null;
+  if (!evidenceRef || /^https?:\/\//i.test(evidenceRef) || !/^[A-Z0-9_]{3,64}$/.test(evidenceType)) {
+    sendError(res, 400, 'KYC_EVIDENCE_REFERENCE_REQUIRED', 'Provide a private storage object reference and a valid evidence type.', req.requestId); return;
   }
-  const evidenceReference = String(req.body?.evidence_ref || '').trim();
-  if (!evidenceReference) { sendError(res, 400, 'KYC_EVIDENCE_REFERENCE_REQUIRED', 'Provide a durable private-storage evidence reference.'); return; }
-  kyc.evidence_refs.push(evidenceReference);
-  if (kyc.status === 'NOT_STARTED') kyc.status = 'DRAFT';
-  kyc.updated_at = new Date().toISOString();
-  sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
+  const { error } = await client.from('operator_kyc_evidence').insert({
+    kyc_application_id: app.id, evidence_type: evidenceType,
+    issuer_country_code: issuerCountry, storage_object_reference: evidenceRef,
+    evidence_status: 'SUBMITTED', provider_result: { execution_mode: 'MANUAL' },
+  });
+  if (error) { sendError(res, 503, 'KYC_EVIDENCE_SAVE_FAILED', 'The private evidence reference could not be attached.', req.requestId); return; }
+  sendSuccess(res, 201, await loadOperatorKycEnvelope(auth), req.requestId);
 });
 
-operatorRouter.post('/financial/kyc/applications/:id/submit', (req: AuthenticatedRequest, res) => {
-  if (process.env.NODE_ENV === 'production') {
-    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'No verified corporate KYC provider adapter is configured. The application remains unsubmitted.', req.requestId);
-    return;
-  }
+operatorRouter.post('/financial/kyc/applications/:id/submit', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  if (!hasPermission(auth, 'SUBMIT_KYC')) {
-    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC.', req.requestId);
-    return;
+  if (!hasPermission(auth, 'SUBMIT_KYC')) { sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC.', req.requestId); return; }
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'KYC_STORAGE_UNAVAILABLE', 'Secure compliance storage is unavailable.', req.requestId); return; }
+  const link = await resolveDurableOperatorLink(auth);
+  if (!link) { sendError(res, 422, 'OPERATOR_PROFILE_LINK_MISSING', 'Your organisation is not linked to an operator registry record.', req.requestId); return; }
+  const { data: app } = await client.from('operator_kyc_applications').select('id,status')
+    .eq('id', req.params.id).eq('operator_id', link.operator.id).maybeSingle();
+  if (!app || !['DRAFT','ADDITIONAL_INFORMATION_REQUIRED','RESUBMITTED'].includes(String(app.status))) {
+    sendError(res, 404, 'KYC_NOT_EDITABLE', 'This compliance application is unavailable or no longer editable.', req.requestId); return;
   }
-  const idemp = checkIdempotency(`kyc_sub:${auth.organisationId}:${req.params.id}`, req, res, req.requestId!);
-  if (idemp.replayed) return;
-
-  const kyc = getOrCreateDraftKyc(auth.organisationId, String(req.params.id));
-  if (!kyc) {
-    sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
-    return;
+  const [{ count: partyCount }, { count: evidenceCount }] = await Promise.all([
+    client.from('operator_kyc_parties').select('id', { count: 'exact', head: true }).eq('kyc_application_id', app.id),
+    client.from('operator_kyc_evidence').select('id', { count: 'exact', head: true }).eq('kyc_application_id', app.id).eq('evidence_status', 'SUBMITTED'),
+  ]);
+  if (!partyCount || !evidenceCount) {
+    sendError(res, 422, 'KYC_SUBMISSION_INCOMPLETE', 'Add at least one director, beneficial owner or authorised signatory and attach supporting corporate evidence before submitting.', req.requestId); return;
   }
-  const prev = kyc.status;
   const now = new Date().toISOString();
-  if (req.body?.source_of_funds) kyc.source_of_funds = String(req.body.source_of_funds);
-  if (req.body?.jurisdiction_code) kyc.jurisdiction_code = String(req.body.jurisdiction_code);
-  kyc.status = 'PROVIDER_REVIEW';
-  kyc.provider_reference = `SB-CORP-${Math.floor(1000000 + Math.random() * 8999999)}`;
-  kyc.submitted_at = now;
-  kyc.rejection_reason = null;
-  kyc.updated_at = now;
-
-  createAuditEvent({
-    request_id: req.requestId!,
-    correlation_id: `KYC-${kyc.id}`,
-    actor_id: auth.userId,
-    actor_role: auth.role,
-    organisation_id: auth.organisationId,
-    resource_id: kyc.id,
-    event_type: 'OFIC_KYC_SUBMITTED_TO_PROVIDER',
-    previous_state: prev,
-    resulting_state: 'PROVIDER_REVIEW',
-    outcome: 'SUCCESS',
-    failure_reason: null,
+  const providerReference = `MANUAL-KYC-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
+  const { error } = await client.from('operator_kyc_applications').update({
+    status: 'SUBMITTED', provider_application_reference: providerReference,
+    submitted_at: now, updated_at: now,
+    provider_result: { execution_mode: 'MANUAL', review_owner: '15D_COMPLIANCE', source_of_funds: String(req.body?.source_of_funds || '') },
+  }).eq('id', app.id).eq('operator_id', link.operator.id);
+  if (error) { sendError(res, 503, 'KYC_SUBMISSION_FAILED', 'The compliance application could not be submitted to the 15D manual review queue.', req.requestId); return; }
+  await client.from('operator_kyc_audit_events').insert({
+    operator_id: link.operator.id, kyc_application_id: app.id, actor_type: 'OPERATOR_USER',
+    actor_id: null, event_type: 'MANUAL_KYC_SUBMITTED', from_status: app.status, to_status: 'SUBMITTED',
+    event_reference: providerReference, event_metadata: { request_id: req.requestId, review_owner: '15D_COMPLIANCE' },
   });
-
-  const body = {
-    success: true,
-    data: envelopeKyc(kyc, auth),
-    meta: { request_id: req.requestId!, timestamp: now },
-  };
-  storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 200, body);
-  res.status(200).json(body);
+  createAuditEvent({ request_id: req.requestId!, correlation_id: `KYC-${app.id}`, actor_id: auth.userId,
+    actor_role: auth.role, organisation_id: auth.organisationId, resource_id: app.id,
+    event_type: 'MANUAL_KYC_SUBMITTED', previous_state: String(app.status), resulting_state: 'SUBMITTED',
+    outcome: 'SUCCESS', failure_reason: null });
+  sendSuccess(res, 200, await loadOperatorKycEnvelope(auth), req.requestId);
 });
 
-operatorRouter.post('/financial/compliance/refresh', (req: AuthenticatedRequest, res) => {
-  if (process.env.NODE_ENV === 'production') {
-    sendError(res, 503, 'KYC_PROVIDER_NOT_CONFIGURED', 'Provider compliance refresh is unavailable until a verified provider adapter is configured.', req.requestId);
-    return;
-  }
+operatorRouter.post('/financial/compliance/refresh', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  if (!hasPermission(auth, 'SUBMIT_KYC')) {
-    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot trigger compliance refresh.', req.requestId);
-    return;
-  }
-  const kyc = getOrCreateDraftKyc(auth.organisationId);
-  if (!kyc) {
-    sendError(res, 404, 'KYC_NOT_FOUND', 'KYC record not found.', req.requestId);
-    return;
-  }
-  const prev = kyc.status;
-  kyc.status = 'PROVIDER_REVIEW';
-  kyc.updated_at = new Date().toISOString();
-  createAuditEvent({
-    request_id: req.requestId!,
-    correlation_id: `KYC-REF-${kyc.id}`,
-    actor_id: auth.userId,
-    actor_role: auth.role,
-    organisation_id: auth.organisationId,
-    resource_id: kyc.id,
-    event_type: 'FINANCIAL_COMPLIANCE_REFRESH_REQUESTED',
-    previous_state: prev,
-    resulting_state: 'PROVIDER_REVIEW',
-    outcome: 'SUCCESS',
-    failure_reason: null,
-  });
-  sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
+  if (!hasPermission(auth, 'SUBMIT_KYC')) { sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot trigger compliance refresh.', req.requestId); return; }
+  const client = getSupabaseAdmin();
+  const link = await resolveDurableOperatorLink(auth);
+  if (!client || !link) { sendError(res, 503, 'KYC_STORAGE_UNAVAILABLE', 'Secure compliance storage is unavailable.', req.requestId); return; }
+  const { data: app } = await client.from('operator_kyc_applications').select('id,status')
+    .eq('operator_id', link.operator.id).in('status', ['SUBMITTED','PROVIDER_REVIEW']).order('created_at', { ascending: false }).limit(1).maybeSingle();
+  if (!app) { sendError(res, 404, 'KYC_NOT_FOUND', 'No submitted compliance application is awaiting review.', req.requestId); return; }
+  const { error } = await client.from('operator_kyc_applications').update({
+    status: 'PROVIDER_REVIEW', updated_at: new Date().toISOString(),
+  }).eq('id', app.id);
+  if (error) { sendError(res, 503, 'KYC_REFRESH_FAILED', 'The compliance review request could not be refreshed.', req.requestId); return; }
+  sendSuccess(res, 200, await loadOperatorKycEnvelope(auth), req.requestId);
 });
 
 // Financial Products & DVA Applications (§12)
