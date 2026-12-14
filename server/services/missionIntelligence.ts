@@ -58,8 +58,47 @@ function missionDepartureDate(mission: MissionEngagement): string | null {
   return /^\d{4}-\d{2}-\d{2}$/.test(mission.departure_date) ? mission.departure_date : null;
 }
 
-function midpoint(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
-  return { lat: (a.lat + b.lat) / 2, lon: (a.lon + b.lon) / 2 };
+/**
+ * Build a bounded great-circle corridor sample. These points are weather
+ * screening coordinates only; they are not a filed route or aircraft trajectory.
+ */
+export function buildRouteWeatherPoints(
+  a: { lat: number; lon: number },
+  b: { lat: number; lon: number },
+): Array<{ label: string; lat: number; lon: number }> {
+  const toRad = (value: number) => value * Math.PI / 180;
+  const toDeg = (value: number) => value * 180 / Math.PI;
+  const lat1 = toRad(a.lat);
+  const lon1 = toRad(a.lon);
+  const lat2 = toRad(b.lat);
+  const lon2 = toRad(b.lon);
+  const delta = 2 * Math.asin(Math.sqrt(
+    Math.sin((lat2 - lat1) / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin((lon2 - lon1) / 2) ** 2,
+  ));
+  const distanceNm = delta * 3440.065;
+  const count = Math.max(2, Math.min(12, Math.ceil(distanceNm / 350) + 1));
+  const sinDelta = Math.sin(delta);
+  const points = Array.from({ length: count }, (_, index) => {
+    const fraction = count === 1 ? 0 : index / (count - 1);
+    if (delta < 1e-8) return { lat: a.lat, lon: a.lon, fraction };
+    const left = Math.sin((1 - fraction) * delta) / sinDelta;
+    const right = Math.sin(fraction * delta) / sinDelta;
+    const x = left * Math.cos(lat1) * Math.cos(lon1) + right * Math.cos(lat2) * Math.cos(lon2);
+    const y = left * Math.cos(lat1) * Math.sin(lon1) + right * Math.cos(lat2) * Math.sin(lon2);
+    const z = left * Math.sin(lat1) + right * Math.sin(lat2);
+    return { lat: toDeg(Math.atan2(z, Math.sqrt(x * x + y * y))), lon: toDeg(Math.atan2(y, x)), fraction };
+  });
+  return points.map((point, index) => ({
+    label: index === 0 ? 'DEPARTURE' : index === points.length - 1 ? 'DESTINATION' : `ENROUTE_SAMPLE_${index}`,
+    lat: Number(point.lat.toFixed(5)),
+    lon: Number(point.lon.toFixed(5)),
+  }));
+}
+
+export function hasWeatherProductData(value: unknown): boolean {
+  if (Array.isArray(value)) return value.length > 0;
+  return Boolean(value && typeof value === 'object' && Object.keys(value as Record<string, unknown>).length > 0);
 }
 
 async function getOpenMeteoPoint(
@@ -192,11 +231,17 @@ async function getAviationWeather(icao: string): Promise<Record<string, unknown>
     fetchJson(`${root}/metar?ids=${code}&format=json`),
     fetchJson(`${root}/taf?ids=${code}&format=json`),
   ]);
+  const metarData = metar.status === 'fulfilled' ? metar.value : null;
+  const tafData = taf.status === 'fulfilled' ? taf.value : null;
+  const metarAvailable = hasWeatherProductData(metarData);
+  const tafAvailable = hasWeatherProductData(tafData);
   return {
     station: code,
-    metar: metar.status === 'fulfilled' ? metar.value : null,
-    taf: taf.status === 'fulfilled' ? taf.value : null,
-    status: metar.status === 'fulfilled' || taf.status === 'fulfilled' ? 'PARTIAL_OR_AVAILABLE' : 'UNAVAILABLE',
+    metar: metarData,
+    taf: tafData,
+    metar_available: metarAvailable,
+    taf_available: tafAvailable,
+    status: metarAvailable && tafAvailable ? 'AVAILABLE' : metarAvailable || tafAvailable ? 'PARTIAL' : 'UNAVAILABLE',
     provider: 'NOAA_AVIATION_WEATHER_CENTER',
   };
 }
@@ -721,12 +766,10 @@ export async function assessMissionIntelligence(params: {
     ],
   };
   if (targetDate && departureAirport?.lat != null && departureAirport?.lon != null && arrivalAirport?.lat != null && arrivalAirport?.lon != null) {
-    const mid = midpoint({ lat: departureAirport.lat, lon: departureAirport.lon }, { lat: arrivalAirport.lat, lon: arrivalAirport.lon });
-    const points = [
-      { label: 'DEPARTURE', lat: departureAirport.lat, lon: departureAirport.lon },
-      { label: 'ROUTE_MIDPOINT_SCREEN', lat: mid.lat, lon: mid.lon },
-      { label: 'DESTINATION', lat: arrivalAirport.lat, lon: arrivalAirport.lon },
-    ];
+    const points = buildRouteWeatherPoints(
+      { lat: departureAirport.lat, lon: departureAirport.lon },
+      { lat: arrivalAirport.lat, lon: arrivalAirport.lon },
+    );
     const [depMetar, destMetar, ...forecasts] = await Promise.all([
       getAviationWeather(mission.departure_airport),
       getAviationWeather(mission.arrival_airport),
@@ -745,10 +788,10 @@ export async function assessMissionIntelligence(params: {
       evidence_refs: [],
     });
     const aviationWeather = weatherSnapshot.aviation_weather as Record<string, any>;
-    if (aviationWeather.departure?.status === 'UNAVAILABLE' || aviationWeather.destination?.status === 'UNAVAILABLE') add({
+    if (aviationWeather.departure?.status !== 'AVAILABLE' || aviationWeather.destination?.status !== 'AVAILABLE') add({
       code: 'OFFICIAL_STATION_WEATHER_UNAVAILABLE', severity: 'ATTENTION',
       title: 'Official METAR/TAF station data is incomplete',
-      message: 'The aviation weather provider did not return both departure and destination station products. The model forecast alone is not a substitute for the operator’s aviation weather briefing.',
+      message: 'The aviation weather provider did not return both METAR and TAF products for each endpoint station. Some stations do not issue TAFs; obtain the applicable official products from the operator’s approved briefing source. The model forecast alone is not a substitute for an aviation weather briefing.',
       action_required: 'Obtain current official METAR/TAF and applicable SIGMET/AIRMET products from the operator’s approved briefing source.',
       evidence_refs: [],
     });
