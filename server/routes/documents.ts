@@ -7,7 +7,7 @@ import {
   sendSuccess,
   type AuthenticatedRequest,
 } from '../auth.ts';
-import { resolveDocumentRequirement } from '../services/documentRequirements.ts';
+import { normalizeDocumentType, resolveDocumentRequirement } from '../services/documentRequirements.ts';
 import {
   ALLOWED_DOCUMENT_MIMES,
   MAX_DOCUMENT_BYTES,
@@ -281,13 +281,13 @@ export async function analyzeAndPersistDocument(params: {
     return;
   }
 
-  const declaredDocType = String(
+  const declaredDocType = normalizeDocumentType(
     req.body?.declared_doc_type ||
       req.body?.doc_type ||
       req.body?.document_type ||
       req.body?.evidence_type ||
       '',
-  ).trim().toUpperCase();
+  );
   if (!declaredDocType) {
     sendError(res, 400, 'DOCUMENT_TYPE_REQUIRED', 'Declare the exact document type required by this module.', req.requestId);
     return;
