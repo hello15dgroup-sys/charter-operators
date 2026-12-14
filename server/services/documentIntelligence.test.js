@@ -18,11 +18,17 @@ const requirement = {
 };
 
 function extraction(overrides = {}) {
+  const {
+    isDocument = true,
+    isAviationDocument = true,
+    fields: fieldOverrides = {},
+    ...directFieldOverrides
+  } = overrides;
   return {
     succeeded: true,
     confidence: 0.98,
-    isDocument: true,
-    isAviationDocument: true,
+    isDocument,
+    isAviationDocument,
     provider: '15d-document-intelligence-api',
     model: 'test-model',
     rawTextSnippet: null,
@@ -59,7 +65,8 @@ function extraction(overrides = {}) {
       visual_alterations_detected: false,
       visible_summary: 'Pilot licence',
       additional_fields: {},
-      ...overrides,
+      ...directFieldOverrides,
+      ...fieldOverrides,
     },
   };
 }
