@@ -178,6 +178,9 @@ export async function lookupOperatorAccessCode(
   const pendingClaim = cleanEmail
     ? await findExistingAccessCodeClaim(cleanCode, cleanEmail)
     : null;
+  if (pendingClaim && localRecord && !localRecord.orm_operator_id) {
+    localRecord.orm_operator_id = pendingClaim.orm_operator_id;
+  }
   if (pendingClaim) {
     // The invitation claim is a recovery checkpoint only until the durable
     // operator identity exists. Once the account row is committed, the
@@ -219,7 +222,7 @@ export async function lookupOperatorAccessCode(
                 redeemed_by_email: cleanEmail,
                 organisation_id: pendingClaim.organisation_id,
               },
-              pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
+              pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id, ormOperatorId: pendingClaim.orm_operator_id },
             };
           }
         }
@@ -253,6 +256,7 @@ export async function lookupOperatorAccessCode(
             redeemed_at: new Date().toISOString(),
             redeemed_by_email: cleanEmail,
             organisation_id: pendingClaim.organisation_id,
+            orm_operator_id: pendingClaim.orm_operator_id,
           },
           existingOrganisationId: membership?.organisation_id || pendingClaim.organisation_id,
           existingUserId: String(durableUser.id),
@@ -706,7 +710,8 @@ export async function listSupabaseOperatorAccessCodes(): Promise<AccessCodeRecor
         expires_at: expiresAt,
         redeemed_at: pickString(r, ['redeemed_at']) || null,
         redeemed_by_email: pickString(r, ['redeemed_by_email']) || null,
-        organisation_id: pickString(r, ['organisation_id']) || null,
+        organisation_id: pickString(r, ['occ_organisation_id', 'organisation_id']) || null,
+        orm_operator_id: pickString(r, ['orm_operator_id']) || null,
         source: 'SUPABASE_OPERATOR_ACCESS_CODES',
         external_row_id: idInfo?.value || null,
       };
