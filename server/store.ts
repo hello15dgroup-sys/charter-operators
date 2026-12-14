@@ -606,7 +606,7 @@ export const store: OccStore = {
       requires_aviation_document: false,
       required_fields: ['holder_or_company_name', 'document_number', 'issuer_country'],
       active: true,
-      applicable_roles: ['PIC_CAPTAIN', 'FIRST_OFFICER', 'CABIN_CREW', 'CERTIFYING_ENGINEER'],
+      applicable_roles: ['PIC_CAPTAIN', 'FIRST_OFFICER', 'CABIN_SAFETY', 'CERTIFYING_ENGINEER'],
       description: "Government-issued identity evidence for crew and certifying personnel.",
     },
     {
