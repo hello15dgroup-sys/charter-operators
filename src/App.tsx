@@ -673,6 +673,25 @@ export default function App() {
         </div>
       )}
 
+      {workspaceError && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,760px)] pointer-events-auto">
+          <div className="neo-card border border-amber-400/20 bg-[#17150F]/95 px-4 py-3 flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-[10px] font-semibold tracking-wide text-amber-200">PARTIAL WORKSPACE SYNC</div>
+              <p className="text-[10px] leading-relaxed text-[#D0C8B4] mt-1">{workspaceError}</p>
+            </div>
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => void loadAllOperatorData(me || undefined)}
+              className="shrink-0 rounded-lg border border-white/15 px-3 py-2 text-[10px] text-white hover:bg-white/10 disabled:opacity-50"
+            >
+              {refreshing ? 'Syncing…' : 'Retry'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Left Sidebar Rail — 7 Clear Navigation Areas */}
       <aside className="lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-white/10 bg-[#0B0C11] p-5 flex flex-col justify-between gap-6">
         <div className="space-y-6">
