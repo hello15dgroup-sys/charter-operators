@@ -358,8 +358,8 @@ begin
   insert into public.occ_orm_identity_link_events (
     organisation_id, orm_operator_id, source, actor_user_id, details
   ) values (
-    p_organisation_id, v_orm_operator_id, 'OCC_ACCESS_CODE_REGISTRATION', p_user_id,
-    jsonb_build_object('email', lower(trim(p_email)))
+    v_org_id, v_claim.orm_operator_id, 'OCC_ACCESS_CODE_REGISTRATION', v_user_id,
+    jsonb_build_object('email', v_email)
   ) on conflict (organisation_id, orm_operator_id, source) do nothing;
 
   return true;
