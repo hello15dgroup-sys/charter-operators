@@ -432,7 +432,7 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
 
                   <MissionIntelligencePanel
                     missionReference={m.mission_reference}
-                    aircraftId={chosenAircraft}
+                    aircraftId={m.assigned_aircraft_id || selectedAircraft[m.id] || ''}
                   />
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
