@@ -127,8 +127,8 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
   const financeUnavailable = kyc.status === 'UNAVAILABLE' || wallet.currency === 'UNAVAILABLE';
   const canKyc = permissions.includes('SUBMIT_KYC') && kyc.status !== 'UNAVAILABLE';
   const canDva = permissions.includes('APPLY_FINANCIAL_ACCOUNT') && kyc.status !== 'UNAVAILABLE' && products.length > 0;
-  const canEditDest = permissions.includes('EDIT_PAYOUT_DESTINATION') && kyc.status !== 'UNAVAILABLE';
-  const canWithdraw = permissions.includes('REQUEST_WITHDRAWAL') && wallet.currency !== 'UNAVAILABLE';
+  const canEditDest = permissions.includes('EDIT_PAYOUT_DESTINATION') && kyc.status !== 'UNAVAILABLE' && products.length > 0;
+  const canWithdraw = permissions.includes('REQUEST_WITHDRAWAL') && wallet.currency !== 'UNAVAILABLE' && verifiedDestinations.length > 0;
 
   const kycVerified = kyc.status === 'VERIFIED';
   const kycInReview = ['SUBMITTED', 'PROVIDER_REVIEW', 'RESUBMITTED', 'UNDER_REVIEW'].includes(
