@@ -131,15 +131,25 @@ async function getOpenMeteoPoint(
   longitude: number,
   targetDate: string,
 ): Promise<WeatherPoint> {
-  const apiKey = String(process.env.OPEN_METEO_API_KEY || '').trim();
-  if (!apiKey) {
+  const configuredBaseUrl = String(process.env.OPEN_METEO_BASE_URL || '').trim();
+  if (!configuredBaseUrl) {
     return {
       label, latitude, longitude, forecast: null,
-      error: 'Commercial Open-Meteo API key is not configured. Forecast data has not been requested.',
+      error: 'Route forecast provider is not configured. NOAA METAR/TAF station products are checked separately; route forecast coverage remains unavailable.',
     };
   }
+  let forecastEndpoint: URL;
+  try {
+    const base = new URL(configuredBaseUrl);
+    const localDevelopment = ['localhost', '127.0.0.1'].includes(base.hostname);
+    if ((!localDevelopment && base.protocol !== 'https:') || base.username || base.password || base.search || base.hash) {
+      throw new Error('OPEN_METEO_BASE_URL must be an HTTPS self-hosted endpoint without embedded credentials or query parameters.');
+    }
+    forecastEndpoint = new URL('/v1/forecast', base);
+  } catch (error) {
+    return { label, latitude, longitude, forecast: null, error: error instanceof Error ? error.message : 'Self-hosted forecast endpoint is invalid.' };
+  }
   const params = new URLSearchParams({
-    apikey: apiKey,
     latitude: String(latitude),
     longitude: String(longitude),
     start_date: targetDate,
@@ -158,7 +168,7 @@ async function getOpenMeteoPoint(
     timezone: 'UTC',
   });
   try {
-    const payload = await fetchJson(`https://customer-api.open-meteo.com/v1/forecast?${params.toString()}`);
+    const payload = await fetchJson(`${forecastEndpoint.toString()}?${params.toString()}`);
     const hourly = payload?.hourly || {};
     const times: string[] = Array.isArray(hourly.time) ? hourly.time : [];
     const pressureLevels = [850, 700, 600, 500, 400, 300, 250, 200, 150];
