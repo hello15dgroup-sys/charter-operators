@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { buildRouteWeatherPoints, hasWeatherProductData } from './missionIntelligence.ts';
+import { buildRouteWeatherPoints, hasExplicitTimezone, hasWeatherProductData, missionDepartureDate } from './missionIntelligence.ts';
 
 describe('mission weather route sampling', () => {
   test('keeps departure and destination as the first and last samples', () => {
@@ -44,5 +44,27 @@ describe('aviation weather product availability', () => {
   test('recognises a returned METAR/TAF payload', () => {
     expect(hasWeatherProductData([{ icaoId: 'EGLL', rawOb: 'METAR EGLL' }])).toBe(true);
     expect(hasWeatherProductData({ icaoId: 'EGLL', rawTAF: 'TAF EGLL' })).toBe(true);
+  });
+});
+
+describe('mission departure-time guards', () => {
+  test('requires an explicit timezone on a timestamp', () => {
+    expect(hasExplicitTimezone('2026-12-15T09:30:00Z')).toBe(true);
+    expect(hasExplicitTimezone('2026-12-15T09:30:00+01:00')).toBe(true);
+    expect(hasExplicitTimezone('2026-12-15T09:30:00')).toBe(false);
+  });
+
+  test('uses a supplied date-only mission date when the time is ambiguous', () => {
+    expect(missionDepartureDate({
+      operating_window_start: '2026-12-15T09:30:00',
+      departure_date: '2026-12-15',
+    } as any)).toBe('2026-12-15');
+  });
+
+  test('does not invent a date when both timestamp and mission date are ambiguous', () => {
+    expect(missionDepartureDate({
+      operating_window_start: '2026-12-15T09:30:00',
+      departure_date: '15/12/2026',
+    } as any)).toBeNull();
   });
 });
