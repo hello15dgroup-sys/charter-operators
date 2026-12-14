@@ -632,6 +632,13 @@ export function runDeterministicValidation(
       issue_date: 'UNVERIFIABLE',
     });
   }
+  const validityStart = f.issue_date || f.valid_from;
+  if (validityStart && !validIsoCalendarDate(validityStart)) {
+    return review(['The extracted issue or validity-start date is not an unambiguous valid ISO calendar date.'], {
+      ...fieldMatches,
+      issue_date: 'UNVERIFIABLE',
+    });
+  }
 
   if (resolvedExpiresAt) {
     if (!validIsoCalendarDate(resolvedExpiresAt)) {
