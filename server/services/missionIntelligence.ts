@@ -777,8 +777,20 @@ export async function assessMissionIntelligence(params: {
   if (icingPoints.length) add({
     code: 'POTENTIAL_ICING_ENVIRONMENT', severity: 'ATTENTION',
     title: 'Potential icing environment indicated',
-    message: 'Forecast temperature, moisture and cloud indicators suggest possible icing conditions at one or more sampled route points. This is not a definitive icing forecast and does not determine de-icing requirements.',
+    message: 'Forecast surface and/or pressure-level temperature, moisture and cloud indicators suggest a possible icing environment at one or more sampled route points. This is not a definitive icing forecast and does not determine de-icing requirements.',
     action_required: 'Have the operator’s flight operations and maintenance personnel review official aviation weather, aircraft ice-protection capability, applicable MEL limitations and the approved de-icing/anti-icing procedures.',
+    evidence_refs: [],
+  });
+  const freezingPrecipitationPoints = weatherPoints.filter((point) =>
+    Array.isArray((point.forecast as any)?.summary?.freezing_precipitation_hours) &&
+    (point.forecast as any).summary.freezing_precipitation_hours.length > 0,
+  );
+  if (freezingPrecipitationPoints.length) add({
+    code: 'FREEZING_PRECIPITATION_INDICATED',
+    severity: 'CRITICAL_REVIEW',
+    title: 'Freezing precipitation code appears in the route forecast',
+    message: 'The forecast includes a freezing drizzle or freezing rain weather code at one or more sampled points. This is a priority operational-weather review trigger.',
+    action_required: 'Review current official METAR/TAF and applicable SIGMET products, aircraft ice-protection capability, operator winter-weather procedures and the approved de-icing/anti-icing plan with authorised flight operations personnel.',
     evidence_refs: [],
   });
   if (snowPoints.length || coldWetPoints.length) add({
