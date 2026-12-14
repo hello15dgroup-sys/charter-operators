@@ -61,11 +61,11 @@ function safeDate(value: string | null | undefined): string | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
-function hasExplicitTimezone(value: string | null | undefined): boolean {
+export function hasExplicitTimezone(value: string | null | undefined): boolean {
   return typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value.trim());
 }
 
-function missionDepartureDate(mission: MissionEngagement): string | null {
+export function missionDepartureDate(mission: MissionEngagement): string | null {
   const operatingWindow = String(mission.operating_window_start || '').trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(operatingWindow)) return operatingWindow;
   if (operatingWindow.includes('T')) {
