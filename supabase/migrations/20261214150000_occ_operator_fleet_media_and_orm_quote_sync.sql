@@ -137,8 +137,3 @@ $$;
 revoke all on function public.refresh_mission_primary_operator_quote(text) from public, anon, authenticated;
 grant execute on function public.refresh_mission_primary_operator_quote(text) to service_role;
 
-drop trigger if exists trg_sync_mission_selected_operator_quote on public.operator_quotes;
-create trigger trg_sync_mission_selected_operator_quote
-after insert or update of is_selected, status, selection_rank, quote_amount, valid_until, tta_expires_at
-on public.operator_quotes
-for each row execute function public.sync_mission_selected_operator_quote();
