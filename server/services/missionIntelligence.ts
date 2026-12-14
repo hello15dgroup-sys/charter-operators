@@ -160,7 +160,10 @@ export async function assessMissionIntelligence(params: {
   const client = getSupabaseAdmin();
   if (!client) throw new Error('DURABLE_MAINTENANCE_STORAGE_UNAVAILABLE');
 
-  const aircraftUuid = String(aircraft.uuid || aircraft.id);
+  const aircraftUuid = String(aircraft.uuid || '');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(aircraftUuid)) {
+    throw new Error('AIRCRAFT_UUID_MISSING: Selected aircraft has no durable aircraft UUID for maintenance evidence lookup.');
+  }
   const targetDate = missionDepartureDate(mission);
   const findings: MissionFinding[] = [];
   const add = (finding: MissionFinding) => findings.push(finding);
@@ -189,12 +192,43 @@ export async function assessMissionIntelligence(params: {
   const maintenanceRecords = maintenanceResult.data || [];
   const maintenanceStatus = maintenanceStatusResult.data || null;
   const aircraftDocuments = aircraftDocsResult.data || [];
+  const documentEventIds = aircraftDocuments.map((doc: any) => doc.document_event_id).filter(Boolean);
+  const documentEventsResult = documentEventIds.length
+    ? await client.from('document_intelligence_events')
+        .select('event_id,structured_data,created_at,validation_decision,authenticity_status')
+        .in('event_id', documentEventIds)
+    : { data: [], error: null };
+  if (documentEventsResult.error) throw new Error('MAINTENANCE_DOCUMENT_INTELLIGENCE_LOOKUP_FAILED: ' + documentEventsResult.error.message);
+  const documentEvents = new Map((documentEventsResult.data || []).map((event: any) => [String(event.event_id), event]));
+  const enrichedDocuments = aircraftDocuments.map((doc: any) => ({
+    ...doc,
+    intelligence: doc.document_event_id ? documentEvents.get(String(doc.document_event_id)) || null : null,
+  }));
+  const evidenceDate = (doc: any) => {
+    const fields = doc.intelligence?.structured_data || {};
+    const date = safeDate(String(fields.issue_date || fields.effective_date || fields.log_date || ''));
+    return date || safeDate(doc.created_at) || '';
+  };
+  const newestFirst = (a: any, b: any) => evidenceDate(b).localeCompare(evidenceDate(a));
+  const sortedDocuments = [...enrichedDocuments].sort(newestFirst);
   const openRecords = maintenanceRecords.filter((record: any) =>
     !['CLOSED', 'RECTIFIED', 'CANCELLED'].includes(String(record.record_status || '').toUpperCase()),
   );
-  const latestMel = aircraftDocuments.find((doc: any) => ['AIRCRAFT_MEL', 'MEL'].includes(String(doc.doc_type).toUpperCase()));
-  const latestMaintenanceLog = aircraftDocuments.find((doc: any) => ['LATEST_MAINTENANCE_LOG', 'MAINTENANCE_LOG'].includes(String(doc.doc_type).toUpperCase()));
-  const latestMaintenanceRelease = aircraftDocuments.find((doc: any) => String(doc.doc_type).toUpperCase() === 'MAINTENANCE_RELEASE');
+  const latestMel = sortedDocuments.find((doc: any) => ['AIRCRAFT_MEL', 'MEL'].includes(String(doc.doc_type).toUpperCase()));
+  const latestMaintenanceLog = sortedDocuments.find((doc: any) => ['LATEST_MAINTENANCE_LOG', 'MAINTENANCE_LOG'].includes(String(doc.doc_type).toUpperCase()));
+  const latestMaintenanceRelease = sortedDocuments.find((doc: any) => String(doc.doc_type).toUpperCase() === 'MAINTENANCE_RELEASE');
+  const logStructured = latestMaintenanceLog?.intelligence?.structured_data || {};
+  const extractedLogEntries = [
+    ...structuredRecordList(logStructured.repeated_records),
+    ...structuredRecordList(logStructured.table_data),
+    ...structuredRecordList(logStructured.maintenance_entries),
+    ...structuredRecordList(logStructured.defects),
+  ];
+  const explicitlyOpenLogEntries = extractedLogEntries.filter(recordIsExplicitlyOpen);
+  const unclassifiedLogEntries = extractedLogEntries.filter((record) =>
+    Boolean(recordText(record).trim()) && !recordIsExplicitlyOpen(record) &&
+    !['CLOSED', 'RECTIFIED', 'CANCELLED', 'RESOLVED'].includes(String(record.status || record.record_status || record.defect_status || '').toUpperCase()),
+  );
 
   if (!latestMel) add({
     code: 'AIRCRAFT_MEL_NOT_ON_FILE', severity: 'ATTENTION',
@@ -237,6 +271,20 @@ export async function assessMissionIntelligence(params: {
     message: 'The aircraft has open or deferred maintenance records. These are not automatically disqualifying; each item must be checked against its approved deferral conditions and the proposed mission.',
     action_required: 'Review each open item, its MEL reference, rectification deadline, flight-hour/cycle limits and operational restrictions.',
     evidence_refs: openRecords.map((record: any) => String(record.id)),
+  });
+  if (explicitlyOpenLogEntries.length) add({
+    code: 'OPEN_DEFECTS_EXTRACTED_FROM_LATEST_LOG', severity: 'ATTENTION',
+    title: 'Open or deferred items appear in the latest maintenance log',
+    message: 'The latest uploaded maintenance log contains entries marked open, deferred or outstanding. These entries need reconciliation with the operator’s current defect register and approved MEL.',
+    action_required: 'Confirm each extracted item’s current status, MEL reference, rectification interval and operational restrictions with maintenance control.',
+    evidence_refs: latestMaintenanceLog?.id ? [String(latestMaintenanceLog.id)] : [],
+  });
+  if (unclassifiedLogEntries.length) add({
+    code: 'MAINTENANCE_LOG_ENTRIES_NEED_STATUS_CONFIRMATION', severity: 'ATTENTION',
+    title: 'Maintenance log entries need status confirmation',
+    message: 'The latest maintenance log contains technical entries whose current rectification status could not be determined from the extracted fields. The system has not assumed that they are open or closed.',
+    action_required: 'Have maintenance control confirm the current status of these entries and update the defect register where applicable.',
+    evidence_refs: latestMaintenanceLog?.id ? [String(latestMaintenanceLog.id)] : [],
   });
 
   const melText = JSON.stringify(latestMel || {});
@@ -323,10 +371,10 @@ export async function assessMissionIntelligence(params: {
     evidence_refs: [],
   });
 
+  const iceTerms = ['anti-ice', 'anti ice', 'de-ice', 'deice', 'ice protection', 'pitot heat', 'windshield heat', 'wing heat', 'engine inlet heat'];
   const iceDefect = openRecords.find((record: any) =>
-    includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''} ${JSON.stringify(record.operational_restrictions || {})}`,
-      ['anti-ice', 'anti ice', 'de-ice', 'deice', 'ice protection', 'pitot heat', 'windshield heat', 'wing heat', 'engine inlet heat']),
-  );
+    includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''} ${JSON.stringify(record.operational_restrictions || {})}`, iceTerms),
+  ) || explicitlyOpenLogEntries.find((record) => includesAny(recordText(record), iceTerms));
   if (icingPoints.length && iceDefect) add({
     code: 'WEATHER_MEL_ICE_PROTECTION_INTERSECTION', severity: 'CRITICAL_REVIEW',
     title: 'Weather indicator intersects with an open ice-protection defect',
@@ -335,9 +383,10 @@ export async function assessMissionIntelligence(params: {
     evidence_refs: [String(iceDefect.id), ...(latestMel ? [String(latestMel.id)] : [])],
   });
 
+  const tyreTerms = ['tyre', 'tire', 'brake', 'landing gear', 'anti skid', 'anti-skid'];
   const tyreDefect = openRecords.find((record: any) =>
-    includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''}`, ['tyre', 'tire', 'brake', 'landing gear', 'anti skid', 'anti-skid']),
-  );
+    includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''}`, tyreTerms),
+  ) || explicitlyOpenLogEntries.find((record) => includesAny(recordText(record), tyreTerms));
   if ((snowPoints.length || coldWetPoints.length) && tyreDefect) add({
     code: 'WEATHER_MAINTENANCE_GROUND_HANDLING_INTERSECTION', severity: 'CRITICAL_REVIEW',
     title: 'Weather indicator intersects with an open landing-gear or braking item',
@@ -365,6 +414,8 @@ export async function assessMissionIntelligence(params: {
     latest_maintenance_log: latestMaintenanceLog,
     latest_maintenance_release: latestMaintenanceRelease,
     open_records: openRecords,
+    extracted_latest_log_entries: extractedLogEntries,
+    explicitly_open_log_entries: explicitlyOpenLogEntries,
     latest_maintenance_record_at: maintenanceRecords[0]?.opened_at || null,
     evidence_status: {
       mel_on_file: Boolean(latestMel),
