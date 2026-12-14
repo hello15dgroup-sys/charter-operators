@@ -539,7 +539,7 @@ export function runDeterministicValidation(
   const strictDateFields = (requirement.required_fields || []).filter((field) => field === 'issue_date' || field === 'expiry_date');
   for (const dateField of strictDateFields) {
     const value = dateField === 'issue_date' ? f.issue_date : f.expiry_date;
-    if (value && !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) {
+    if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
       return {
         documentStatus: 'REVIEW_REQUIRED',
         validationDecision: 'REVIEW_REQUIRED',
