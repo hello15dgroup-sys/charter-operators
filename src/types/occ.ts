@@ -486,7 +486,13 @@ export interface FinancialAccountApplication {
   status: string;
   manual_provisioning?: boolean;
   external_provider_ref: string | null;
+  issued_account_number?: string | null;
   issued_account_number_masked: string | null;
+  issued_account_name?: string | null;
+  issued_bank_name?: string | null;
+  issued_bank_code?: string | null;
+  issued_swift_bic?: string | null;
+  issued_iban?: string | null;
   issued_bank_or_network: string | null;
   issued_at: string | null;
   rejection_reason: string | null;
