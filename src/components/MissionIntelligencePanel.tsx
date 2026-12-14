@@ -97,6 +97,12 @@ export const MissionIntelligencePanel: React.FC<MissionIntelligencePanelProps> =
     }
   };
 
+  const routeSnapshot = assessment?.route as {
+    departure?: { code?: string };
+    destination?: { code?: string };
+  } | undefined;
+  const weatherStatus = String((assessment?.weather as Record<string, unknown> | undefined)?.provider_status || 'NOT_ASSESSED');
+
   const assessmentTone = assessment?.assessment_status === 'CRITICAL_REVIEW'
     ? 'text-rose-300 border-rose-400/25'
     : assessment?.assessment_status === 'ATTENTION' || assessment?.assessment_status === 'DATA_INCOMPLETE'
@@ -131,7 +137,10 @@ export const MissionIntelligencePanel: React.FC<MissionIntelligencePanelProps> =
             <span className="text-[10px] text-[#9E9CB5]">{new Date(assessment.assessed_at).toLocaleString()}</span>
           </div>
           <div className="text-[11px] text-[#B4B2C8]">
-            Aircraft {assessment.aircraft?.registration || '—'} · {assessment.findings?.length || 0} finding(s)
+            Aircraft {assessment.aircraft?.registration || '—'} · {routeSnapshot?.departure?.code || '—'} → {routeSnapshot?.destination?.code || '—'}
+          </div>
+          <div className="text-[10px] text-[#9E9CB5]">
+            Weather data: {weatherStatus.replaceAll('_', ' ')} · {assessment.findings?.length || 0} finding(s)
           </div>
           {assessment.findings?.length ? (
             <div className="space-y-2">
