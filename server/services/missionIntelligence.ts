@@ -506,6 +506,43 @@ export async function assessMissionIntelligence(params: {
     action_required: 'Have the operator’s maintenance department review the aircraft status and update the maintenance record.',
     evidence_refs: [],
   });
+  const serviceabilityStatus = String(maintenanceStatus?.serviceability_status || '').toUpperCase();
+  if (serviceabilityStatus === 'UNSERVICEABLE') add({
+    code: 'AIRCRAFT_RECORDED_UNSERVICEABLE',
+    severity: 'CRITICAL_REVIEW',
+    title: 'Aircraft maintenance register records the aircraft as unserviceable',
+    message: 'The authoritative maintenance status register currently records this aircraft as UNSERVICEABLE.',
+    action_required: 'Do not treat this assessment as clearance. Refer the aircraft to the operator’s authorised maintenance control for rectification and formal status update.',
+    evidence_refs: [],
+  });
+  else if (serviceabilityStatus && !['SERVICEABLE', 'SERVICEABLE_WITH_LIMITATIONS', 'MAINTENANCE_READY'].includes(serviceabilityStatus)) add({
+    code: 'AIRCRAFT_SERVICEABILITY_STATUS_REQUIRES_REVIEW',
+    severity: 'ATTENTION',
+    title: 'Aircraft serviceability status needs review',
+    message: `The maintenance status register reports ${serviceabilityStatus}.`,
+    action_required: 'Have maintenance control confirm the current serviceability state and any applicable limitations.',
+    evidence_refs: [],
+  });
+  if (Number(maintenanceStatus?.open_defect_count || 0) > openRecords.length) add({
+    code: 'MAINTENANCE_DEFECT_REGISTER_COUNT_MISMATCH',
+    severity: 'ATTENTION',
+    title: 'Maintenance defect count does not reconcile',
+    message: 'The maintenance status summary reports more open defects than the detailed maintenance records returned for this aircraft.',
+    action_required: 'Reconcile the maintenance status summary with the detailed defect register before relying on this assessment.',
+    evidence_refs: [],
+  });
+  const nextInspectionDueAt = safeDate(maintenanceStatus?.next_inspection_due_at);
+  const nextInspectionDueHours = Number(maintenanceStatus?.next_inspection_due_hours);
+  if ((nextInspectionDueAt && departureInstant && nextInspectionDueAt <= departureInstant) ||
+    (Number.isFinite(nextInspectionDueHours) && nextInspectionDueHours > 0 &&
+      Number(maintenanceStatus?.current_flight_hours || 0) >= nextInspectionDueHours)) add({
+    code: 'NEXT_INSPECTION_LIMIT_REACHED',
+    severity: 'CRITICAL_REVIEW',
+    title: 'Next inspection may be due before the mission',
+    message: 'The aircraft maintenance status indicates that a scheduled inspection time or flight-hour limit may be reached by the planned departure.',
+    action_required: 'Ask maintenance control to confirm the applicable inspection interval, projected flight hours and maintenance disposition before the mission.',
+    evidence_refs: [],
+  });
   if (maintenanceStatus?.overdue_maintenance === true) add({
     code: 'OVERDUE_MAINTENANCE_RECORDED', severity: 'CRITICAL_REVIEW',
     title: 'Overdue maintenance is recorded',
