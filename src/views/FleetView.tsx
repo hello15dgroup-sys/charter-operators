@@ -93,6 +93,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
   // Maintenance Release form state
   const [maintAircraftId, setMaintAircraftId] = useState<string | null>(null);
+  const [maintDocType, setMaintDocType] = useState('MAINTENANCE_RELEASE');
   const [maintRef, setMaintRef] = useState('CRS-PART145-2026-901');
   const [maintExpiry, setMaintExpiry] = useState('2027-06-01');
   const [maintNotes, setMaintNotes] = useState(
@@ -331,6 +332,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       disabled={!allowMaint || !canSubmitMaint}
                       onClick={() => {
                         setMaintAircraftId(maintAircraftId === ac.id ? null : ac.id);
+                        setMaintDocType('MAINTENANCE_RELEASE');
                         setMaintFile(null);
                         setMaintFileError(null);
                       }}
@@ -456,33 +458,53 @@ export const FleetView: React.FC<FleetViewProps> = ({
                   </div>
                 )}
 
-                {/* Maintenance Release Upload Drawer */}
+                {/* Aircraft Maintenance Evidence Drawer */}
                 {maintAircraftId === ac.id && (
-                  <div className="pt-3 border-t border-white/10 space-y-2.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div className="pt-3 border-t border-white/10 space-y-3">
+                    <div className="text-xs font-medium text-white">
+                      Maintenance evidence for {ac.registration}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                      <select
+                        value={maintDocType}
+                        onChange={(e) => {
+                          setMaintDocType(e.target.value);
+                          setMaintFile(null);
+                          setMaintFileError(null);
+                        }}
+                        className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+                      >
+                        <option value="MAINTENANCE_RELEASE">Maintenance release / CRS</option>
+                        <option value="AIRCRAFT_MEL">Approved aircraft MEL</option>
+                        <option value="LATEST_MAINTENANCE_LOG">Latest maintenance log</option>
+                        <option value="DEFERRED_DEFECT_REGISTER">Deferred defect register (if separate)</option>
+                      </select>
                       <input
                         value={maintRef}
                         onChange={(e) => setMaintRef(e.target.value)}
-                        placeholder="Maintenance release number"
+                        placeholder="Reference / revision (optional)"
                         className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular"
                       />
-                      <input
-                        type="date"
-                        value={maintExpiry}
-                        onChange={(e) => setMaintExpiry(e.target.value)}
-                        className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-                      />
+                      {maintDocType === 'MAINTENANCE_RELEASE' && (
+                        <input
+                          type="date"
+                          value={maintExpiry}
+                          onChange={(e) => setMaintExpiry(e.target.value)}
+                          className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+                          aria-label="Next inspection due"
+                        />
+                      )}
                       <input
                         value={maintNotes}
                         onChange={(e) => setMaintNotes(e.target.value)}
-                        placeholder="Inspection summary"
+                        placeholder="Short note for the reviewer (optional)"
                         className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
                       />
                       <label className="bg-[#09090D] border border-dashed border-white/20 rounded-xl px-3 py-2 text-xs text-[#B4B2C8] cursor-pointer hover:border-sky-400/50 flex items-center justify-between gap-2">
                         <span className="truncate">
                           {maintFile
                             ? `${maintFile.name} (${formatFileSize(maintFile.size)})`
-                            : 'Attach CRS file (optional)'}
+                            : 'Choose PDF/image evidence...'}
                         </span>
                         <FileUp className="w-3.5 h-3.5 text-sky-300 shrink-0" />
                         <input
@@ -490,9 +512,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
                           accept=".pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
                           className="hidden"
                           onChange={(e) => {
-                            const f = e.target.files?.[0] || null;
-                            setMaintFile(f);
-                            setMaintFileError(f ? validateDocumentFileSelection(f) : null);
+                            const file = e.target.files?.[0] || null;
+                            setMaintFile(file);
+                            setMaintFileError(file ? validateDocumentFileSelection(file) : null);
                           }}
                         />
                       </label>
@@ -500,25 +522,31 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       {maintFileError ? (
                         <span className="text-xs text-rose-300">{maintFileError}</span>
+                      ) : maintDocType === 'MAINTENANCE_RELEASE' && !maintFile ? (
+                        <span className="text-[11px] text-amber-200">
+                          No file attached: this records a maintenance status update only and will not satisfy the maintenance release evidence requirement in Mission Intelligence.
+                        </span>
                       ) : (
                         <span className="text-[11px] text-[#9E9CB5]">
-                          Uploading a release certificate places the aircraft into clearance review — it never auto-releases service status.
+                          Upload the current approved MEL and the latest maintenance log once. They remain on the aircraft record and are reused for later missions; upload again when the department issues a new revision or log.
                         </span>
                       )}
                       <LiquidGlassButton
                         mode="blue"
-                        disabled={uploadingMaint || Boolean(maintFileError)}
+                        disabled={uploadingMaint || Boolean(maintFileError) || (!maintFile && maintDocType !== 'MAINTENANCE_RELEASE')}
                         onClick={async () => {
                           setUploadingMaint(true);
                           try {
                             if (maintFile) {
                               const fd = new FormData();
                               fd.append('file', maintFile);
-                              fd.append('declared_doc_type', 'MAINTENANCE_RELEASE');
-                              fd.append('release_ref', maintRef);
-                              fd.append('document_number', maintRef);
-                              fd.append('next_inspection_due', maintExpiry);
-                              fd.append('expires_at', maintExpiry);
+                              fd.append('declared_doc_type', maintDocType);
+                              if (maintRef.trim()) fd.append('document_number', maintRef.trim());
+                              if (maintDocType === 'MAINTENANCE_RELEASE') {
+                                fd.append('release_ref', maintRef);
+                                fd.append('next_inspection_due', maintExpiry);
+                                fd.append('expires_at', maintExpiry);
+                              }
                               fd.append('notes', maintNotes);
                               await onUploadMaintenanceFile(ac.id, fd);
                             } else {
@@ -538,10 +566,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         {uploadingMaint ? (
                           <>
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>We are reading your document...</span>
+                            <span>Reviewing document...</span>
                           </>
                         ) : (
-                          <span>Submit for clearance</span>
+                          <span>{maintFile ? 'Submit maintenance evidence' : 'Record status update only'}</span>
                         )}
                       </LiquidGlassButton>
                     </div>

@@ -239,9 +239,9 @@ export interface AccessCodeRecord {
   redeemed_at: string | null;
   redeemed_by_email: string | null;
   organisation_id: string | null;
+  orm_operator_id?: string | null;
   source?: 'CONTROL_DESK' | 'SUPABASE_OPERATOR_ACCESS_CODES';
   external_row_id?: string | null;
-  orm_operator_id?: string | null;
 }
 
 export interface OperatorUser {
@@ -302,8 +302,8 @@ export interface RouteClassification {
 
 export interface OrganisationProfile {
   id: string;
-  orm_operator_id?: string | null;
   uuid: string;
+  orm_operator_id?: string | null;
   legal_name: string;
   trading_name: string;
   registration_number: string;
@@ -474,6 +474,9 @@ export interface OperatorDocument {
     | 'AIRCRAFT_REGISTRATION_CERT'
     | 'RADIO_LICENCE'
     | 'MAINTENANCE_RELEASE'
+    | 'AIRCRAFT_MEL'
+    | 'LATEST_MAINTENANCE_LOG'
+    | 'DEFERRED_DEFECT_REGISTER'
     | 'NOISE_CERTIFICATE'
     | 'DANGEROUS_GOODS_APPROVAL';
   title: string;
@@ -741,6 +744,8 @@ export interface MissionEvidenceItem {
     | 'FLIGHT_PLAN_FILING'
     | 'OVERFLIGHT_PERMIT'
     | 'LANDING_PERMIT'
+    | 'SLOT_CONFIRMATION'
+    | 'GROUND_HANDLING_CONFIRMATION'
     | 'FUEL_RELEASE'
     | 'PASSENGER_MANIFEST'
     | 'LOADSHEET'
