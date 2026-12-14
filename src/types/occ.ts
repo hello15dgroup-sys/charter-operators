@@ -26,6 +26,9 @@ export interface SandboxPersona {
   email: string;
   role: OperatorRole;
   organisation_id: string;
+  orm_operator_uuid?: string | null;
+  orm_operator_code?: string | null;
+  orm_identity_linked?: boolean;
   organisation_name: string;
   standing: string;
 }
