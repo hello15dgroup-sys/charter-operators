@@ -28,6 +28,10 @@ html_handling = "auto-trailing-slash"
 not_found_handling = "single-page-application"
 run_worker_first = ["/v1/*", "/api/*"]
 
+[[services]]
+binding = "DOCUMENT_INTELLIGENCE"
+service = "document-api"
+
 [durable_objects]
 bindings = []
 
@@ -44,7 +48,6 @@ SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
 SUPABASE_STORAGE_BUCKET = "occ-documents"
 VITE_SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
 VITE_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_fmCwwyGOguTjtD7z0CO62Q_6yVE_XDh"
-DOC_INTELLIGENCE_WORKER_URL = "https://document-api.15dwingsltd.workers.dev"
 GAS_MAIL_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxY9oQOJRkcKYVzqLo7TKEZsrisXp6qn6Iu6tVHs6ozPmy2JJE6-QsPeic4TQWmvG8Lzg/exec"
 AIRFIELD_WORKER_URL = ""
 ALLOW_SANDBOX_MODE = "false"
@@ -59,7 +62,6 @@ SUPABASE_URL = ""
 SUPABASE_STORAGE_BUCKET = "occ-documents-preview"
 VITE_SUPABASE_URL = ""
 VITE_SUPABASE_PUBLISHABLE_KEY = ""
-DOC_INTELLIGENCE_WORKER_URL = ""
 AIRFIELD_WORKER_URL = ""
 ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"
