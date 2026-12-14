@@ -332,6 +332,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       disabled={!allowMaint || !canSubmitMaint}
                       onClick={() => {
                         setMaintAircraftId(maintAircraftId === ac.id ? null : ac.id);
+                        setMaintDocType('MAINTENANCE_RELEASE');
                         setMaintFile(null);
                         setMaintFileError(null);
                       }}
