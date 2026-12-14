@@ -68,7 +68,15 @@ async function getOpenMeteoPoint(
   longitude: number,
   targetDate: string,
 ): Promise<WeatherPoint> {
+  const apiKey = String(process.env.OPEN_METEO_API_KEY || '').trim();
+  if (!apiKey) {
+    return {
+      label, latitude, longitude, forecast: null,
+      error: 'Commercial Open-Meteo API key is not configured. Forecast data has not been requested.',
+    };
+  }
   const params = new URLSearchParams({
+    apikey: apiKey,
     latitude: String(latitude),
     longitude: String(longitude),
     start_date: targetDate,
@@ -87,7 +95,7 @@ async function getOpenMeteoPoint(
     timezone: 'UTC',
   });
   try {
-    const payload = await fetchJson(`https://api.open-meteo.com/v1/forecast?${params.toString()}`);
+    const payload = await fetchJson(`https://customer-api.open-meteo.com/v1/forecast?${params.toString()}`);
     const hourly = payload?.hourly || {};
     const times: string[] = Array.isArray(hourly.time) ? hourly.time : [];
     const pressureLevels = [850, 700, 600, 500, 400, 300, 250, 200, 150];
@@ -871,7 +879,7 @@ export async function assessMissionIntelligence(params: {
     crew_snapshot: crewSnapshot,
     findings,
     source_metadata: {
-      weather_sources: ['Open-Meteo Forecast API', 'NOAA Aviation Weather Center METAR/TAF API'],
+      weather_sources: ['Open-Meteo Commercial Forecast API (customer endpoint; CC BY 4.0 attribution)', 'NOAA Aviation Weather Center METAR/TAF API'],
       weather_assessed_at: now,
       scheduled_checkpoint: params.checkpoint || null,
       eligibility_snapshot: eligibilitySnapshot,
