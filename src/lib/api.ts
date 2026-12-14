@@ -49,12 +49,14 @@ export class ApiError extends Error {
   status: number;
   code: string;
   requestId?: string;
+  endpoint?: string;
 
-  constructor(status: number, code: string, message: string, requestId?: string) {
+  constructor(status: number, code: string, message: string, requestId?: string, endpoint?: string) {
     super(message);
     this.status = status;
     this.code = code;
     this.requestId = requestId;
+    this.endpoint = endpoint;
   }
 }
 
@@ -65,31 +67,55 @@ interface MasterResponse<T> {
   meta?: { request_id: string; timestamp: string };
 }
 
+async function readApiEnvelope<T>(res: Response, endpoint: string, operation: string): Promise<T> {
+  const responseText = await res.text();
+  let payload: MasterResponse<T>;
+  try {
+    payload = JSON.parse(responseText) as MasterResponse<T>;
+  } catch {
+    throw new ApiError(
+      res.status,
+      'UNEXPECTED_SERVER_RESPONSE',
+      `${operation} received HTTP ${res.status} from ${endpoint}, but the server did not return JSON. Check the Worker route and deployment version.`,
+      undefined,
+      endpoint,
+    );
+  }
+
+  if (!res.ok || payload.success === false) {
+    throw new ApiError(
+      res.status,
+      payload.error?.code || 'REQUEST_FAILED',
+      payload.error?.message || `${operation} failed (${res.status}) at ${endpoint}.`,
+      payload.meta?.request_id,
+      endpoint,
+    );
+  }
+
+  if (payload.success !== true || !Object.prototype.hasOwnProperty.call(payload, 'data')) {
+    throw new ApiError(
+      res.status,
+      'UNEXPECTED_SERVER_RESPONSE',
+      `${operation} received HTTP ${res.status} from ${endpoint}, but the response did not contain the required { success: true, data } API envelope.`,
+      payload.meta?.request_id,
+      endpoint,
+    );
+  }
+
+  return payload.data as T;
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const endpoint = `/v1/operator${path}`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
   };
 
-  if (memoryBearerToken) {
-    headers['Authorization'] = `Bearer ${memoryBearerToken}`;
-  }
+  if (memoryBearerToken) headers['Authorization'] = `Bearer ${memoryBearerToken}`;
 
-  const res = await fetch(`/v1/operator${path}`, {
-    ...options,
-    headers,
-  });
-
-  const payload = (await res.json().catch(() => ({}))) as MasterResponse<T>;
-  if (!res.ok || payload.success === false) {
-    throw new ApiError(
-      res.status,
-      payload.error?.code || 'REQUEST_FAILED',
-      payload.error?.message || `Request failed (${res.status})`,
-      payload.meta?.request_id,
-    );
-  }
-  return payload.data as T;
+  const res = await fetch(endpoint, { ...options, headers });
+  return readApiEnvelope<T>(res, endpoint, 'Operator API request');
 }
 
 async function requestMultipart<T>(
@@ -97,57 +123,25 @@ async function requestMultipart<T>(
   formData: FormData,
   idempotencyKey?: string,
 ): Promise<T> {
+  const endpoint = `/v1/operator${path}`;
   const headers: Record<string, string> = {};
-  if (memoryBearerToken) {
-    headers['Authorization'] = `Bearer ${memoryBearerToken}`;
-  }
-  if (idempotencyKey) {
-    headers['Idempotency-Key'] = idempotencyKey;
-  }
+  if (memoryBearerToken) headers['Authorization'] = `Bearer ${memoryBearerToken}`;
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
-  const res = await fetch(`/v1/operator${path}`, {
-    method: 'POST',
-    headers,
-    body: formData,
-  });
-
-  const payload = (await res.json().catch(() => ({}))) as MasterResponse<T>;
-  if (!res.ok || payload.success === false) {
-    throw new ApiError(
-      res.status,
-      payload.error?.code || 'UPLOAD_FAILED',
-      payload.error?.message || `Upload failed (${res.status})`,
-      payload.meta?.request_id,
-    );
-  }
-  return payload.data as T;
+  const res = await fetch(endpoint, { method: 'POST', headers, body: formData });
+  return readApiEnvelope<T>(res, endpoint, 'Operator document upload');
 }
 
 async function requestAdmin<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const endpoint = `/v1/admin${path}`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
   };
+  if (memoryBearerToken) headers['Authorization'] = `Bearer ${memoryBearerToken}`;
 
-  if (memoryBearerToken) {
-    headers['Authorization'] = `Bearer ${memoryBearerToken}`;
-  }
-
-  const res = await fetch(`/v1/admin${path}`, {
-    ...options,
-    headers,
-  });
-
-  const payload = (await res.json().catch(() => ({}))) as MasterResponse<T>;
-  if (!res.ok || payload.success === false) {
-    throw new ApiError(
-      res.status,
-      payload.error?.code || 'ADMIN_REQUEST_FAILED',
-      payload.error?.message || `Admin request failed (${res.status})`,
-      payload.meta?.request_id,
-    );
-  }
-  return payload.data as T;
+  const res = await fetch(endpoint, { ...options, headers });
+  return readApiEnvelope<T>(res, endpoint, 'Admin API request');
 }
 
 export const occApi = {
