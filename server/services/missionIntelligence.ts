@@ -403,6 +403,15 @@ export async function assessMissionIntelligence(params: {
     note: 'Crew names are matched to the operator personnel register. Credentials are evidence checks, not a substitute for operator crew assignment and licensing review.',
   };
 
+  const passengerManifest = (mission.evidence || []).find((item) => item.evidence_type === 'PASSENGER_MANIFEST');
+  if (mission.passenger_count > 0 && (!passengerManifest || !['ACCEPTED', 'VERIFIED'].includes(String(passengerManifest.status).toUpperCase()))) add({
+    code: 'PASSENGER_MANIFEST_REQUIRES_CONFIRMATION',
+    severity: 'ATTENTION',
+    title: 'Passenger manifest needs confirmation',
+    message: 'This mission has passengers, but an accepted passenger manifest is not available in the mission evidence register.',
+    action_required: 'Provide the passenger manifest in the operator’s approved format and confirm that names and travel details match the mission and applicable border requirements.',
+    evidence_refs: passengerManifest?.id ? [String(passengerManifest.id)] : [],
+  });
   if (!crewManifest || !crewNames.length) add({
     code: 'CREW_MANIFEST_NOT_CONFIRMED', severity: 'ATTENTION',
     title: 'Mission crew manifest needs confirmation',
