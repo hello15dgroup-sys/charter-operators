@@ -114,10 +114,22 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
     products.find((p) => p.product_id === selectedProductId) || products[0] || null;
 
   const [showNewDest, setShowNewDest] = useState(false);
-  const [destType, setDestType] = useState('BANK_ACCOUNT');
-  const [destLabel, setDestLabel] = useState('Corporate Settlement Account');
-  const [destIdentifier, setDestIdentifier] = useState('GB29NWBK60161331926819');
-  const [destBeneficiary] = useState(kyc.data.legal_entity_name);
+  const [destType, setDestType] = useState<'BANK_ACCOUNT' | 'STABLECOIN_DVA'>('BANK_ACCOUNT');
+  const [destLabel, setDestLabel] = useState('');
+  const [destCurrency, setDestCurrency] = useState('NGN');
+  const [destBeneficiary, setDestBeneficiary] = useState(kyc.data.legal_entity_name || '');
+  const [destCountry, setDestCountry] = useState(kyc.data.jurisdiction_code || 'NG');
+  const [transferRail, setTransferRail] = useState<'LOCAL' | 'SWIFT_WIRE'>('LOCAL');
+  const [bankName, setBankName] = useState('');
+  const [bankCode, setBankCode] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [swiftBic, setSwiftBic] = useState('');
+  const [iban, setIban] = useState('');
+  const [bankAddress, setBankAddress] = useState('');
+  const [branchName, setBranchName] = useState('');
+  const [routingNumber, setRoutingNumber] = useState('');
+  const [walletAddress, setWalletAddress] = useState('');
+  const [networkName, setNetworkName] = useState('');
 
   const verifiedDestinations = destinations.filter((d) => d.status === 'VERIFIED');
   const [wdDestId, setWdDestId] = useState(verifiedDestinations[0]?.data.id || '');
@@ -510,14 +522,8 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
                         ? 'Your financial account is ready.'
                         : 'Your account application is being processed.')}
                   </div>
-                  {['PROVIDER_REVIEW', 'PROVIDER_PENDING', 'SUBMITTED'].includes(env.status) && (
-                    <LiquidGlassButton
-                      mode="emerald"
-                      size="xs"
-                      onClick={() => onSimulateWebhook('DVA_PROVIDER_ISSUE_ACCOUNT', acc.id)}
-                    >
-                      Simulate Account Issued
-                    </LiquidGlassButton>
+                  {acc.manual_provisioning && ['SUBMITTED','PROVIDER_REVIEW','APPROVED'].includes(env.status) && (
+                    <div className="text-[10px] text-amber-200">Awaiting manual provider provisioning by 15D Finance Ops. No account number is issued yet.</div>
                   )}
                 </NeoInset>
               );
@@ -532,10 +538,10 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
           <div>
             <h3 className="font-display-syncopate text-xs sm:text-sm text-white flex items-center gap-2">
               <Landmark className="w-4 h-4 text-sky-300" />
-              <span>Verified Bank &amp; Payment Details</span>
+              <span>Bank &amp; Payment Destinations</span>
             </h3>
             <p className="text-xs text-[#9E9CB5] mt-0.5">
-              Only confirmed bank or payment accounts can receive withdrawals.
+Add local bank, SWIFT wire or stablecoin receiving details. Every new destination is manually reviewed before it can receive a withdrawal.
             </p>
           </div>
           <LiquidGlassButton
@@ -549,47 +555,101 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
         </div>
 
         {showNewDest && (
-          <NeoInset className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <select
-              value={destType}
-              onChange={(e) => setDestType(e.target.value)}
-              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-            >
-              <option value="BANK_ACCOUNT">Bank account</option>
-              <option value="NGN_DVA">Local settlement account</option>
-              <option value="FIAT_DVA">International account</option>
-              <option value="STABLECOIN_DVA">Digital currency wallet</option>
-            </select>
-            <input
-              value={destLabel}
-              onChange={(e) => setDestLabel(e.target.value)}
-              placeholder="Account nickname"
-              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-            />
-            <input
-              value={destIdentifier}
-              onChange={(e) => setDestIdentifier(e.target.value)}
-              placeholder="IBAN / Account / Wallet"
-              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular"
-            />
-            <LiquidGlassButton
-              mode="blue"
-              onClick={async () => {
-                await onRegisterDestination({
-                  destination_type: destType,
-                  label: destLabel,
-                  provider_code: destType === 'STABLECOIN_DVA' ? 'CIRCLE_CORP' : 'SWIFT_WIRE',
-                  currency: 'USD',
-                  asset: destType === 'STABLECOIN_DVA' ? 'USDC' : 'USD',
-                  network: destType === 'STABLECOIN_DVA' ? 'BASE' : 'SWIFT',
-                  account_identifier: destIdentifier,
-                  beneficiary_name: destBeneficiary,
-                });
-                setShowNewDest(false);
-              }}
-            >
-              Save account
-            </LiquidGlassButton>
+          <NeoInset className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <select value={destType} onChange={(e) => setDestType(e.target.value as 'BANK_ACCOUNT' | 'STABLECOIN_DVA')}
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                <option value="BANK_ACCOUNT">Bank beneficiary account</option>
+                <option value="STABLECOIN_DVA">Stablecoin receiving wallet</option>
+              </select>
+              <input value={destLabel} onChange={(e) => setDestLabel(e.target.value)} placeholder="Account nickname (optional)"
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white" />
+              <input value={destBeneficiary} onChange={(e) => setDestBeneficiary(e.target.value)} placeholder="Beneficiary / account holder name"
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white" />
+              <input value={destCountry} onChange={(e) => setDestCountry(e.target.value.toUpperCase())} maxLength={2} placeholder="Country code (e.g. NG)"
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular" />
+              {destType === 'BANK_ACCOUNT' ? (
+                <>
+                  <select value={destCurrency} onChange={(e) => {
+                    const next = e.target.value;
+                    setDestCurrency(next);
+                    setTransferRail(next === 'NGN' ? 'LOCAL' : 'SWIFT_WIRE');
+                  }} className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                    <option value="NGN">NGN — Nigerian Naira</option>
+                    <option value="USD">USD — US Dollar</option>
+                  </select>
+                  <select value={transferRail} onChange={(e) => setTransferRail(e.target.value as 'LOCAL' | 'SWIFT_WIRE')}
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                    <option value="LOCAL">Local bank transfer</option>
+                    <option value="SWIFT_WIRE">International SWIFT wire</option>
+                  </select>
+                  <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="Bank name"
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white" />
+                  <input value={bankCode} onChange={(e) => setBankCode(e.target.value)} placeholder="Bank code (required for NGN)"
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular" />
+                  <input value={accountNumber} onChange={(e) => setAccountNumber(e.target.value.replace(/\s/g,''))} placeholder="Account number"
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular" />
+                  <input value={swiftBic} onChange={(e) => setSwiftBic(e.target.value.toUpperCase())} placeholder="SWIFT / BIC (required for wire)"
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular" />
+                  <input value={iban} onChange={(e) => setIban(e.target.value.toUpperCase())} placeholder="IBAN (if applicable)"
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular" />
+                  <input value={bankAddress} onChange={(e) => setBankAddress(e.target.value)} placeholder="Bank address (required for wire)"
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white" />
+                  <input value={branchName} onChange={(e) => setBranchName(e.target.value)} placeholder="Branch (optional)"
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white" />
+                  <input value={routingNumber} onChange={(e) => setRoutingNumber(e.target.value)} placeholder="Routing / sort code (if applicable)"
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular" />
+                </>
+              ) : (
+                <>
+                  <select value={destCurrency} onChange={(e) => setDestCurrency(e.target.value)}
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                    <option value="USDC">USDC</option>
+                    <option value="USDT">USDT</option>
+                  </select>
+                  <input value={networkName} onChange={(e) => setNetworkName(e.target.value)} placeholder="Blockchain network (e.g. Ethereum, Base)"
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white" />
+                  <input value={walletAddress} onChange={(e) => setWalletAddress(e.target.value.trim())} placeholder="Receiving wallet address"
+                    className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular" />
+                </>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-[10px] text-[#9E9CB5] max-w-2xl">
+                Bank account numbers, IBAN and routing details are encrypted before storage. New bank and wallet destinations remain pending until 15D Finance Ops completes manual verification. Stablecoin networks are not enabled for transfers merely because an address is submitted.
+              </p>
+              <LiquidGlassButton mode="blue"
+                disabled={!destBeneficiary.trim() || !/^[A-Z]{2}$/.test(destCountry)
+                  || (destType === 'BANK_ACCOUNT' && (!bankName.trim() || !/^\d{6,34}$/.test(accountNumber)
+                    || (destCurrency === 'NGN' && (!/^\d{10}$/.test(accountNumber) || !bankCode.trim()))
+                    || (transferRail === 'SWIFT_WIRE' && (!/^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(swiftBic) || !bankAddress.trim()))))
+                  || (destType === 'STABLECOIN_DVA' && (!networkName.trim() || !walletAddress.trim()))}
+                onClick={async () => {
+                  await onRegisterDestination({
+                    destination_type: destType,
+                    label: destLabel,
+                    currency: destCurrency,
+                    asset: destCurrency,
+                    beneficiary_name: destBeneficiary,
+                    jurisdiction_code: destCountry,
+                    transfer_rail: transferRail,
+                    bank_name: bankName,
+                    bank_code: bankCode,
+                    account_number: accountNumber,
+                    swift_bic: swiftBic,
+                    iban,
+                    bank_address: bankAddress,
+                    branch_name: branchName,
+                    routing_number: routingNumber,
+                    wallet_address: walletAddress,
+                    network_name: networkName,
+                  });
+                  setShowNewDest(false);
+                  setAccountNumber(''); setIban(''); setWalletAddress('');
+                }}>
+                Save securely for manual review
+              </LiquidGlassButton>
+            </div>
           </NeoInset>
         )}
 
@@ -620,18 +680,10 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
                       size="xs"
                       onClick={() => onVerifyDestination(d.id)}
                     >
-                      Verify account
+                      Submit for manual review
                     </LiquidGlassButton>
                   )}
-                  {env.status === 'VERIFICATION_PENDING' && (
-                    <LiquidGlassButton
-                      mode="emerald"
-                      size="xs"
-                      onClick={() => onSimulateWebhook('DESTINATION_PROVIDER_VERIFY', d.id)}
-                    >
-                      Simulate Account Verified
-                    </LiquidGlassButton>
-                  )}
+                  {d.review_requested && <span className="text-[10px] text-amber-200">Awaiting 15D Finance Ops review</span>}
                 </div>
               </NeoInset>
             );
