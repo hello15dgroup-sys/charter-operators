@@ -1,0 +1,473 @@
+import type { MissionEngagement, AircraftRecord } from '../types.ts';
+import { getSupabaseAdmin } from './supabase.ts';
+import { resolveAirportByCode } from './airfields.ts';
+
+type FindingSeverity = 'INFO' | 'ATTENTION' | 'CRITICAL_REVIEW';
+type MissionFinding = {
+  code: string;
+  severity: FindingSeverity;
+  title: string;
+  message: string;
+  action_required: string | null;
+  evidence_refs: string[];
+};
+
+type WeatherPoint = {
+  label: string;
+  latitude: number;
+  longitude: number;
+  forecast: Record<string, unknown> | null;
+  error?: string;
+};
+
+const WEATHER_CACHE = new Map<string, { expiresAt: number; value: unknown }>();
+const WEATHER_CACHE_TTL_MS = 8 * 60 * 1000;
+const WEATHER_TIMEOUT_MS = 9000;
+
+async function fetchJson(url: string): Promise<any> {
+  const cached = WEATHER_CACHE.get(url);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), WEATHER_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': '15D-Wings-OCC-Mission-Intelligence/1.0' },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`Weather provider returned HTTP ${response.status}`);
+    const value = await response.json();
+    WEATHER_CACHE.set(url, { expiresAt: Date.now() + WEATHER_CACHE_TTL_MS, value });
+    return value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function safeDate(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+function missionDepartureDate(mission: MissionEngagement): string | null {
+  const raw = mission.operating_window_start || mission.departure_date;
+  const parsed = safeDate(raw);
+  if (parsed) return parsed.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(mission.departure_date) ? mission.departure_date : null;
+}
+
+function midpoint(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
+  return { lat: (a.lat + b.lat) / 2, lon: (a.lon + b.lon) / 2 };
+}
+
+async function getOpenMeteoPoint(
+  label: string,
+  latitude: number,
+  longitude: number,
+  targetDate: string,
+): Promise<WeatherPoint> {
+  const params = new URLSearchParams({
+    latitude: String(latitude),
+    longitude: String(longitude),
+    start_date: targetDate,
+    end_date: targetDate,
+    hourly: 'temperature_2m,dew_point_2m,precipitation,snowfall,cloud_cover,visibility,wind_speed_10m,wind_gusts_10m',
+    timezone: 'UTC',
+  });
+  try {
+    const payload = await fetchJson(`https://api.open-meteo.com/v1/forecast?${params.toString()}`);
+    const hourly = payload?.hourly || {};
+    const times: string[] = Array.isArray(hourly.time) ? hourly.time : [];
+    const rows = times.map((time, index) => ({
+      time,
+      temperature_c: hourly.temperature_2m?.[index] ?? null,
+      dew_point_c: hourly.dew_point_2m?.[index] ?? null,
+      precipitation_mm: hourly.precipitation?.[index] ?? null,
+      snowfall_cm: hourly.snowfall?.[index] ?? null,
+      cloud_cover_pct: hourly.cloud_cover?.[index] ?? null,
+      visibility_m: hourly.visibility?.[index] ?? null,
+      wind_speed_kmh: hourly.wind_speed_10m?.[index] ?? null,
+      wind_gusts_kmh: hourly.wind_gusts_10m?.[index] ?? null,
+    }));
+    if (!rows.length) throw new Error('No forecast values were returned for the requested mission date.');
+    const nums = (key: keyof typeof rows[number]) => rows.map((r) => r[key]).filter((v): v is number => typeof v === 'number');
+    const minTemp = nums('temperature_c').length ? Math.min(...nums('temperature_c')) : null;
+    const maxTemp = nums('temperature_c').length ? Math.max(...nums('temperature_c')) : null;
+    const maxPrecip = nums('precipitation_mm').length ? Math.max(...nums('precipitation_mm')) : null;
+    const maxSnow = nums('snowfall_cm').length ? Math.max(...nums('snowfall_cm')) : null;
+    const maxCloud = nums('cloud_cover_pct').length ? Math.max(...nums('cloud_cover_pct')) : null;
+    const minVisibility = nums('visibility_m').length ? Math.min(...nums('visibility_m')) : null;
+    const possibleIcingHours = rows.filter((r) =>
+      typeof r.temperature_c === 'number' &&
+      r.temperature_c >= -20 && r.temperature_c <= 2 &&
+      ((typeof r.precipitation_mm === 'number' && r.precipitation_mm > 0) ||
+       (typeof r.cloud_cover_pct === 'number' && r.cloud_cover_pct >= 80 &&
+        typeof r.dew_point_c === 'number' && Math.abs(r.temperature_c - r.dew_point_c) <= 3)),
+    ).map((r) => r.time);
+    return {
+      label, latitude, longitude,
+      forecast: {
+        provider: 'OPEN_METEO',
+        model_time_zone: payload?.timezone || 'UTC',
+        target_date: targetDate,
+        hourly: rows,
+        summary: {
+          minimum_temperature_c: minTemp,
+          maximum_temperature_c: maxTemp,
+          maximum_precipitation_mm_per_hour: maxPrecip,
+          maximum_snowfall_cm_per_hour: maxSnow,
+          maximum_cloud_cover_pct: maxCloud,
+          minimum_visibility_m: minVisibility,
+          possible_icing_indicator_hours: possibleIcingHours,
+        },
+      },
+    };
+  } catch (error) {
+    return { label, latitude, longitude, forecast: null, error: error instanceof Error ? error.message : 'Forecast unavailable' };
+  }
+}
+
+async function getAviationWeather(icao: string): Promise<Record<string, unknown>> {
+  const code = String(icao || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!/^[A-Z]{4}$/.test(code)) return { station: code, status: 'UNAVAILABLE', reason: 'A four-character ICAO station code is required.' };
+  const root = 'https://aviationweather.gov/api/data';
+  const [metar, taf] = await Promise.allSettled([
+    fetchJson(`${root}/metar?ids=${code}&format=json`),
+    fetchJson(`${root}/taf?ids=${code}&format=json`),
+  ]);
+  return {
+    station: code,
+    metar: metar.status === 'fulfilled' ? metar.value : null,
+    taf: taf.status === 'fulfilled' ? taf.value : null,
+    status: metar.status === 'fulfilled' || taf.status === 'fulfilled' ? 'PARTIAL_OR_AVAILABLE' : 'UNAVAILABLE',
+    provider: 'NOAA_AVIATION_WEATHER_CENTER',
+  };
+}
+
+function includesAny(value: unknown, words: string[]): boolean {
+  const text = typeof value === 'string' ? value.toLowerCase() : JSON.stringify(value || {}).toLowerCase();
+  return words.some((word) => text.includes(word));
+}
+
+function severityRank(value: FindingSeverity): number {
+  return value === 'CRITICAL_REVIEW' ? 3 : value === 'ATTENTION' ? 2 : 1;
+}
+
+export async function assessMissionIntelligence(params: {
+  organisationId: string;
+  actorId: string;
+  requestId: string;
+  mission: MissionEngagement;
+  aircraft: AircraftRecord;
+}): Promise<Record<string, unknown>> {
+  const { mission, aircraft } = params;
+  const client = getSupabaseAdmin();
+  if (!client) throw new Error('DURABLE_MAINTENANCE_STORAGE_UNAVAILABLE');
+
+  const aircraftUuid = String(aircraft.uuid || aircraft.id);
+  const targetDate = missionDepartureDate(mission);
+  const findings: MissionFinding[] = [];
+  const add = (finding: MissionFinding) => findings.push(finding);
+
+  if (!targetDate) {
+    add({
+      code: 'MISSION_DEPARTURE_TIME_UNRESOLVED', severity: 'ATTENTION',
+      title: 'Departure timing needs confirmation',
+      message: 'The mission departure date or operating window could not be interpreted. Weather cannot be matched reliably to the flight date.',
+      action_required: 'Confirm the mission departure date and operating window.',
+      evidence_refs: [],
+    });
+  }
+
+  const [departureAirport, arrivalAirport, maintenanceResult, maintenanceStatusResult, aircraftDocsResult] = await Promise.all([
+    resolveAirportByCode(mission.departure_airport),
+    resolveAirportByCode(mission.arrival_airport),
+    client.from('aircraft_maintenance_records').select('*').eq('aircraft_id', aircraftUuid).order('opened_at', { ascending: false }).limit(100),
+    client.from('aircraft_maintenance_status').select('*').eq('aircraft_id', aircraftUuid).maybeSingle(),
+    client.from('aircraft_documents').select('id,doc_type,validation_score,risk_score,expiry_date,document_event_id,created_at').eq('aircraft_id', aircraftUuid).order('created_at', { ascending: false }).limit(100),
+  ]);
+  if (maintenanceResult.error) throw new Error('MAINTENANCE_RECORD_LOOKUP_FAILED: ' + maintenanceResult.error.message);
+  if (maintenanceStatusResult.error) throw new Error('MAINTENANCE_STATUS_LOOKUP_FAILED: ' + maintenanceStatusResult.error.message);
+  if (aircraftDocsResult.error) throw new Error('AIRCRAFT_DOCUMENT_LOOKUP_FAILED: ' + aircraftDocsResult.error.message);
+
+  const maintenanceRecords = maintenanceResult.data || [];
+  const maintenanceStatus = maintenanceStatusResult.data || null;
+  const aircraftDocuments = aircraftDocsResult.data || [];
+  const openRecords = maintenanceRecords.filter((record: any) =>
+    !['CLOSED', 'RECTIFIED', 'CANCELLED'].includes(String(record.record_status || '').toUpperCase()),
+  );
+  const latestMel = aircraftDocuments.find((doc: any) => ['AIRCRAFT_MEL', 'MEL'].includes(String(doc.doc_type).toUpperCase()));
+  const latestMaintenanceLog = aircraftDocuments.find((doc: any) => ['LATEST_MAINTENANCE_LOG', 'MAINTENANCE_LOG'].includes(String(doc.doc_type).toUpperCase()));
+  const latestMaintenanceRelease = aircraftDocuments.find((doc: any) => String(doc.doc_type).toUpperCase() === 'MAINTENANCE_RELEASE');
+
+  if (!latestMel) add({
+    code: 'AIRCRAFT_MEL_NOT_ON_FILE', severity: 'ATTENTION',
+    title: 'Approved aircraft MEL not on file',
+    message: `The current Minimum Equipment List for ${aircraft.registration} is not present in the aircraft evidence register.`,
+    action_required: 'Upload the current approved MEL for this aircraft. It only needs to be uploaded once and can be reused for subsequent missions while current.',
+    evidence_refs: [],
+  });
+  if (!latestMaintenanceLog) add({
+    code: 'LATEST_MAINTENANCE_LOG_NOT_ON_FILE', severity: 'ATTENTION',
+    title: 'Latest maintenance log requested',
+    message: `The latest maintenance log from the maintenance department for ${aircraft.registration} has not been supplied.`,
+    action_required: 'Ask the maintenance department to provide the most recent aircraft maintenance log. A new upload is only needed when the record is updated.',
+    evidence_refs: [],
+  });
+  if (!latestMaintenanceRelease) add({
+    code: 'MAINTENANCE_RELEASE_NOT_ON_FILE', severity: 'ATTENTION',
+    title: 'Maintenance release evidence not found',
+    message: 'No maintenance release evidence is linked to the selected aircraft in the current evidence register.',
+    action_required: 'Confirm the applicable current maintenance release / certificate of release to service with the operator’s authorised maintenance personnel.',
+    evidence_refs: [],
+  });
+  if (!maintenanceStatus || String(maintenanceStatus.assessment_status || '').toUpperCase() === 'NOT_ASSESSED') add({
+    code: 'MAINTENANCE_STATUS_NOT_ASSESSED', severity: 'ATTENTION',
+    title: 'Maintenance status has not been assessed',
+    message: 'The aircraft maintenance status register does not contain a completed assessment.',
+    action_required: 'Have the operator’s maintenance department review the aircraft status and update the maintenance record.',
+    evidence_refs: [],
+  });
+  if (maintenanceStatus?.overdue_maintenance === true) add({
+    code: 'OVERDUE_MAINTENANCE_RECORDED', severity: 'CRITICAL_REVIEW',
+    title: 'Overdue maintenance is recorded',
+    message: 'The aircraft maintenance status register indicates overdue maintenance. This requires review by authorised maintenance personnel before the mission proceeds.',
+    action_required: 'Resolve or formally assess the overdue maintenance status and provide the authorised maintenance disposition.',
+    evidence_refs: [],
+  });
+  if (openRecords.length) add({
+    code: 'OPEN_MAINTENANCE_ITEMS', severity: 'ATTENTION',
+    title: `${openRecords.length} open maintenance item(s) recorded`,
+    message: 'The aircraft has open or deferred maintenance records. These are not automatically disqualifying; each item must be checked against its approved deferral conditions and the proposed mission.',
+    action_required: 'Review each open item, its MEL reference, rectification deadline, flight-hour/cycle limits and operational restrictions.',
+    evidence_refs: openRecords.map((record: any) => String(record.id)),
+  });
+
+  const targetAircraftText = `${aircraft.model} ${aircraft.registration}`.toLowerCase();
+  const melText = JSON.stringify(latestMel || {});
+  if (latestMel && !includesAny(melText, [aircraft.registration.toLowerCase()]) && aircraft.registration) {
+    add({
+      code: 'MEL_AIRCRAFT_IDENTITY_REVIEW', severity: 'ATTENTION',
+      title: 'Confirm MEL aircraft applicability',
+      message: 'The available MEL record does not expose the selected aircraft registration in its indexed metadata. Applicability to this airframe needs confirmation.',
+      action_required: 'Confirm the MEL revision and aircraft/configuration applicability with the operator’s maintenance department.',
+      evidence_refs: [String(latestMel.id)],
+    });
+  }
+
+  const weatherPoints: WeatherPoint[] = [];
+  const weatherSnapshot: Record<string, unknown> = {
+    provider_status: 'NOT_REQUESTED',
+    target_date: targetDate,
+    aviation_weather: {},
+    route_points: [],
+    limitations: [
+      'Open-Meteo output is model forecast data, not an approved aviation weather briefing.',
+      'Surface/airport and sampled route-point indicators do not replace altitude-specific icing, turbulence, wind, SIGMET or NOTAM review.',
+      'A possible icing indicator is a screening signal only; it does not determine that de-icing or anti-icing is required.',
+    ],
+  };
+  if (targetDate && departureAirport?.lat != null && departureAirport?.lon != null && arrivalAirport?.lat != null && arrivalAirport?.lon != null) {
+    const mid = midpoint({ lat: departureAirport.lat, lon: departureAirport.lon }, { lat: arrivalAirport.lat, lon: arrivalAirport.lon });
+    const points = [
+      { label: 'DEPARTURE', lat: departureAirport.lat, lon: departureAirport.lon },
+      { label: 'ROUTE_MIDPOINT_SCREEN', lat: mid.lat, lon: mid.lon },
+      { label: 'DESTINATION', lat: arrivalAirport.lat, lon: arrivalAirport.lon },
+    ];
+    const [depMetar, destMetar, ...forecasts] = await Promise.all([
+      getAviationWeather(mission.departure_airport),
+      getAviationWeather(mission.arrival_airport),
+      ...points.map((point) => getOpenMeteoPoint(point.label, point.lat, point.lon, targetDate)),
+    ]);
+    weatherPoints.push(...forecasts as WeatherPoint[]);
+    weatherSnapshot.provider_status = weatherPoints.some((point) => point.forecast) ? 'PARTIAL_OR_AVAILABLE' : 'UNAVAILABLE';
+    weatherSnapshot.aviation_weather = { departure: depMetar, destination: destMetar };
+    weatherSnapshot.route_points = weatherPoints;
+    if (!weatherPoints.some((point) => point.forecast)) add({
+      code: 'WEATHER_FORECAST_UNAVAILABLE', severity: 'ATTENTION',
+      title: 'Mission-date weather data unavailable',
+      message: 'The public forecast provider did not return usable data for the mission date and route sample. No favourable-weather assumption has been made.',
+      action_required: 'Review current official aviation weather products and rerun the assessment when forecast data is available.',
+      evidence_refs: [],
+    });
+  } else {
+    weatherSnapshot.provider_status = 'UNAVAILABLE';
+    add({
+      code: 'ROUTE_WEATHER_COORDINATES_UNAVAILABLE', severity: 'ATTENTION',
+      title: 'Route weather could not be sampled',
+      message: 'Airport coordinates or mission timing were unavailable, so the route forecast could not be assessed.',
+      action_required: 'Confirm both airport identifiers and the planned departure date.',
+      evidence_refs: [],
+    });
+  }
+
+  const summaries = weatherPoints.map((point) => (point.forecast as any)?.summary).filter(Boolean);
+  const icingPoints = weatherPoints.filter((point) => {
+    const summary = (point.forecast as any)?.summary;
+    return Array.isArray(summary?.possible_icing_indicator_hours) && summary.possible_icing_indicator_hours.length > 0;
+  });
+  const snowPoints = weatherPoints.filter((point) => Number((point.forecast as any)?.summary?.maximum_snowfall_cm_per_hour || 0) > 0);
+  const coldWetPoints = weatherPoints.filter((point) => {
+    const summary = (point.forecast as any)?.summary;
+    return typeof summary?.minimum_temperature_c === 'number' && summary.minimum_temperature_c <= 2 &&
+      (Number(summary.maximum_precipitation_mm_per_hour || 0) > 0 || Number(summary.maximum_snowfall_cm_per_hour || 0) > 0);
+  });
+
+  if (icingPoints.length) add({
+    code: 'POTENTIAL_ICING_ENVIRONMENT', severity: 'ATTENTION',
+    title: 'Potential icing environment indicated',
+    message: 'Forecast temperature, moisture and cloud indicators suggest possible icing conditions at one or more sampled route points. This is not a definitive icing forecast and does not determine de-icing requirements.',
+    action_required: 'Have the operator’s flight operations and maintenance personnel review official aviation weather, aircraft ice-protection capability, applicable MEL limitations and the approved de-icing/anti-icing procedures.',
+    evidence_refs: [],
+  });
+  if (snowPoints.length || coldWetPoints.length) add({
+    code: 'COLD_WET_OR_SNOW_CONDITIONS', severity: 'ATTENTION',
+    title: 'Cold, wet or snow conditions indicated',
+    message: 'Forecast data indicates snow or cold precipitation at one or more sampled points. Airport surface condition, runway contamination, braking action and ground de-icing considerations are not established by this forecast alone.',
+    action_required: 'Review airport runway condition reports, operator winter-operations procedures, de-icing facilities and aircraft limitations.',
+    evidence_refs: [],
+  });
+
+  const iceDefect = openRecords.find((record: any) =>
+    includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''} ${JSON.stringify(record.operational_restrictions || {})}`,
+      ['anti-ice', 'anti ice', 'de-ice', 'deice', 'ice protection', 'pitot heat', 'windshield heat', 'wing heat', 'engine inlet heat']),
+  );
+  if (icingPoints.length && iceDefect) add({
+    code: 'WEATHER_MEL_ICE_PROTECTION_INTERSECTION', severity: 'CRITICAL_REVIEW',
+    title: 'Weather indicator intersects with an open ice-protection defect',
+    message: 'A possible icing environment is indicated and an open maintenance item appears to reference an ice-protection or heating system. The system cannot determine MEL dispatchability; the aircraft-specific approved MEL and operator procedures must be reviewed.',
+    action_required: 'Escalate to the operator’s maintenance control and authorised flight operations personnel. Confirm the exact defect, approved MEL item, operating limitations, required procedures and mission applicability.',
+    evidence_refs: [String(iceDefect.id), ...(latestMel ? [String(latestMel.id)] : [])],
+  });
+
+  const tyreDefect = openRecords.find((record: any) =>
+    includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''}`, ['tyre', 'tire', 'brake', 'landing gear', 'anti skid', 'anti-skid']),
+  );
+  if ((snowPoints.length || coldWetPoints.length) && tyreDefect) add({
+    code: 'WEATHER_MAINTENANCE_GROUND_HANDLING_INTERSECTION', severity: 'CRITICAL_REVIEW',
+    title: 'Weather indicator intersects with an open landing-gear or braking item',
+    message: 'Cold/wet or snow conditions are indicated and an open maintenance item references tyres, brakes, anti-skid or landing gear. This is a review trigger, not a determination that the aircraft is unserviceable.',
+    action_required: 'Ask authorised maintenance and flight operations personnel to assess the defect against the approved MEL, runway conditions, aircraft limitations and the planned operation.',
+    evidence_refs: [String(tyreDefect.id)],
+  });
+
+  const assessmentStatus = findings.some((f) => f.severity === 'CRITICAL_REVIEW') ? 'CRITICAL_REVIEW'
+    : findings.some((f) => f.severity === 'ATTENTION') ? 'ATTENTION'
+    : 'INFORMATION';
+  const now = new Date().toISOString();
+  const routeSnapshot = {
+    departure: { code: mission.departure_airport, name: departureAirport?.name || null, latitude: departureAirport?.lat ?? null, longitude: departureAirport?.lon ?? null },
+    destination: { code: mission.arrival_airport, name: arrivalAirport?.name || null, latitude: arrivalAirport?.lat ?? null, longitude: arrivalAirport?.lon ?? null },
+    aircraft: { id: aircraft.id, registration: aircraft.registration, model: aircraft.model, category: aircraft.aircraft_category },
+    planned_departure_at: safeDate(mission.operating_window_start) || null,
+    target_date: targetDate,
+  };
+  const maintenanceSnapshot = {
+    aircraft_id: aircraftUuid,
+    registration: aircraft.registration,
+    status: maintenanceStatus,
+    latest_mel: latestMel,
+    latest_maintenance_log: latestMaintenanceLog,
+    latest_maintenance_release: latestMaintenanceRelease,
+    open_records: openRecords,
+    latest_maintenance_record_at: maintenanceRecords[0]?.opened_at || null,
+    evidence_status: {
+      mel_on_file: Boolean(latestMel),
+      latest_maintenance_log_on_file: Boolean(latestMaintenanceLog),
+      maintenance_release_on_file: Boolean(latestMaintenanceRelease),
+    },
+    note: 'Document presence and extracted fields do not independently prove authenticity, airworthiness or release to service.',
+  };
+  const insert = await client.from('mission_intelligence_assessments').insert({
+    organisation_id: params.organisationId,
+    mission_id: mission.id,
+    mission_reference: mission.mission_reference,
+    aircraft_id: aircraftUuid,
+    aircraft_registration: aircraft.registration,
+    assessment_status: assessmentStatus,
+    planned_departure_at: safeDate(mission.operating_window_start),
+    route_snapshot: routeSnapshot,
+    weather_snapshot: weatherSnapshot,
+    maintenance_snapshot: maintenanceSnapshot,
+    findings,
+    source_metadata: {
+      weather_sources: ['Open-Meteo Forecast API', 'NOAA Aviation Weather Center METAR/TAF API'],
+      weather_assessed_at: now,
+      maintenance_source: 'Supabase aircraft maintenance and aircraft document registries',
+      methodology: 'Rule-based screening; not an airworthiness determination or dispatch release.',
+      forecast_summaries: summaries,
+    },
+    assessed_by: params.actorId,
+    request_id: params.requestId,
+    assessed_at: now,
+  }).select('id,assessment_status,assessed_at').single();
+  if (insert.error || !insert.data) throw new Error('MISSION_ASSESSMENT_PERSIST_FAILED: ' + (insert.error?.message || 'No assessment returned'));
+
+  const logRows = findings.map((finding) => ({
+    organisation_id: params.organisationId,
+    mission_id: mission.id,
+    mission_reference: mission.mission_reference,
+    assessment_id: insert.data.id,
+    event_type: finding.code,
+    severity: finding.severity,
+    message: finding.message,
+    action_required: finding.action_required,
+    event_payload: { title: finding.title, evidence_refs: finding.evidence_refs, aircraft_registration: aircraft.registration },
+    actor_type: 'SYSTEM',
+    actor_id: 'MISSION_INTELLIGENCE',
+    occurred_at: now,
+  }));
+  logRows.push({
+    organisation_id: params.organisationId,
+    mission_id: mission.id,
+    mission_reference: mission.mission_reference,
+    assessment_id: insert.data.id,
+    event_type: 'MISSION_INTELLIGENCE_ASSESSMENT_COMPLETED',
+    severity: 'SYSTEM',
+    message: `Mission Intelligence assessment completed with status ${assessmentStatus}.`,
+    action_required: null,
+    event_payload: { finding_count: findings.length, aircraft_registration: aircraft.registration },
+    actor_type: 'SYSTEM',
+    actor_id: 'MISSION_INTELLIGENCE',
+    occurred_at: now,
+  } as any);
+  const logInsert = await client.from('mission_operations_log').insert(logRows);
+  if (logInsert.error) throw new Error('MISSION_OPERATIONS_LOG_PERSIST_FAILED: Assessment saved but append-only operations log write failed: ' + logInsert.error.message);
+
+  return {
+    assessment_id: insert.data.id,
+    assessment_status: assessmentStatus,
+    assessed_at: insert.data.assessed_at,
+    mission_reference: mission.mission_reference,
+    aircraft: { id: aircraft.id, registration: aircraft.registration, model: aircraft.model },
+    route: routeSnapshot,
+    weather: weatherSnapshot,
+    maintenance: maintenanceSnapshot,
+    findings,
+    operations_log_entries_created: logRows.length,
+    decision_authority: 'OPERATOR_AUTHORISED_PERSONNEL',
+    operational_release: false,
+    note: 'This is a decision-support screening assessment only. It does not certify airworthiness, determine MEL dispatchability, require de-icing, approve a flight, or issue a dispatch release.',
+  };
+}
+
+export async function getMissionIntelligenceHistory(params: {
+  organisationId: string;
+  missionId: string;
+  limit?: number;
+}) {
+  const client = getSupabaseAdmin();
+  if (!client) throw new Error('DURABLE_MAINTENANCE_STORAGE_UNAVAILABLE');
+  const limit = Math.max(1, Math.min(100, params.limit || 50));
+  const [assessments, log] = await Promise.all([
+    client.from('mission_intelligence_assessments').select('*')
+      .eq('organisation_id', params.organisationId).eq('mission_id', params.missionId)
+      .order('assessed_at', { ascending: false }).limit(limit),
+    client.from('mission_operations_log').select('*')
+      .eq('organisation_id', params.organisationId).eq('mission_id', params.missionId)
+      .order('occurred_at', { ascending: false }).limit(limit),
+  ]);
+  if (assessments.error) throw new Error('MISSION_ASSESSMENT_HISTORY_FAILED: ' + assessments.error.message);
+  if (log.error) throw new Error('MISSION_OPERATIONS_LOG_READ_FAILED: ' + log.error.message);
+  return { assessments: assessments.data || [], operations_log: log.data || [] };
+}
