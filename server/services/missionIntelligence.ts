@@ -212,6 +212,70 @@ export async function assessMissionIntelligence(params: {
   }
   const targetDate = missionDepartureDate(mission);
   const findings: MissionFinding[] = [];
+  const operatorDocuments = store.documents.filter((doc) =>
+    doc.organisation_id === params.organisationId && doc.scope === 'operator' && doc.status !== 'SUPERSEDED',
+  );
+  const aircraftEligibilityDocuments = store.documents.filter((doc) =>
+    doc.organisation_id === params.organisationId &&
+    doc.scope === 'fleet' &&
+    doc.aircraft_uuid === aircraftUuid &&
+    doc.status !== 'SUPERSEDED',
+  );
+  const verifiedDocument = (documents: typeof store.documents, type: string) =>
+    documents.find((doc) => doc.document_type === type && isDocumentCurrentlyValid(doc)) || null;
+  const requiredOperatorEvidence = [
+    { type: 'AIR_OPERATOR_CERTIFICATE', label: 'Air Operator Certificate' },
+    { type: 'OPERATIONS_SPECIFICATIONS', label: 'Operations Specifications' },
+    { type: 'INSURANCE_CERTIFICATE', label: 'Aviation insurance certificate' },
+  ];
+  const operatorEvidenceSnapshot = requiredOperatorEvidence.map((item) => {
+    const document = verifiedDocument(operatorDocuments, item.type);
+    if (!document) add({
+      code: 'OPERATOR_CORE_EVIDENCE_MISSING',
+      severity: 'ATTENTION',
+      title: `${item.label} needs attention`,
+      message: `A current accepted ${item.label.toLowerCase()} was not found in the operator's verified document vault.`,
+      action_required: `Upload or renew the ${item.label.toLowerCase()} in the operator profile. Once accepted, it is reused for subsequent missions.`,
+      evidence_refs: [],
+    });
+    return { document_type: item.type, present_and_current: Boolean(document), document_id: document?.id || null };
+  });
+  const requiredAircraftEvidence = [
+    { type: 'AIRCRAFT_REGISTRATION_CERT', label: 'Aircraft registration certificate' },
+    { type: 'CERTIFICATE_OF_AIRWORTHINESS', label: 'Certificate of Airworthiness' },
+    { type: 'RADIO_LICENCE', label: 'Aircraft radio licence' },
+  ];
+  const aircraftEvidenceSnapshot = requiredAircraftEvidence.map((item) => {
+    const document = verifiedDocument(aircraftEligibilityDocuments, item.type);
+    if (!document) add({
+      code: 'AIRCRAFT_CORE_EVIDENCE_MISSING',
+      severity: 'ATTENTION',
+      title: `${item.label} needs attention`,
+      message: `A current accepted ${item.label.toLowerCase()} was not found for aircraft ${aircraft.registration}.`,
+      action_required: `Upload or renew the ${item.label.toLowerCase()} on this aircraft record. Once accepted, it is reused for subsequent missions.`,
+      evidence_refs: [],
+    });
+    return { document_type: item.type, present_and_current: Boolean(document), document_id: document?.id || null };
+  });
+  const aircraftAuthorization = store.operatorAircraftAuthorizations.find((authorization) =>
+    authorization.operator_id === params.organisationId &&
+    authorization.aircraft_uuid === aircraftUuid &&
+    authorization.status === 'ACTIVE' &&
+    isDocNonExpired(authorization.valid_until),
+  ) || null;
+  if (!aircraftAuthorization) add({
+    code: 'AIRCRAFT_OPERATOR_AUTHORIZATION_NOT_CONFIRMED',
+    severity: 'ATTENTION',
+    title: 'Operator-aircraft authorization needs confirmation',
+    message: 'No current active operator authorization record was found linking this aircraft to the operator.',
+    action_required: 'Confirm ownership, lease or other operating authority and complete the operator-aircraft authorization record.',
+    evidence_refs: [],
+  });
+  const eligibilitySnapshot = {
+    operator: operatorEvidenceSnapshot,
+    aircraft: aircraftEvidenceSnapshot,
+    operator_aircraft_authorization: Boolean(aircraftAuthorization),
+  };
   const add = (finding: MissionFinding) => findings.push(finding);
 
   if (!targetDate) {
@@ -400,8 +464,7 @@ export async function assessMissionIntelligence(params: {
     ['latest maintenance log', latestMaintenanceLog],
     ['maintenance release', latestMaintenanceRelease],
   ] as Array<[string, any]>) {
-    if (document && (!['APPROVED', 'ACCEPTED'].includes(String(document.status || '').toUpperCase()) ||
-      document.intelligence?.authenticity_status !== 'REGULATORY_AUTHORITY_VERIFIED')) {
+    if (document && !['VERIFIED', 'ACCEPTED'].includes(String(document.status || '').toUpperCase())) {
       add({
         code: 'MAINTENANCE_EVIDENCE_REQUIRES_REVIEW',
         severity: 'ATTENTION',
@@ -666,6 +729,7 @@ export async function assessMissionIntelligence(params: {
     source_metadata: {
       weather_sources: ['Open-Meteo Forecast API', 'NOAA Aviation Weather Center METAR/TAF API'],
       weather_assessed_at: now,
+      eligibility_snapshot: eligibilitySnapshot,
       crew_source: 'OCC mission crew manifest and operator personnel/credential registries',
       maintenance_source: 'Supabase aircraft maintenance and aircraft document registries',
       methodology: 'Rule-based screening; not an airworthiness determination or dispatch release.',
@@ -718,6 +782,7 @@ export async function assessMissionIntelligence(params: {
     weather: weatherSnapshot,
     maintenance: maintenanceSnapshot,
     crew: crewSnapshot,
+    eligibility: eligibilitySnapshot,
     findings,
     operations_log_entries_created: logRows.length,
     decision_authority: 'OPERATOR_AUTHORISED_PERSONNEL',
