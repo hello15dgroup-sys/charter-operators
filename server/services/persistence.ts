@@ -46,7 +46,7 @@ interface SerializedOccState {
   internalContexts: typeof store.internalContexts;
 }
 
-const referenceDocumentRequirements = structuredClone(store.documentRequirements);
+
 
 let persistenceStatus = {
   supabaseConfigured: false,
