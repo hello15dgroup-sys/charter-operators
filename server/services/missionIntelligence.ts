@@ -807,32 +807,48 @@ export async function assessMissionIntelligence(params: {
 
   const weatherPoints: WeatherPoint[] = [];
   const weatherSnapshot: Record<string, unknown> = {
-    provider_status: 'NOT_REQUESTED',
+    provider_status: 'NOAA_STATION_PRODUCTS_ONLY',
+    route_forecast_status: 'UNAVAILABLE',
     target_date: targetDate,
     aviation_weather: {},
     route_points: [],
     limitations: [
-      'Open-Meteo output is model forecast data, not an approved aviation weather briefing.',
-      'Pressure-level model indicators and sampled route points do not replace an aircraft-specific route/altitude weather profile, official icing/turbulence/wind products, SIGMETs or NOTAM review.',
-      'Pressure-level temperature/humidity/cloud indicators and freezing-precipitation codes are screening signals only; they do not determine that de-icing or anti-icing is required.',
-    'Pressure levels are model pressure surfaces, not the aircraft flight path or a route-specific vertical profile. Liquid water content, aircraft-specific icing envelopes and actual flight levels are not established by this screen.',
+      'NOAA METAR and TAF are airport-station products and do not provide a complete en-route weather forecast.',
+      'Station observations and forecasts do not replace the operator-approved aviation weather briefing, SIGMET/AIRMET, NOTAM or route/altitude review.',
+      'If an independently operated Open-Meteo endpoint is configured, its model output remains screening data, not an approved aviation weather briefing.',
+      'Any sampled route coordinates are weather-screening points only; they are not the filed route or aircraft trajectory.',
     ],
   };
+
+  // Station products are independent of airport coordinates and route-model availability.
+  const [depMetar, destMetar] = await Promise.all([
+    getAviationWeather(mission.departure_airport),
+    getAviationWeather(mission.arrival_airport),
+  ]);
+  weatherSnapshot.aviation_weather = { departure: depMetar, destination: destMetar };
+  const aviationWeather = weatherSnapshot.aviation_weather as Record<string, any>;
+  if (aviationWeather.departure?.status !== 'AVAILABLE' || aviationWeather.destination?.status !== 'AVAILABLE') add({
+    code: 'OFFICIAL_STATION_WEATHER_UNAVAILABLE', severity: 'ATTENTION',
+    title: 'Official METAR/TAF station data is incomplete',
+    message: 'The aviation weather provider did not return both METAR and TAF products for each endpoint station. Some stations do not issue TAFs; obtain the applicable official products from the operator’s approved briefing source. Station products are not a substitute for an en-route aviation weather briefing.',
+    action_required: 'Obtain current applicable METAR/TAF and en-route SIGMET/AIRMET products from the operator’s approved briefing source.',
+    evidence_refs: [],
+  });
+
   if (targetDate && departureAirport?.lat != null && departureAirport?.lon != null && arrivalAirport?.lat != null && arrivalAirport?.lon != null) {
     const points = buildRouteWeatherPoints(
       { lat: departureAirport.lat, lon: departureAirport.lon },
       { lat: arrivalAirport.lat, lon: arrivalAirport.lon },
     );
-    const [depMetar, destMetar, ...forecasts] = await Promise.all([
-      getAviationWeather(mission.departure_airport),
-      getAviationWeather(mission.arrival_airport),
-      ...points.map((point) => getOpenMeteoPoint(point.label, point.lat, point.lon, targetDate)),
-    ]);
-    weatherPoints.push(...forecasts as WeatherPoint[]);
-    weatherSnapshot.provider_status = weatherPoints.some((point) => point.forecast) ? 'PARTIAL_OR_AVAILABLE' : 'UNAVAILABLE';
-    weatherSnapshot.aviation_weather = { departure: depMetar, destination: destMetar };
+    const forecasts = await Promise.all(points.map((point) =>
+      getOpenMeteoPoint(point.label, point.lat, point.lon, targetDate),
+    ));
+    weatherPoints.push(...forecasts);
     weatherSnapshot.route_points = weatherPoints;
     const usableForecastPoints = weatherPoints.filter((point) => point.forecast).length;
+    weatherSnapshot.route_forecast_status = usableForecastPoints === points.length ? 'AVAILABLE'
+      : usableForecastPoints > 0 ? 'PARTIAL' : 'UNAVAILABLE';
+    weatherSnapshot.provider_status = usableForecastPoints > 0 ? 'PARTIAL_OR_AVAILABLE' : 'NOAA_STATION_PRODUCTS_ONLY';
     if (usableForecastPoints > 0 && usableForecastPoints < points.length) add({
       code: 'PARTIAL_ROUTE_WEATHER_COVERAGE', severity: 'ATTENTION',
       title: 'Weather coverage is incomplete along the route sample',
@@ -840,28 +856,21 @@ export async function assessMissionIntelligence(params: {
       action_required: 'Review official aviation weather products for the full route and request a refreshed assessment when missing forecast data becomes available.',
       evidence_refs: [],
     });
-    const aviationWeather = weatherSnapshot.aviation_weather as Record<string, any>;
-    if (aviationWeather.departure?.status !== 'AVAILABLE' || aviationWeather.destination?.status !== 'AVAILABLE') add({
-      code: 'OFFICIAL_STATION_WEATHER_UNAVAILABLE', severity: 'ATTENTION',
-      title: 'Official METAR/TAF station data is incomplete',
-      message: 'The aviation weather provider did not return both METAR and TAF products for each endpoint station. Some stations do not issue TAFs; obtain the applicable official products from the operator’s approved briefing source. The model forecast alone is not a substitute for an aviation weather briefing.',
-      action_required: 'Obtain current official METAR/TAF and applicable SIGMET/AIRMET products from the operator’s approved briefing source.',
-      evidence_refs: [],
-    });
-    if (!weatherPoints.some((point) => point.forecast)) add({
+    if (!usableForecastPoints) add({
       code: 'WEATHER_FORECAST_UNAVAILABLE', severity: 'ATTENTION',
-      title: 'Mission-date weather data unavailable',
-      message: 'The public forecast provider did not return usable data for the mission date and route sample. No favourable-weather assumption has been made.',
-      action_required: 'Review current official aviation weather products and rerun the assessment when forecast data is available.',
+      title: 'Route-model forecast unavailable',
+      message: 'No route-model forecast provider is configured or no usable forecast data was returned. NOAA airport-station METAR/TAF checks were performed separately; they do not establish en-route conditions.',
+      action_required: 'Use the operator-approved aviation weather briefing for the complete route and request a refreshed assessment when a route forecast source is available.',
       evidence_refs: [],
     });
   } else {
-    weatherSnapshot.provider_status = 'UNAVAILABLE';
+    weatherSnapshot.provider_status = 'NOAA_STATION_PRODUCTS_ONLY';
+    weatherSnapshot.route_forecast_status = 'UNAVAILABLE';
     add({
       code: 'ROUTE_WEATHER_COORDINATES_UNAVAILABLE', severity: 'ATTENTION',
       title: 'Route weather could not be sampled',
-      message: 'Airport coordinates or mission timing were unavailable, so the route forecast could not be assessed.',
-      action_required: 'Confirm both airport identifiers and the planned departure date.',
+      message: 'Airport coordinates or mission timing were unavailable, so a route-model forecast could not be sampled. NOAA station products were still requested independently.',
+      action_required: 'Confirm both airport identifiers, the airport registry coordinates and the planned departure date.',
       evidence_refs: [],
     });
   }
