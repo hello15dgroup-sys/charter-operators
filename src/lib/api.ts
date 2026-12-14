@@ -589,6 +589,17 @@ export const occApi = {
       body: JSON.stringify(body),
     }),
 
+  // Mission Intelligence & append-only Operations Log
+  runMissionIntelligenceAssessment: (missionReference: string, aircraftId: string) =>
+    request<import('../types/occ').MissionIntelligenceAssessment>(
+      `/mission-intelligence/${encodeURIComponent(missionReference)}/assess`,
+      { method: 'POST', body: JSON.stringify({ aircraft_id: aircraftId }) },
+    ),
+  getMissionIntelligenceHistory: (missionReference: string, limit = 30) =>
+    request<import('../types/occ').MissionIntelligenceHistory>(
+      `/mission-intelligence/${encodeURIComponent(missionReference)}/history?limit=${limit}`,
+    ),
+
   // Missions, Assurance, Heartbeat, Execution & Pivot (§7–§10)
   getEngagements: () => request<Array<ResourceControls<MissionEngagement>>>('/missions/engagements'),
   submitQuote: (
