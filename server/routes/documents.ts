@@ -7,6 +7,7 @@ import {
   sendSuccess,
   type AuthenticatedRequest,
 } from '../auth.ts';
+import { resolveDocumentRequirement } from '../services/documentRequirements.ts';
 import {
   ALLOWED_DOCUMENT_MIMES,
   MAX_DOCUMENT_BYTES,
@@ -196,18 +197,7 @@ function findRequirement(
   reqScope: 'operator' | 'pilot' | 'fleet' | 'mission',
   docType: string,
 ) {
-  return (
-    store.documentRequirements.find(
-      (r) =>
-        r.active &&
-        r.scope === reqScope &&
-        r.doc_type.toUpperCase() === docType.toUpperCase(),
-    ) ||
-    store.documentRequirements.find(
-      (r) => r.active && r.doc_type.toUpperCase() === docType.toUpperCase(),
-    ) ||
-    null
-  );
+  return resolveDocumentRequirement(store.documentRequirements, reqScope, docType);
 }
 
 function mapDocStatusToEvidenceStatus(status: DocumentStatus): EvidenceStatus {
@@ -230,9 +220,12 @@ export async function analyzeAndPersistDocument(params: {
   const { req, res } = params;
   const auth = req.auth!;
 
-  const scopeRaw = String(params.forcedScope || req.body?.scope || 'operator')
-    .trim()
-    .toLowerCase() as DocumentScope;
+  const scopeInput = params.forcedScope || req.body?.scope;
+  if (!scopeInput) {
+    sendError(res, 400, 'DOCUMENT_SCOPE_REQUIRED', 'A document scope is required for every upload.', req.requestId);
+    return;
+  }
+  const scopeRaw = String(scopeInput).trim().toLowerCase() as DocumentScope;
 
   if (scopeRaw === 'autofleet') {
     sendError(
@@ -290,18 +283,15 @@ export async function analyzeAndPersistDocument(params: {
 
   const declaredDocType = String(
     req.body?.declared_doc_type ||
+      req.body?.doc_type ||
       req.body?.document_type ||
       req.body?.evidence_type ||
-      (scopeRaw === 'fleet'
-        ? 'CERTIFICATE_OF_AIRWORTHINESS'
-        : scopeRaw === 'mission'
-        ? 'OVERFLIGHT_PERMIT'
-        : stakeholderTypeRaw === 'pilot'
-        ? 'PILOT_LICENCE'
-        : 'AIR_OPERATOR_CERTIFICATE'),
-  )
-    .trim()
-    .toUpperCase();
+      '',
+  ).trim().toUpperCase();
+  if (!declaredDocType) {
+    sendError(res, 400, 'DOCUMENT_TYPE_REQUIRED', 'Declare the exact document type required by this module.', req.requestId);
+    return;
+  }
 
   const submittedNumber = String(req.body?.document_number || req.body?.release_ref || '').trim();
   const submittedExpiresAt = String(req.body?.expires_at || req.body?.next_inspection_due || '').trim();
@@ -451,6 +441,16 @@ export async function analyzeAndPersistDocument(params: {
       ? 'mission'
       : 'operator';
   const requirement = findRequirement(reqScope, declaredDocType);
+  if (!requirement) {
+    sendError(
+      res,
+      422,
+      'DOCUMENT_REQUIREMENT_NOT_CONFIGURED',
+      `No unique active requirement is configured for ${reqScope} / ${declaredDocType}. The document has not been accepted or stored as compliant evidence.`,
+      req.requestId,
+    );
+    return;
+  }
 
   const workflowName =
     params.forcedWorkflow ||
@@ -489,6 +489,7 @@ export async function analyzeAndPersistDocument(params: {
       holder_name: holderNameForComparison,
       aircraft_registration: fleetRecord?.registration,
       issuing_authority: submittedAuthority || undefined,
+      mission_reference: missionRecord?.mission_reference || undefined,
     },
     requirement,
     targetRecordId: params.forcedTargetDocId || null,
@@ -508,8 +509,8 @@ export async function analyzeAndPersistDocument(params: {
         c.status !== 'SUPERSEDED',
     );
 
-    const resolvedExp = validation.resolvedExpiresAt || crewRecord.medical_valid_until || '2027-12-31';
-    const resolvedNum = validation.resolvedDocumentNumber || crewRecord.licence_number;
+    const resolvedExp = validation.resolvedExpiresAt;
+    const resolvedNum = validation.resolvedDocumentNumber;
     const isRejectedOrFailed = ['REJECTED', 'EXPIRED', 'PROCESSING_FAILED', 'REVIEW_REQUIRED'].includes(
       validation.documentStatus,
     );
@@ -521,8 +522,8 @@ export async function analyzeAndPersistDocument(params: {
       }
       const nextVersion = crewDoc.current_version + 1;
       crewDoc.current_version = nextVersion;
-      crewDoc.document_number = resolvedNum || crewDoc.document_number;
-      crewDoc.issuing_authority = validation.resolvedIssuingAuthority || crewDoc.issuing_authority;
+      crewDoc.document_number = resolvedNum;
+      crewDoc.issuing_authority = validation.resolvedIssuingAuthority;
       crewDoc.expires_at = resolvedExp;
       crewDoc.status = validation.documentStatus;
       crewDoc.authenticity_status = 'NOT_INDEPENDENTLY_VERIFIED';
@@ -570,8 +571,8 @@ export async function analyzeAndPersistDocument(params: {
         document_type: declaredDocType as CrewDocument['document_type'],
         title: submittedTitle || `${declaredDocType.replace(/_/g, ' ')} — ${crewRecord.full_name}`,
         issuing_authority: validation.resolvedIssuingAuthority,
-        document_number: resolvedNum || `CRW-${newId.toUpperCase()}`,
-        issued_at: result.event.structured_extraction?.issue_date || now.slice(0, 10),
+        document_number: resolvedNum,
+        issued_at: result.event.structured_extraction?.issue_date || '',
         expires_at: resolvedExp,
         status: validation.documentStatus,
         authenticity_status: 'NOT_INDEPENDENTLY_VERIFIED',
@@ -701,7 +702,7 @@ export async function analyzeAndPersistDocument(params: {
   }
 
   // Operator or Fleet document persistence (create new or replace existing)
-  const resolvedExp = validation.resolvedExpiresAt || '2027-12-31';
+  const resolvedExp = validation.resolvedExpiresAt;
   const resolvedNum = validation.resolvedDocumentNumber;
   const isFlagged = ['REJECTED', 'EXPIRED', 'PROCESSING_FAILED', 'REVIEW_REQUIRED'].includes(
     validation.documentStatus,
@@ -736,11 +737,9 @@ export async function analyzeAndPersistDocument(params: {
     }
     const nextVersion = targetDoc.current_version + 1;
     targetDoc.current_version = nextVersion;
-    if (resolvedNum) targetDoc.document_number = resolvedNum;
-    if (resolvedExp) targetDoc.expires_at = resolvedExp;
-    if (validation.resolvedIssuingAuthority) {
-      targetDoc.issuing_authority = validation.resolvedIssuingAuthority;
-    }
+    targetDoc.document_number = resolvedNum;
+    targetDoc.expires_at = resolvedExp;
+    targetDoc.issuing_authority = validation.resolvedIssuingAuthority;
     targetDoc.status = validation.documentStatus;
     targetDoc.authenticity_status = 'NOT_INDEPENDENTLY_VERIFIED';
     targetDoc.rejection_reason = isFlagged ? validation.reasons.join(' ') : null;
@@ -792,10 +791,9 @@ export async function analyzeAndPersistDocument(params: {
           ? `${declaredDocType.replace(/_/g, ' ')} — ${fleetRecord.registration}`
           : declaredDocType.replace(/_/g, ' ')),
       issuing_authority: validation.resolvedIssuingAuthority,
-      issuer_country:
-        result.event.structured_extraction?.issuer_country || org.incorporation_country || 'NG',
-      document_number: resolvedNum || `DOC-${docId.toUpperCase()}`,
-      issued_at: result.event.structured_extraction?.issue_date || now.slice(0, 10),
+      issuer_country: result.event.structured_extraction?.issuer_country || '',
+      document_number: resolvedNum,
+      issued_at: result.event.structured_extraction?.issue_date || '',
       expires_at: resolvedExp,
       aircraft_id: fleetRecord?.id || null,
       aircraft_uuid: fleetRecord?.uuid || null,
@@ -848,11 +846,8 @@ export async function analyzeAndPersistDocument(params: {
       fleetRecord.documents.unshift(safeFile);
     }
     if (declaredDocType === 'MAINTENANCE_RELEASE') {
-      fleetRecord.maintenance_release_ref =
-        submittedNumber || validation.resolvedDocumentNumber || `CRS-${fleetRecord.registration}-${Date.now()}`;
-      if (submittedExpiresAt || validation.resolvedExpiresAt) {
-        fleetRecord.next_inspection_due = submittedExpiresAt || validation.resolvedExpiresAt;
-      }
+      fleetRecord.maintenance_release_ref = validation.resolvedDocumentNumber;
+      fleetRecord.next_inspection_due = validation.resolvedExpiresAt;
       // CRITICAL: Document Intelligence NEVER sets MAINTENANCE_READY!
       fleetRecord.maintenance_status = 'PENDING_RELEASE';
       fleetRecord.reported_defects =
