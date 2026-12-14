@@ -19,7 +19,7 @@ export interface AccessCodeMatchResult {
   record?: AccessCodeRecord;
   existingOrganisationId?: string | null;
   existingUserId?: string | null;
-  pendingClaim?: { userId: string; organisationId: string };
+  pendingClaim?: { userId: string; organisationId: string; ormOperatorId: string | null };
   metadata?: {
     operatorName?: string;
     fullName?: string;
@@ -218,8 +218,9 @@ export async function lookupOperatorAccessCode(
                 redeemed_at: new Date().toISOString(),
                 redeemed_by_email: cleanEmail,
                 organisation_id: pendingClaim.organisation_id,
+                orm_operator_id: pendingClaim.orm_operator_id ? String(pendingClaim.orm_operator_id) : null,
               },
-              pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
+              pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id, ormOperatorId: pendingClaim.orm_operator_id ? String(pendingClaim.orm_operator_id) : null },
             };
           }
         }
@@ -253,6 +254,7 @@ export async function lookupOperatorAccessCode(
             redeemed_at: new Date().toISOString(),
             redeemed_by_email: cleanEmail,
             organisation_id: pendingClaim.organisation_id,
+            orm_operator_id: pendingClaim.orm_operator_id ? String(pendingClaim.orm_operator_id) : null,
           },
           existingOrganisationId: membership?.organisation_id || pendingClaim.organisation_id,
           existingUserId: String(durableUser.id),
@@ -542,6 +544,7 @@ export async function lookupOperatorAccessCode(
       organisation_id: null,
       source: 'SUPABASE_OPERATOR_ACCESS_CODES',
       external_row_id: idInfo?.value || null,
+      orm_operator_id: pickString(matchedRow, ['orm_operator_id']) || null,
     };
     store.accessCodes.unshift(mirroredRecord);
 
