@@ -12,6 +12,7 @@ import { formatFileSize, validateDocumentFileSelection } from '../lib/fileValida
 import { friendlyBackendMessage, humanizeDocumentType } from '../lib/plainLanguage';
 import type {
   AircraftRecord,
+  AircraftModelOption,
   OnboardingReadiness,
   OperatingBase,
   OperatorDocument,
@@ -23,6 +24,7 @@ interface FleetViewProps {
   onboarding: OnboardingReadiness;
   bases: Array<ResourceControls<OperatingBase>>;
   fleet: Array<ResourceControls<AircraftRecord>>;
+  aircraftModels: AircraftModelOption[];
   fleetDocuments: Array<ResourceControls<OperatorDocument>>;
   personnel: PersonnelRecord[];
   permissions: string[];
@@ -40,10 +42,14 @@ interface FleetViewProps {
     manufacturer: string;
     model: string;
     aircraft_category: string;
+    manufacturing_year: number;
+    serial_number: string;
     passenger_capacity: number;
     ownership_type: string;
+    home_base_id: string;
     home_base_icao: string;
   }) => Promise<void>;
+  onUploadAircraftMedia: (aircraftId: string, formData: FormData) => Promise<unknown>;
   onSubmitMaintenance: (
     aircraftId: string,
     payload: { release_ref: string; next_inspection_due: string; notes: string },
@@ -66,11 +72,13 @@ export const FleetView: React.FC<FleetViewProps> = ({
   onboarding,
   bases,
   fleet,
+  aircraftModels,
   fleetDocuments,
   personnel,
   permissions,
   onSubmitBase,
   onRegisterAircraft,
+  onUploadAircraftMedia,
   onSubmitMaintenance,
   onUploadAircraftDocFile,
   onUploadMaintenanceFile,
@@ -87,9 +95,19 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
   const [showNewAircraft, setShowNewAircraft] = useState(false);
   const [reg, setReg] = useState('');
-  const [model, setModel] = useState('');
+  const [selectedModelKey, setSelectedModelKey] = useState('');
+  const [manufacturingYear, setManufacturingYear] = useState(String(new Date().getUTCFullYear()));
+  const [serialNumber, setSerialNumber] = useState('');
+  const [passengerCapacity, setPassengerCapacity] = useState('');
+  const [ownershipType, setOwnershipType] = useState('OWNED');
   const [homeBase, setHomeBase] = useState('');
   const [homeBaseLabel, setHomeBaseLabel] = useState('');
+  const [mediaTargetId, setMediaTargetId] = useState<string | null>(null);
+  const [aircraftMediaType, setAircraftMediaType] = useState<'IMAGE' | 'VIDEO' | 'VIRTUAL_TOUR'>('IMAGE');
+  const [aircraftMediaFile, setAircraftMediaFile] = useState<File | null>(null);
+  const [uploadingAircraftMedia, setUploadingAircraftMedia] = useState(false);
+  const selectedAircraftModel = aircraftModels.find((item) => `${item.manufacturer}::${item.model}` === selectedModelKey);
+  const selectedHomeBase = bases.find((item) => item.data.airport_icao.toUpperCase() === homeBase.toUpperCase())?.data;
 
   // Maintenance Release form state
   const [maintAircraftId, setMaintAircraftId] = useState<string | null>(null);
@@ -178,91 +196,85 @@ export const FleetView: React.FC<FleetViewProps> = ({
         {showNewAircraft && (
           <NeoInset className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              <input
-                value={reg}
-                onChange={(e) => setReg(e.target.value.toUpperCase())}
+              <input value={reg} onChange={(e) => setReg(e.target.value.toUpperCase())}
                 placeholder="Tail registration (e.g. 5N-WNG)"
-                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
-              />
-              <input
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="Aircraft model (e.g. Global 6500)"
-                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-              />
-              <input
-                value={homeBase}
-                onChange={(e) => {
-                  setHomeBase(e.target.value.toUpperCase());
-                  setHomeBaseLabel('');
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase" />
+              <select value={selectedModelKey} onChange={(e) => {
+                  const key = e.target.value;
+                  setSelectedModelKey(key);
+                  const selected = aircraftModels.find((item) => `${item.manufacturer}::${item.model}` === key);
+                  setPassengerCapacity(selected ? String(selected.max_passengers) : '');
                 }}
-                maxLength={4}
-                placeholder="Home base ICAO (e.g. DNMM)"
-                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
-              />
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                <option value="">Select approved aircraft model...</option>
+                {aircraftModels.map((item) => (
+                  <option key={`${item.manufacturer}::${item.model}`} value={`${item.manufacturer}::${item.model}`}>
+                    {item.manufacturer} — {item.model}
+                  </option>
+                ))}
+              </select>
+              <input value={selectedAircraftModel?.manufacturer || ''} readOnly placeholder="Manufacturer from catalogue"
+                className="bg-[#09090D] border border-white/10 rounded-xl px-3 py-2 text-xs text-[#9E9CB5]" />
+              <input type="number" min="1900" max={new Date().getUTCFullYear()} value={manufacturingYear}
+                onChange={(e) => setManufacturingYear(e.target.value)} placeholder="Manufacturing year"
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white" />
+              <input value={serialNumber} onChange={(e) => setSerialNumber(e.target.value.toUpperCase())}
+                placeholder="Manufacturer serial number"
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular" />
+              <input type="number" min="1" max={selectedAircraftModel?.max_passengers || undefined}
+                value={passengerCapacity} onChange={(e) => setPassengerCapacity(e.target.value)}
+                placeholder={selectedAircraftModel ? `Seat count (catalogue max ${selectedAircraftModel.max_passengers})` : 'Select model first'}
+                disabled={!selectedAircraftModel}
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-40" />
+              <select value={ownershipType} onChange={(e) => setOwnershipType(e.target.value)}
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                <option value="OWNED">Owned aircraft</option>
+                <option value="DRY_LEASE">Dry lease</option>
+                <option value="ACMI_MANAGED">ACMI / managed aircraft</option>
+              </select>
+              <select value={selectedHomeBase?.id || ''} onChange={(e) => {
+                  const base = bases.find((item) => item.data.id === e.target.value)?.data;
+                  setHomeBase(base?.airport_icao || '');
+                  setHomeBaseLabel(base ? `${base.airport_icao} — ${base.airport_name}` : '');
+                }}
+                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                <option value="">Select registered home base...</option>
+                {bases.map((item) => <option key={item.data.id} value={item.data.id}>{item.data.airport_icao} — {item.data.airport_name}</option>)}
+              </select>
             </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-              <div className={bases.length > 0 ? 'lg:col-span-6' : 'lg:col-span-9'}>
-                <AirportSearchInput
-                  label="Lookup home base airport"
-                  placeholder="Search ICAO, IATA, or airport name..."
-                  onSelect={(airport) => {
-                    setHomeBase(airport.icao_code.slice(0, 4));
-                    setHomeBaseLabel(`${airport.icao_code} — ${airport.name}`);
-                  }}
-                />
+            {selectedAircraftModel && (
+              <div className="text-[11px] text-[#9E9CB5]">
+                Catalogue classification: {selectedAircraftModel.model_type || selectedAircraftModel.category}.
+                Maximum certified model capacity in catalogue: {selectedAircraftModel.max_passengers} seats.
+                Range: {selectedAircraftModel.range_nm ? `${selectedAircraftModel.range_nm.toLocaleString()} NM` : 'not listed'}.
               </div>
-              {bases.length > 0 && (
-                <div className="lg:col-span-3 space-y-1">
-                  <label className="block text-[11px] text-[#9E9CB5]">Or select registered base</label>
-                  <select
-                    value={bases.some((b) => b.data.airport_icao === homeBase) ? homeBase : ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (!val) return;
-                      const found = bases.find((b) => b.data.airport_icao === val)?.data;
-                      setHomeBase(val);
-                      setHomeBaseLabel(found ? `${found.airport_icao} — ${found.airport_name}` : val);
-                    }}
-                    className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-                  >
-                    <option value="">Choose registered base...</option>
-                    {bases.map((b) => (
-                      <option key={b.data.id} value={b.data.airport_icao}>
-                        {b.data.airport_icao} — {b.data.airport_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-              <div className="lg:col-span-3 flex items-center justify-end gap-3">
-                {homeBaseLabel && (
-                  <span className="text-[11px] text-sky-300 truncate">{homeBaseLabel}</span>
-                )}
-                <LiquidGlassButton
-                  mode="blue"
-                  disabled={!reg.trim() || !model.trim() || homeBase.trim().length < 3}
-                  onClick={async () => {
-                    await onRegisterAircraft({
-                      registration: reg.trim().toUpperCase(),
-                      manufacturer: 'Bombardier',
-                      model: model.trim(),
-                      aircraft_category: 'ULTRA',
-                      passenger_capacity: 14,
-                      ownership_type: 'OWNED',
-                      home_base_icao: homeBase.trim().toUpperCase(),
-                    });
-                    setReg('');
-                    setModel('');
-                    setHomeBase('');
-                    setHomeBaseLabel('');
-                    setShowNewAircraft(false);
-                  }}
-                >
-                  Save aircraft
-                </LiquidGlassButton>
-              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-[11px] text-sky-300">{homeBaseLabel || 'A registered operating base is required.'}</span>
+              <LiquidGlassButton mode="blue"
+                disabled={!reg.trim() || !selectedAircraftModel || !serialNumber.trim()
+                  || !Number.isInteger(Number(manufacturingYear)) || Number(manufacturingYear) < 1900
+                  || !Number.isInteger(Number(passengerCapacity)) || Number(passengerCapacity) < 1
+                  || Number(passengerCapacity) > (selectedAircraftModel?.max_passengers || 0) || !selectedHomeBase}
+                onClick={async () => {
+                  if (!selectedAircraftModel || !selectedHomeBase) return;
+                  await onRegisterAircraft({
+                    registration: reg.trim().toUpperCase(),
+                    manufacturer: selectedAircraftModel.manufacturer,
+                    model: selectedAircraftModel.model,
+                    aircraft_category: selectedAircraftModel.model_type,
+                    manufacturing_year: Number(manufacturingYear),
+                    serial_number: serialNumber.trim().toUpperCase(),
+                    passenger_capacity: Number(passengerCapacity),
+                    ownership_type: ownershipType,
+                    home_base_id: selectedHomeBase.id,
+                    home_base_icao: selectedHomeBase.airport_icao,
+                  });
+                  setReg(''); setSelectedModelKey(''); setSerialNumber(''); setPassengerCapacity('');
+                  setHomeBase(''); setHomeBaseLabel(''); setShowNewAircraft(false);
+                }}>
+                Save aircraft
+              </LiquidGlassButton>
             </div>
           </NeoInset>
         )}
@@ -319,6 +331,19 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       size="xs"
                       disabled={!canManageFleet}
                       onClick={() => {
+                        setMediaTargetId(mediaTargetId === ac.id ? null : ac.id);
+                        setAircraftMediaFile(null);
+                        setAircraftMediaType('IMAGE');
+                      }}
+                    >
+                      <FileUp className="w-3.5 h-3.5" />
+                      <span>Aircraft media</span>
+                    </LiquidGlassButton>
+                    <LiquidGlassButton
+                      mode={canManageFleet ? 'blue' : 'locked'}
+                      size="xs"
+                      disabled={!canManageFleet}
+                      onClick={() => {
                         setAcDocTargetId(acDocTargetId === ac.id ? null : ac.id);
                         setAcDocFile(null);
                         setAcDocError(null);
@@ -353,6 +378,58 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {mediaTargetId === ac.id && (
+                  <div className="pt-3 border-t border-white/10 space-y-3">
+                    <div className="text-xs font-medium text-white">Aircraft images, videos and virtual tours</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <select value={aircraftMediaType} onChange={(e) => {
+                        setAircraftMediaType(e.target.value as 'IMAGE' | 'VIDEO' | 'VIRTUAL_TOUR');
+                        setAircraftMediaFile(null);
+                      }} className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                        <option value="IMAGE">Aircraft image</option>
+                        <option value="VIDEO">Aircraft video</option>
+                        <option value="VIRTUAL_TOUR">Virtual tour / 360° video</option>
+                      </select>
+                      <label className="bg-[#09090D] border border-dashed border-white/20 rounded-xl px-3 py-2 text-xs text-[#B4B2C8] cursor-pointer flex items-center justify-between gap-2">
+                        <span className="truncate">{aircraftMediaFile ? `${aircraftMediaFile.name} (${formatFileSize(aircraftMediaFile.size)})` : 'Choose media (max 50 MB)'}</span>
+                        <FileUp className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                        <input type="file" className="hidden"
+                          accept={aircraftMediaType === 'IMAGE' ? 'image/jpeg,image/png,image/webp,image/heic,image/heif' : 'video/mp4,video/quicktime,video/webm'}
+                          onChange={(e) => setAircraftMediaFile(e.target.files?.[0] || null)} />
+                      </label>
+                      <LiquidGlassButton mode="blue" size="xs" disabled={!aircraftMediaFile || uploadingAircraftMedia}
+                        onClick={async () => {
+                          if (!aircraftMediaFile) return;
+                          setUploadingAircraftMedia(true);
+                          try {
+                            const fd = new FormData();
+                            fd.append('file', aircraftMediaFile);
+                            fd.append('media_type', aircraftMediaType);
+                            await onUploadAircraftMedia(ac.id, fd);
+                            setAircraftMediaFile(null);
+                            setMediaTargetId(null);
+                          } finally { setUploadingAircraftMedia(false); }
+                        }}>
+                        {uploadingAircraftMedia ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <span>Upload media</span>}
+                      </LiquidGlassButton>
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                      {(ac.media || []).map((media) => (
+                        <div key={media.id} className="rounded-xl border border-white/10 bg-black/25 overflow-hidden">
+                          {media.media_type === 'IMAGE' && media.signed_url
+                            ? <img src={media.signed_url} alt={media.file_name} className="w-full h-24 object-cover" />
+                            : <a href={media.signed_url || undefined} target="_blank" rel="noreferrer" className="h-24 flex flex-col items-center justify-center gap-1 text-sky-300 text-[10px]">
+                                <FileUp className="w-5 h-5" /><span>{media.media_type.replace('_',' ')}</span>
+                              </a>}
+                          <div className="p-2 text-[10px] text-[#B4B2C8] truncate">{media.file_name}</div>
+                          <div className="px-2 pb-2 text-[9px] text-[#9E9CB5]">{media.review_status.replace('_',' ')}</div>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="text-[10px] text-[#9E9CB5]">Private storage. Links expire after one hour. New uploads remain pending review until accepted by the 15D operations desk.</p>
+                  </div>
+                )}
 
                 {/* Aircraft Document Upload Drawer */}
                 {acDocTargetId === ac.id && (
