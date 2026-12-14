@@ -522,6 +522,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       {maintFileError ? (
                         <span className="text-xs text-rose-300">{maintFileError}</span>
+                      ) : maintDocType === 'MAINTENANCE_RELEASE' && !maintFile ? (
+                        <span className="text-[11px] text-amber-200">
+                          No file attached: this records a maintenance status update only and will not satisfy the maintenance release evidence requirement in Mission Intelligence.
+                        </span>
                       ) : (
                         <span className="text-[11px] text-[#9E9CB5]">
                           Upload the current approved MEL and the latest maintenance log once. They remain on the aircraft record and are reused for later missions; upload again when the department issues a new revision or log.
@@ -565,7 +569,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                             <span>Reviewing document...</span>
                           </>
                         ) : (
-                          <span>Submit maintenance evidence</span>
+                          <span>{maintFile ? 'Submit maintenance evidence' : 'Record status update only'}</span>
                         )}
                       </LiquidGlassButton>
                     </div>
