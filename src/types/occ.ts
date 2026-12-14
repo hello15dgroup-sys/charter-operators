@@ -37,6 +37,9 @@ export interface MeResponse {
   user_id: string;
   operator_id: string;
   organisation_id: string;
+  orm_operator_uuid?: string | null;
+  orm_operator_code?: string | null;
+  orm_identity_linked?: boolean;
   organisation_name: string;
   email: string;
   onboarding_email?: string | null;
