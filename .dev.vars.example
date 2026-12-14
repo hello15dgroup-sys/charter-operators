@@ -5,7 +5,7 @@
 # Required Secrets (declared in wrangler.toml [secrets].required)
 SUPABASE_SERVICE_ROLE_KEY=""
 GEMINI_API_KEY=""
-OPEN_METEO_API_KEY=""
+OPEN_METEO_BASE_URL=""
 GAS_MAIL_WEBHOOK_URL=""
 OCC_SESSION_SECRET=""
 OCC_FILE_SIGNING_SECRET=""
