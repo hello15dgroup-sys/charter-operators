@@ -11,7 +11,7 @@ It does **not** certify airworthiness, decide MEL dispatchability, determine tha
 1. **Document Intelligence v3.2.0** remains the document extraction and deterministic validation service.
 2. **Aircraft Maintenance Evidence** holds the aircraft-specific approved MEL, latest maintenance log, maintenance release/CRS, and (where separately maintained) deferred-defect register.
 3. **Weather screening** queries Open-Meteo forecast data and NOAA Aviation Weather Center METAR/TAF products.
-4. **Mission Intelligence** compares available route/date indicators with open maintenance records and extracted maintenance-log entries.
+4. **Mission Intelligence** compares route/date indicators with open maintenance records, extracted maintenance-log entries, the mission crew manifest and operator personnel credentials.
 5. **Mission Operations Log** stores each finding and assessment as an append-only event.
 
 ## Required aircraft evidence
@@ -26,6 +26,7 @@ The MEL and latest maintenance log are uploaded once to the aircraft record and 
 ## Assessment inputs
 
 - Mission reference, departure, destination, date and operating window.
+- Extracted crew manifest names/roles matched to the operator personnel register and current role-required credentials.
 - Selected aircraft identity and registration.
 - Aircraft maintenance status and open/deferred maintenance records.
 - Current aircraft MEL, latest maintenance log and maintenance release evidence.
