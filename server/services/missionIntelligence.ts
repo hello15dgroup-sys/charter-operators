@@ -732,7 +732,8 @@ export async function getMissionIntelligenceHistory(params: {
 }) {
   const client = getSupabaseAdmin();
   if (!client) throw new Error('DURABLE_MAINTENANCE_STORAGE_UNAVAILABLE');
-  const limit = Math.max(1, Math.min(100, params.limit || 50));
+  const requestedLimit = Number(params.limit || 50);
+  const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(100, requestedLimit)) : 50;
   const [assessments, log] = await Promise.all([
     client.from('mission_intelligence_assessments').select('*')
       .eq('organisation_id', params.organisationId).eq('mission_id', params.missionId)
