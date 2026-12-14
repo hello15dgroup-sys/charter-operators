@@ -385,10 +385,19 @@ adminRouter.post('/access-codes/:id/revoke', async (req: AuthenticatedRequest, r
       sendError(res, 503, 'ACCESS_CODE_PERSISTENCE_UNAVAILABLE', 'Could not persist invitation revocation.', req.requestId);
       return;
     }
-    const { error } = await client.from('operator_access_codes')
-      .update({ status: 'REVOKED' }).eq('access_code', code.code).is('redeemed_at', null);
+    const { data: revokedRow, error } = await client.from('operator_access_codes')
+      .update({ status: 'REVOKED' })
+      .eq('access_code', code.code)
+      .eq('status', 'ISSUED')
+      .is('redeemed_at', null)
+      .select('access_code')
+      .maybeSingle();
     if (error) {
       sendError(res, 503, 'ACCESS_CODE_PERSISTENCE_FAILED', 'Could not persist invitation revocation.', req.requestId);
+      return;
+    }
+    if (!revokedRow) {
+      sendError(res, 409, 'ACCESS_CODE_NOT_REVOCABLE', 'Only an issued, unredeemed invitation can be revoked.', req.requestId);
       return;
     }
   }
