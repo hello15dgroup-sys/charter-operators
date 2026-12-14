@@ -65,6 +65,44 @@ interface MasterResponse<T> {
   meta?: { request_id: string; timestamp: string };
 }
 
+async function readApiEnvelope<T>(res: Response, path: string, fallbackCode: string): Promise<T> {
+  const responseText = await res.text();
+  let payload: MasterResponse<T> | null = null;
+  if (responseText.trim()) {
+    try {
+      payload = JSON.parse(responseText) as MasterResponse<T>;
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!res.ok || payload?.success === false) {
+    throw new ApiError(
+      res.status,
+      payload?.error?.code || fallbackCode,
+      payload?.error?.message || `Request failed (${res.status})`,
+      payload?.meta?.request_id,
+    );
+  }
+
+  // A 200 status is not proof that the requested API operation succeeded.
+  // Reject HTML/SPA fallbacks, empty bodies, and malformed success envelopes.
+  if (
+    !payload ||
+    payload.success !== true ||
+    !Object.prototype.hasOwnProperty.call(payload, 'data')
+  ) {
+    throw new ApiError(
+      502,
+      'INVALID_API_RESPONSE',
+      `Unexpected API response from ${path} (HTTP ${res.status}). The operator service did not return its required JSON success envelope.`,
+      payload?.meta?.request_id,
+    );
+  }
+
+  return payload.data as T;
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -80,16 +118,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers,
   });
 
-  const payload = (await res.json().catch(() => ({}))) as MasterResponse<T>;
-  if (!res.ok || payload.success === false) {
-    throw new ApiError(
-      res.status,
-      payload.error?.code || 'REQUEST_FAILED',
-      payload.error?.message || `Request failed (${res.status})`,
-      payload.meta?.request_id,
-    );
-  }
-  return payload.data as T;
+  return readApiEnvelope<T>(res, `/v1/operator${path}`, 'REQUEST_FAILED');
 }
 
 async function requestMultipart<T>(
@@ -111,16 +140,7 @@ async function requestMultipart<T>(
     body: formData,
   });
 
-  const payload = (await res.json().catch(() => ({}))) as MasterResponse<T>;
-  if (!res.ok || payload.success === false) {
-    throw new ApiError(
-      res.status,
-      payload.error?.code || 'UPLOAD_FAILED',
-      payload.error?.message || `Upload failed (${res.status})`,
-      payload.meta?.request_id,
-    );
-  }
-  return payload.data as T;
+  return readApiEnvelope<T>(res, `/v1/operator${path}`, 'UPLOAD_FAILED');
 }
 
 async function requestAdmin<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -138,16 +158,7 @@ async function requestAdmin<T>(path: string, options: RequestInit = {}): Promise
     headers,
   });
 
-  const payload = (await res.json().catch(() => ({}))) as MasterResponse<T>;
-  if (!res.ok || payload.success === false) {
-    throw new ApiError(
-      res.status,
-      payload.error?.code || 'ADMIN_REQUEST_FAILED',
-      payload.error?.message || `Admin request failed (${res.status})`,
-      payload.meta?.request_id,
-    );
-  }
-  return payload.data as T;
+  return readApiEnvelope<T>(res, `/v1/admin${path}`, 'ADMIN_REQUEST_FAILED');
 }
 
 export const occApi = {
