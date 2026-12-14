@@ -241,6 +241,7 @@ export interface AccessCodeRecord {
   organisation_id: string | null;
   source?: 'CONTROL_DESK' | 'SUPABASE_OPERATOR_ACCESS_CODES';
   external_row_id?: string | null;
+  orm_operator_id?: string | null;
 }
 
 export interface OperatorUser {
