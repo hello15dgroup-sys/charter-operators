@@ -707,7 +707,7 @@ export async function assessMissionIntelligence(params: {
     route_points: [],
     limitations: [
       'Open-Meteo output is model forecast data, not an approved aviation weather briefing.',
-      'Surface/airport and sampled route-point indicators do not replace altitude-specific icing, turbulence, wind, SIGMET or NOTAM review.',
+      'Pressure-level model indicators and sampled route points do not replace an aircraft-specific route/altitude weather profile, official icing/turbulence/wind products, SIGMETs or NOTAM review.',
       'Pressure-level temperature/humidity/cloud indicators and freezing-precipitation codes are screening signals only; they do not determine that de-icing or anti-icing is required.',
     'Pressure levels are model pressure surfaces, not the aircraft flight path or a route-specific vertical profile. Liquid water content, aircraft-specific icing envelopes and actual flight levels are not established by this screen.',
     ],
