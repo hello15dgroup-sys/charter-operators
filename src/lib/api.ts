@@ -517,20 +517,26 @@ export const occApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  getAircraftModels: () => request<import('../types/occ').AircraftModelOption[]>('/fleet/models'),
   getFleet: () => request<Array<ResourceControls<AircraftRecord>>>('/fleet'),
   registerAircraft: (body: {
     registration: string;
     manufacturer: string;
     model: string;
     aircraft_category: string;
+    manufacturing_year: number;
+    serial_number: string;
     passenger_capacity: number;
     ownership_type: string;
+    home_base_id: string;
     home_base_icao: string;
   }) =>
     request<ResourceControls<AircraftRecord>>('/fleet/aircraft', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  uploadAircraftMedia: (aircraftId: string, formData: FormData) =>
+    requestMultipart<import('../types/occ').AircraftMediaRecord>(`/fleet/aircraft/${aircraftId}/media`, formData),
   uploadAircraftDocument: (aircraftId: string, formData: FormData, idempotencyKey?: string) =>
     requestMultipart<
       ResourceControls<OperatorDocument> & {
