@@ -124,7 +124,7 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
   const [wdAmount, setWdAmount] = useState('5000.00');
   const [wdDesc, setWdDesc] = useState('Company bank transfer');
 
-  const financeUnavailable = kyc.status === 'UNAVAILABLE' || wallet.currency === 'UNAVAILABLE';
+  const financeUnavailable = kyc.status === 'UNAVAILABLE' || wallet.currency === 'UNAVAILABLE' || products.length === 0;
   const canKyc = permissions.includes('SUBMIT_KYC') && kyc.status !== 'UNAVAILABLE';
   const canDva = permissions.includes('APPLY_FINANCIAL_ACCOUNT') && kyc.status !== 'UNAVAILABLE' && products.length > 0;
   const canEditDest = permissions.includes('EDIT_PAYOUT_DESTINATION') && kyc.status !== 'UNAVAILABLE' && products.length > 0;
