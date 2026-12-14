@@ -8,6 +8,7 @@ import {
   isSupabaseConfigured,
   uploadPrivateObject,
 } from './supabase.ts';
+import { normalizeDocumentType } from './documentRequirements.ts';
 import type {
   DocumentIntelligenceEvent,
   DocumentIntelligenceSummaryPublic,
@@ -460,13 +461,69 @@ export interface DeterministicValidationOutput {
   resolvedIssuingAuthority: string;
 }
 
+const REQUIRED_VISIBLE_FIELDS: Record<string, string[]> = {
+  AIR_OPERATOR_CERTIFICATE: ['holder_or_company_name', 'document_number', 'issuing_authority'],
+  OPERATIONS_SPECIFICATIONS: ['holder_or_company_name', 'document_number', 'issuing_authority', 'operational_approvals'],
+  INSURANCE_CERTIFICATE: ['holder_or_company_name', 'policy_number', 'issuing_authority', 'coverage_limit'],
+  DANGEROUS_GOODS_APPROVAL: ['holder_or_company_name', 'document_number', 'issuing_authority', 'approval_scope'],
+  CERTIFICATE_OF_AIRWORTHINESS: ['aircraft_registration', 'aircraft_serial_number', 'document_number', 'issuing_authority'],
+  AIRCRAFT_REGISTRATION_CERT: ['aircraft_registration', 'aircraft_serial_number', 'document_number', 'issuing_authority'],
+  RADIO_LICENCE: ['aircraft_registration', 'document_number', 'issuing_authority'],
+  MAINTENANCE_RELEASE: ['aircraft_registration', 'document_number', 'signatory_name', 'maintenance_action'],
+  PILOT_LICENCE: ['holder_or_company_name', 'document_number', 'issuing_authority', 'licence_category'],
+  MEDICAL_CERTIFICATE: ['holder_or_company_name', 'document_number', 'issuing_authority', 'medical_class'],
+  TYPE_RATING_ENDORSEMENT: ['holder_or_company_name', 'document_number', 'issuing_authority', 'type_rating'],
+  ENGINEER_LICENCE: ['holder_or_company_name', 'document_number', 'issuing_authority', 'licence_category'],
+  OVERFLIGHT_PERMIT: ['document_number', 'issuing_authority', 'issuer_country', 'permit_jurisdictions', 'flight_reference'],
+  CREW_MANIFEST: ['flight_reference', 'crew_member_names', 'crew_roles'],
+  FLIGHT_PLAN_FILING: ['flight_reference', 'departure_airport', 'arrival_airport', 'filing_status'],
+  POST_FLIGHT_TECH_LOG: ['aircraft_registration', 'issue_date', 'signatory_name', 'maintenance_action'],
+};
+
+function hasExtractedValue(fields: ExtractedDocumentFields, key: string): boolean {
+  const value = (fields as unknown as Record<string, unknown>)[key];
+  if (Array.isArray(value)) return value.length > 0 && value.every((item) => typeof item === 'string' && item.trim().length > 0);
+  return value !== null && value !== undefined && String(value).trim().length > 0;
+}
+
+function validIsoCalendarDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day;
+}
+
 export function runDeterministicValidation(
   input: DeterministicValidationInput,
 ): DeterministicValidationOutput {
   const { extraction, declaredDocType, requirement, submittedMetadata } = input;
-  const fallbackExpiry = submittedMetadata.expires_at || '';
-  const fallbackNumber = submittedMetadata.document_number || '';
-  const fallbackAuthority = submittedMetadata.issuing_authority || 'Civil Aviation Authority';
+  const resolvedExpiresAt = extraction.fields?.expiry_date || extraction.fields?.valid_until || '';
+  const resolvedNumber = extraction.fields?.document_number || extraction.fields?.policy_number || '';
+  const resolvedAuthority = extraction.fields?.issuing_authority || '';
+  const review = (
+    reasons: string[],
+    fieldMatches: Record<string, 'MATCH' | 'MISMATCH' | 'UNVERIFIABLE'> = {},
+  ): DeterministicValidationOutput => ({
+    documentStatus: 'REVIEW_REQUIRED',
+    validationDecision: 'REVIEW_REQUIRED',
+    fieldMatches,
+    reasons,
+    resolvedExpiresAt,
+    resolvedDocumentNumber: resolvedNumber,
+    resolvedIssuingAuthority: resolvedAuthority,
+  });
+
+  if (!requirement || !requirement.active) {
+    return review(['No unique active document requirement exists for this exact stakeholder scope and document type.']);
+  }
+
+  const expectedType = normalizeDocumentType(declaredDocType);
+  if (!expectedType) {
+    return review(['A declared document type is required before the file can be validated.']);
+  }
 
   if (!extraction.succeeded || !extraction.fields) {
     return {
@@ -477,171 +534,163 @@ export function runDeterministicValidation(
         extraction.errorMessage ||
           'We could not read the uploaded file. Please try again with a clear PDF or image.',
       ],
-      resolvedExpiresAt: fallbackExpiry,
-      resolvedDocumentNumber: fallbackNumber,
-      resolvedIssuingAuthority: fallbackAuthority,
+      resolvedExpiresAt: '',
+      resolvedDocumentNumber: '',
+      resolvedIssuingAuthority: '',
     };
   }
 
   const f = extraction.fields;
-  const reasons: string[] = [];
+  const extractedType = normalizeDocumentType(f.document_category);
   const fieldMatches: Record<string, 'MATCH' | 'MISMATCH' | 'UNVERIFIABLE'> = {};
 
-  const extractedCat = (f.document_category || '').toUpperCase();
-  if (extractedCat === 'UNRELATED_DOCUMENT') {
+  if (!extractedType) {
+    return review(['The vision engine did not establish a document category from visible evidence.']);
+  }
+
+  if (extractedType === 'UNRELATED_DOCUMENT') {
     return {
       documentStatus: 'REJECTED',
       validationDecision: 'REJECTED_INVALID_DOCUMENT',
       fieldMatches: { document_category: 'MISMATCH' },
       reasons: ['The uploaded file does not appear to be an aviation or operational document.'],
-      resolvedExpiresAt: f.expiry_date || fallbackExpiry,
-      resolvedDocumentNumber: f.document_number || fallbackNumber,
-      resolvedIssuingAuthority: f.issuing_authority || fallbackAuthority,
-    };
-  }
-
-  if (extractedCat && extractedCat !== declaredDocType.toUpperCase()) {
-    // Allow close family aliases for mission permits & type checks, reject obvious cross-category mismatch
-    const closeFamily =
-      (declaredDocType === 'TYPE_RATING_ENDORSEMENT' && extractedCat === 'PILOT_LICENCE') ||
-      (declaredDocType === 'AIRCRAFT_READY' && extractedCat === 'MAINTENANCE_RELEASE');
-    if (!closeFamily) {
-      fieldMatches.document_category = 'MISMATCH';
-      return {
-        documentStatus: 'REJECTED',
-        validationDecision: 'REJECTED_INVALID_DOCUMENT',
-        fieldMatches,
-        reasons: [
-          `This document appears to be ${extractedCat.replace(/_/g, ' ')}, which does not match the selected requirement.`,
-        ],
-        resolvedExpiresAt: f.expiry_date || fallbackExpiry,
-        resolvedDocumentNumber: f.document_number || fallbackNumber,
-        resolvedIssuingAuthority: f.issuing_authority || fallbackAuthority,
-      };
-    }
-  }
-  fieldMatches.document_category = extractedCat ? 'MATCH' : 'UNVERIFIABLE';
-
-  if (f.readability === 'ILLEGIBLE' || f.visual_alterations_detected) {
-    if (f.readability === 'ILLEGIBLE') {
-      reasons.push('The document image or scan is too unclear to read reliably.');
-    }
-    if (f.visual_alterations_detected) {
-      reasons.push('Possible visual alteration or obscured fields detected; compliance team review required.');
-    }
-    return {
-      documentStatus: 'REVIEW_REQUIRED',
-      validationDecision: 'REVIEW_REQUIRED',
-      fieldMatches,
-      reasons,
-      resolvedExpiresAt: f.expiry_date || fallbackExpiry,
-      resolvedDocumentNumber: f.document_number || fallbackNumber,
-      resolvedIssuingAuthority: f.issuing_authority || fallbackAuthority,
-    };
-  }
-
-  const resolvedExpiresAt = f.expiry_date || fallbackExpiry;
-  const resolvedNumber = f.document_number || fallbackNumber;
-  const resolvedAuthority = f.issuing_authority || fallbackAuthority;
-
-  if (requirement?.expiry_required && !resolvedExpiresAt) {
-    reasons.push('An expiry date is required for this document type and could not be confirmed.');
-    return {
-      documentStatus: 'REVIEW_REQUIRED',
-      validationDecision: 'REVIEW_REQUIRED',
-      fieldMatches,
-      reasons,
-      resolvedExpiresAt: '',
+      resolvedExpiresAt,
       resolvedDocumentNumber: resolvedNumber,
       resolvedIssuingAuthority: resolvedAuthority,
     };
   }
 
+  if (extractedType !== expectedType) {
+    return {
+      documentStatus: 'REJECTED',
+      validationDecision: 'REJECTED_INVALID_DOCUMENT',
+      fieldMatches: { document_category: 'MISMATCH' },
+      reasons: [
+        `The document is classified as ${extractedType.replace(/_/g, ' ')}, not the required ${expectedType.replace(/_/g, ' ')}.`,
+      ],
+      resolvedExpiresAt,
+      resolvedDocumentNumber: resolvedNumber,
+      resolvedIssuingAuthority: resolvedAuthority,
+    };
+  }
+  fieldMatches.document_category = 'MATCH';
+
+  if (f.readability === 'ILLEGIBLE' || f.visual_alterations_detected) {
+    const reasons: string[] = [];
+    if (f.readability === 'ILLEGIBLE') reasons.push('The document image or scan is too unclear to read reliably.');
+    if (f.visual_alterations_detected) reasons.push('Possible visual alteration or obscured fields detected; compliance team review is required.');
+    return review(reasons, fieldMatches);
+  }
+
+  const requiredFields = REQUIRED_VISIBLE_FIELDS[expectedType];
+  if (!requiredFields) {
+    return review([`No deterministic extraction schema is configured for ${expectedType}.`], fieldMatches);
+  }
+
+  const missingFields = requiredFields.filter((key) => !hasExtractedValue(f, key));
+  for (const key of missingFields) fieldMatches[key] = 'UNVERIFIABLE';
+  if (missingFields.length > 0) {
+    return review(
+      [`Required visible document fields could not be established: ${missingFields.join(', ')}.`],
+      fieldMatches,
+    );
+  }
+
+  if (expectedType === 'CREW_MANIFEST') {
+    const names = f.crew_member_names || [];
+    const roles = f.crew_roles || [];
+    if (names.length !== roles.length) {
+      return review(['Crew manifest names and crew roles do not form aligned records.'], {
+        ...fieldMatches,
+        crew_member_records: 'UNVERIFIABLE',
+      });
+    }
+  }
+
+  if (requirement.expiry_required && !resolvedExpiresAt) {
+    return review(['An expiry or valid-until date is required for this document type and could not be read.'], {
+      ...fieldMatches,
+      expiry_date: 'UNVERIFIABLE',
+    });
+  }
+
+  if (requirement.validity_required && !f.issue_date && !f.valid_from) {
+    return review(['The document validity start or issue date could not be established.'], {
+      ...fieldMatches,
+      issue_date: 'UNVERIFIABLE',
+    });
+  }
+
   if (resolvedExpiresAt) {
+    if (!validIsoCalendarDate(resolvedExpiresAt)) {
+      return review(['The extracted expiry date is not an unambiguous valid ISO calendar date.'], {
+        ...fieldMatches,
+        expiry_date: 'UNVERIFIABLE',
+      });
+    }
     const expCheck = computeExpiryTier(resolvedExpiresAt);
     if (expCheck.alertTier === 'EXPIRED') {
-      fieldMatches.expiry_date = 'MISMATCH';
       return {
         documentStatus: 'EXPIRED',
         validationDecision: 'MISMATCH_FOUND',
-        fieldMatches,
+        fieldMatches: { ...fieldMatches, expiry_date: 'MISMATCH' },
         reasons: [`The document expiry date (${resolvedExpiresAt}) has already passed.`],
         resolvedExpiresAt,
         resolvedDocumentNumber: resolvedNumber,
         resolvedIssuingAuthority: resolvedAuthority,
       };
     }
-    if (submittedMetadata.expires_at && f.expiry_date) {
-      fieldMatches.expiry_date = tokensCompatible(submittedMetadata.expires_at, f.expiry_date);
-      if (fieldMatches.expiry_date === 'MISMATCH') {
-        reasons.push(
-          `Extracted expiry date (${f.expiry_date}) differs from submitted date (${submittedMetadata.expires_at}).`,
-        );
-      }
-    } else {
-      fieldMatches.expiry_date = 'MATCH';
-    }
   }
 
-  if (submittedMetadata.document_number) {
-    fieldMatches.document_number = tokensCompatible(submittedMetadata.document_number, f.document_number);
-    if (fieldMatches.document_number === 'MISMATCH') {
-      reasons.push(
-        `Document number on file (${f.document_number}) differs from submitted reference (${submittedMetadata.document_number}).`,
-      );
-    }
+  const comparisons: Array<{ key: string; expected?: string; actual: string | null | undefined; label: string }> = [
+    { key: 'expiry_date', expected: submittedMetadata.expires_at, actual: f.expiry_date || f.valid_until, label: 'expiry date' },
+    { key: 'document_number', expected: submittedMetadata.document_number, actual: f.document_number || f.policy_number, label: 'document number' },
+    { key: 'holder_name', expected: submittedMetadata.holder_name, actual: f.holder_or_company_name, label: 'holder or company name' },
+    { key: 'aircraft_registration', expected: submittedMetadata.aircraft_registration, actual: f.aircraft_registration, label: 'aircraft registration' },
+    { key: 'issuing_authority', expected: submittedMetadata.issuing_authority, actual: f.issuing_authority, label: 'issuing authority' },
+    { key: 'mission_reference', expected: submittedMetadata.mission_reference, actual: f.flight_reference, label: 'mission or flight reference' },
+  ];
+
+  const mismatchReasons: string[] = [];
+  const unverifiableReasons: string[] = [];
+  for (const comparison of comparisons) {
+    if (!comparison.expected) continue;
+    const match = tokensCompatible(comparison.expected, comparison.actual);
+    fieldMatches[comparison.key] = match;
+    if (match === 'MISMATCH') mismatchReasons.push(`The extracted ${comparison.label} does not match the server-verified record.`);
+    if (match === 'UNVERIFIABLE') unverifiableReasons.push(`The ${comparison.label} could not be confirmed against the uploaded document.`);
   }
 
-  if (submittedMetadata.holder_name) {
-    fieldMatches.holder_name = tokensCompatible(submittedMetadata.holder_name, f.holder_or_company_name);
-    if (fieldMatches.holder_name === 'MISMATCH') {
-      reasons.push('Holder or company name on the document differs from the registered profile.');
-    }
-  }
-
-  if (submittedMetadata.aircraft_registration) {
-    fieldMatches.aircraft_registration = tokensCompatible(
-      submittedMetadata.aircraft_registration,
-      f.aircraft_registration,
-    );
-    if (fieldMatches.aircraft_registration === 'MISMATCH') {
-      reasons.push(
-        `Aircraft registration on document (${f.aircraft_registration}) differs from ${submittedMetadata.aircraft_registration}.`,
-      );
-    }
-  }
-
-  if (Object.values(fieldMatches).includes('MISMATCH')) {
+  if (mismatchReasons.length > 0) {
     return {
       documentStatus: 'REVIEW_REQUIRED',
       validationDecision: 'MISMATCH_FOUND',
       fieldMatches,
-      reasons,
+      reasons: mismatchReasons,
       resolvedExpiresAt,
       resolvedDocumentNumber: resolvedNumber,
       resolvedIssuingAuthority: resolvedAuthority,
     };
   }
+  if (unverifiableReasons.length > 0) return review(unverifiableReasons, fieldMatches);
 
-  const minScore = requirement?.minimum_validation_score ?? 0.7;
-  if (extraction.confidence < minScore || f.readability === 'PARTIAL') {
-    reasons.push('Some fields could not be read with high confidence; manual compliance review is required.');
-    return {
-      documentStatus: 'REVIEW_REQUIRED',
-      validationDecision: 'REVIEW_REQUIRED',
-      fieldMatches,
-      reasons,
-      resolvedExpiresAt,
-      resolvedDocumentNumber: resolvedNumber,
-      resolvedIssuingAuthority: resolvedAuthority,
-    };
+  const minScore = Number(requirement.minimum_validation_score);
+  if (
+    !Number.isFinite(minScore) ||
+    minScore < 0 ||
+    minScore > 1 ||
+    !Number.isFinite(extraction.confidence) ||
+    extraction.confidence < minScore ||
+    f.readability !== 'CLEAR'
+  ) {
+    return review(['Extraction confidence or document readability is below the configured requirement threshold.'], fieldMatches);
   }
 
   return {
     documentStatus: 'VALIDATION_PASSED',
     validationDecision: 'CONSISTENT_WITH_SUBMITTED_DETAILS',
     fieldMatches,
-    reasons: ['The extracted information matches the submitted records. Pending final compliance acceptance.'],
+    reasons: ['Required document fields were extracted and matched the configured requirement. Authenticity and regulatory standing remain subject to independent verification.'],
     resolvedExpiresAt,
     resolvedDocumentNumber: resolvedNumber,
     resolvedIssuingAuthority: resolvedAuthority,
