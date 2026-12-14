@@ -254,10 +254,10 @@ export async function assessMissionIntelligence(params: {
   const latestMaintenanceRelease = sortedDocuments.find((doc: any) => String(doc.doc_type).toUpperCase() === 'MAINTENANCE_RELEASE');
   const logStructured = latestMaintenanceLog?.intelligence?.structured_data || {};
   const extractedLogEntries = [
-    ...structuredRecordList(logStructured.repeated_records),
-    ...structuredRecordList(logStructured.table_data),
-    ...structuredRecordList(logStructured.maintenance_entries),
-    ...structuredRecordList(logStructured.defects),
+    ...structuredRecordList(logStructured.repeated_records || logStructured.additional_fields?.repeated_records),
+    ...structuredRecordList(logStructured.table_data || logStructured.additional_fields?.table_data),
+    ...structuredRecordList(logStructured.maintenance_entries || logStructured.additional_fields?.maintenance_entries),
+    ...structuredRecordList(logStructured.defects || logStructured.additional_fields?.defects),
   ];
   const explicitlyOpenLogEntries = extractedLogEntries.filter(recordIsExplicitlyOpen);
   const unclassifiedLogEntries = extractedLogEntries.filter((record) =>
