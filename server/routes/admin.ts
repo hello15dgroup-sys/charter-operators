@@ -161,6 +161,49 @@ adminRouter.get('/overview', async (req: AuthenticatedRequest, res: Response) =>
   );
 });
 
+adminRouter.get('/orm/operators', async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) {
+    sendError(res, 503, 'ORM_REGISTRY_UNAVAILABLE', 'The ORM operator registry is not available.', req.requestId);
+    return;
+  }
+  try {
+    const [{ data: operators, error: operatorError }, { data: organisations, error: organisationError }] = await Promise.all([
+      client.from('operators')
+        .select('id,operator_id,company_name,contact_email,status,is_active,is_verified,compliance_status,role_state,score_band,integrity_index')
+        .order('operator_id', { ascending: true }),
+      client.from('organisations').select('id,orm_operator_id').not('orm_operator_id', 'is', null),
+    ]);
+    if (operatorError) throw operatorError;
+    if (organisationError) throw organisationError;
+    const linkedByOperator = new Map((organisations || []).map((row: any) => [String(row.orm_operator_id), String(row.id)]));
+    const items = await Promise.all((operators || []).map(async (operator: any) => {
+      const { data: eligible, error: eligibilityError } = await client.rpc('operator_is_orm_eligible', {
+        p_operator_id: operator.id,
+      });
+      if (eligibilityError) throw eligibilityError;
+      return {
+        id: String(operator.id),
+        operator_id: String(operator.operator_id),
+        company_name: String(operator.company_name),
+        contact_email: String(operator.contact_email || ''),
+        status: String(operator.status),
+        is_active: Boolean(operator.is_active),
+        is_verified: Boolean(operator.is_verified),
+        compliance_status: String(operator.compliance_status),
+        role_state: String(operator.role_state || 'UNASSIGNED'),
+        score_band: String(operator.score_band || 'UNASSESSED'),
+        integrity_index: operator.integrity_index == null ? null : Number(operator.integrity_index),
+        is_orm_eligible: eligible === true,
+        linked_organisation_id: linkedByOperator.get(String(operator.id)) || null,
+      };
+    }));
+    sendSuccess(res, 200, { items }, req.requestId);
+  } catch (error) {
+    sendError(res, 503, 'ORM_REGISTRY_LOOKUP_FAILED', error instanceof Error ? error.message : 'Could not load ORM operator identities.', req.requestId);
+  }
+});
+
 adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Response) => {
   const intendedEmail = String(req.body?.intended_email || '').trim().toLowerCase() || null;
   const intendedOperatorName =
@@ -168,6 +211,32 @@ adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Respons
   const operatorCategory = 'AIRCRAFT_OPERATOR' as const;
   const validDays = Math.max(1, Math.min(90, Number(req.body?.valid_days || 14)));
   const customCode = String(req.body?.code || '').trim().toUpperCase();
+  const ormOperatorId = String(req.body?.orm_operator_id || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(ormOperatorId)) {
+    sendError(res, 400, 'ORM_OPERATOR_REQUIRED', 'Select an existing ORM operator identity before issuing an OCC invitation.', req.requestId);
+    return;
+  }
+  const client = getSupabaseAdmin();
+  if (!client) {
+    sendError(res, 503, 'ORM_REGISTRY_UNAVAILABLE', 'The ORM operator registry is not available.', req.requestId);
+    return;
+  }
+  const { data: ormOperator, error: ormLookupError } = await client.from('operators')
+    .select('id,operator_id,company_name').eq('id', ormOperatorId).maybeSingle();
+  if (ormLookupError || !ormOperator) {
+    sendError(res, 404, 'ORM_OPERATOR_NOT_FOUND', 'The selected ORM operator identity could not be found.', req.requestId);
+    return;
+  }
+  const { data: existingLink, error: linkLookupError } = await client.from('organisations')
+    .select('id').eq('orm_operator_id', ormOperatorId).maybeSingle();
+  if (linkLookupError) {
+    sendError(res, 503, 'ORM_LINK_LOOKUP_FAILED', 'Could not verify whether this ORM identity is already linked.', req.requestId);
+    return;
+  }
+  if (existingLink) {
+    sendError(res, 409, 'ORM_OPERATOR_ALREADY_LINKED', 'This ORM operator already belongs to an OCC organisation.', req.requestId);
+    return;
+  }
 
   const generated =
     customCode ||
@@ -196,6 +265,31 @@ adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Respons
     redeemed_by_email: null,
     organisation_id: null,
   };
+  const { error: invitationInsertError } = await client.from('operator_access_codes').insert({
+    email: intendedEmail || String(ormOperator.contact_email || '').trim().toLowerCase(),
+    access_code: generated,
+    company_name: intendedOperatorName || String(ormOperator.company_name),
+    created_at: new Date().toISOString(),
+    broker_id: null,
+    redeemed_at: null,
+    orm_operator_id: ormOperatorId,
+    expires_at: expiresAt,
+    status: 'ISSUED',
+    occ_organisation_id: null,
+  });
+  if (invitationInsertError) {
+    sendError(res, invitationInsertError.code === '23505' ? 409 : 503,
+      invitationInsertError.code === '23505' ? 'ACCESS_CODE_EXISTS' : 'ACCESS_CODE_PERSISTENCE_FAILED',
+      invitationInsertError.code === '23505' ? 'That access code already exists.' : 'The invitation could not be saved to the operator registry.',
+      req.requestId);
+    return;
+  }
+  Object.assign(record, {
+    id: `ac_supa_${generated.slice(0, 12)}`,
+    orm_operator_id: ormOperatorId,
+    source: 'SUPABASE_OPERATOR_ACCESS_CODES' as const,
+    external_row_id: generated,
+  });
   store.accessCodes.unshift(record);
 
   let mailResult = { dispatched: false, reason: 'No recipient email supplied' };
@@ -224,13 +318,26 @@ adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Respons
   );
 });
 
-adminRouter.post('/access-codes/:id/revoke', (req: AuthenticatedRequest, res: Response) => {
+adminRouter.post('/access-codes/:id/revoke', async (req: AuthenticatedRequest, res: Response) => {
   const code = store.accessCodes.find((c) => c.id === req.params.id);
   if (!code) {
     sendError(res, 404, 'ACCESS_CODE_NOT_FOUND', 'Access code not found.', req.requestId);
     return;
   }
   code.status = 'REVOKED';
+  if (code.source === 'SUPABASE_OPERATOR_ACCESS_CODES' && code.external_row_id) {
+    const client = getSupabaseAdmin();
+    if (!client) {
+      sendError(res, 503, 'ACCESS_CODE_PERSISTENCE_UNAVAILABLE', 'Could not persist invitation revocation.', req.requestId);
+      return;
+    }
+    const { error } = await client.from('operator_access_codes')
+      .update({ status: 'REVOKED' }).eq('access_code', code.code);
+    if (error) {
+      sendError(res, 503, 'ACCESS_CODE_PERSISTENCE_FAILED', 'Could not persist invitation revocation.', req.requestId);
+      return;
+    }
+  }
   sendSuccess(res, 200, code, req.requestId);
 });
 
