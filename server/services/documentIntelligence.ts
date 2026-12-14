@@ -124,10 +124,14 @@ export async function writePrivateFile(
 ): Promise<void> {
   if (isSupabaseConfigured()) {
     const uploaded = await uploadPrivateObject(storageKey, buffer, mimeType);
-    if (uploaded) {
-      return;
+    if (uploaded) return;
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('Private evidence storage failed; production documents cannot fall back to ephemeral local storage.');
     }
+  } else if (process.env.NODE_ENV === 'production') {
+    throw new Error('Private evidence storage is not configured; production document intake is blocked.');
   }
+
   const absPath = resolveSafeStoragePath(storageKey);
   await fs.mkdir(path.dirname(absPath), { recursive: true });
   await fs.writeFile(absPath, buffer);
@@ -136,9 +140,10 @@ export async function writePrivateFile(
 export async function readPrivateFile(storageKey: string): Promise<Buffer | null> {
   if (isSupabaseConfigured()) {
     const fromBucket = await downloadPrivateObject(storageKey);
-    if (fromBucket) {
-      return fromBucket;
-    }
+    if (fromBucket) return fromBucket;
+    if (process.env.NODE_ENV === 'production') return null;
+  } else if (process.env.NODE_ENV === 'production') {
+    return null;
   }
   try {
     const absPath = resolveSafeStoragePath(storageKey);
@@ -434,7 +439,7 @@ function tokensCompatible(expected: string | null | undefined, extracted: string
   const a = normalizeToken(expected);
   const b = normalizeToken(extracted);
   if (!a || !b) return 'UNVERIFIABLE';
-  if (a === b || a.includes(b) || b.includes(a)) return 'MATCH';
+  if (a === b) return 'MATCH';
   return 'MISMATCH';
 }
 
@@ -448,6 +453,7 @@ export interface DeterministicValidationInput {
     holder_name?: string;
     aircraft_registration?: string;
     issuing_authority?: string;
+    mission_reference?: string;
   };
 }
 
@@ -752,12 +758,24 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
     scope: params.scope,
   });
 
-  const validation = runDeterministicValidation({
+  const deterministicValidation = runDeterministicValidation({
     extraction,
     declaredDocType: params.declaredDocType,
     requirement: params.requirement,
     submittedMetadata: params.submittedMetadata,
   });
+  const validation: DeterministicValidationOutput =
+    persistenceStatus === 'PERSISTED'
+      ? deterministicValidation
+      : {
+          ...deterministicValidation,
+          documentStatus: 'PROCESSING_FAILED',
+          validationDecision: 'NOT_REQUESTED',
+          reasons: [
+            ...deterministicValidation.reasons,
+            'PRIVATE_EVIDENCE_NOT_DURABLY_STORED: the document was not accepted because its evidence file could not be persisted to private storage.',
+          ],
+        };
 
   const event: DocumentIntelligenceEvent = {
     event_id: eventId,
