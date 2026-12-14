@@ -247,6 +247,11 @@ adminRouter.post('/orm/link', async (req: AuthenticatedRequest, res: Response) =
         : 'The identity link could not be saved.', req.requestId);
     return;
   }
+  const localOrganisation = store.organisations.find((organisation) => organisation.id === organisationId);
+  if (localOrganisation) {
+    localOrganisation.orm_operator_id = ormOperatorId;
+    await persistStoreNow();
+  }
   sendSuccess(res, 200, { linked: true, organisation_id: organisationId, orm_operator_id: ormOperatorId }, req.requestId);
 });
 
