@@ -458,6 +458,7 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                             className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
                           >
                             <option value="CREW_MANIFEST">Crew Manifest (mission-specific)</option>
+                            {m.passenger_count > 0 && <option value="PASSENGER_MANIFEST">Passenger Manifest (passenger missions)</option>}
                             {m.route_classification?.jurisdiction_type === 'INTERNATIONAL' && (
                               <>
                                 <option value="OVERFLIGHT_PERMIT">Overflight Permit (if required)</option>
