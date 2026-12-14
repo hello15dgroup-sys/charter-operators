@@ -1,6 +1,7 @@
 import type { MissionEngagement, AircraftRecord } from '../types.ts';
 import { getSupabaseAdmin } from './supabase.ts';
 import { store } from '../store.ts';
+import { computeCrewCredentialState, isDocumentCurrentlyValid } from '../stateEngine.ts';
 import { resolveAirportByCode } from './airfields.ts';
 
 type FindingSeverity = 'INFO' | 'ATTENTION' | 'CRITICAL_REVIEW';
@@ -164,6 +165,25 @@ function recordText(record: Record<string, unknown>): string {
   ].map((value) => typeof value === 'string' ? value : JSON.stringify(value || '')).join(' ');
 }
 
+function extractedStringArray(value: unknown): string[] {
+  let candidate = value;
+  if (typeof candidate === 'string') {
+    try { candidate = JSON.parse(candidate); } catch {
+      return candidate.split(/[\\n,;]+/).map((item) => item.trim()).filter(Boolean);
+    }
+  }
+  if (!Array.isArray(candidate)) return [];
+  return candidate.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map((item) => item.trim());
+}
+
+function normalisePersonName(value: string): string {
+  return value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
+}
+
+function normaliseAircraftType(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
 function recordIsExplicitlyOpen(record: Record<string, unknown>): boolean {
   const status = String(record.status || record.record_status || record.defect_status || record.rectification_status || '').toUpperCase();
   return ['OPEN', 'DEFERRED', 'OUTSTANDING', 'PENDING', 'MEL_DEFERRED'].includes(status);
@@ -264,7 +284,102 @@ export async function assessMissionIntelligence(params: {
     Boolean(recordText(record).trim()) && !recordIsExplicitlyOpen(record) &&
     !['CLOSED', 'RECTIFIED', 'CANCELLED', 'RESOLVED'].includes(String(record.status || record.record_status || record.defect_status || '').toUpperCase()),
   );
+  const crewManifest = (mission.evidence || []).find((item) => item.evidence_type === 'CREW_MANIFEST');
+  const crewManifestEvent = crewManifest?.document_intelligence_event_id
+    ? store.documentIntelligenceEvents.find((item) => item.event_id === crewManifest.document_intelligence_event_id)
+    : null;
+  const crewFields = crewManifestEvent?.structured_extraction || {};
+  const crewNames = extractedStringArray(
+    crewFields.crew_member_names || crewFields.additional_fields?.crew_member_names,
+  );
+  const crewRoles = extractedStringArray(
+    crewFields.crew_roles || crewFields.additional_fields?.crew_roles,
+  );
+  const crewMembers = crewNames.map((name, index) => {
+    const normalizedName = normalisePersonName(name);
+    const person = store.personnel.find((item) =>
+      item.organisation_id === params.organisationId &&
+      normalisePersonName(item.full_name) === normalizedName,
+    );
+    if (!person) return { name, role: crewRoles[index] || null, matched: false, readiness: 'NOT_IN_OPERATOR_REGISTER' };
+    const credential = computeCrewCredentialState(person);
+    const memberDocs = store.crewDocuments.filter((doc) =>
+      doc.organisation_id === params.organisationId &&
+      doc.stakeholder_id === person.id &&
+      doc.status !== 'SUPERSEDED',
+    );
+    const typeRatingDocs = memberDocs.filter((doc) =>
+      doc.document_type === 'TYPE_RATING_ENDORSEMENT' && isDocumentCurrentlyValid(doc),
+    );
+    const expectedType = normaliseAircraftType(aircraft.model);
+    const matchingTypeRating = typeRatingDocs.some((doc) => {
+      const event = store.documentIntelligenceEvents.find((item) => item.event_id === doc.latest_event_id);
+      const fields = event?.structured_extraction || {};
+      const rating = normaliseAircraftType(String(
+        fields.type_rating || fields.aircraft_type || fields.additional_fields?.type_rating || '',
+      ));
+      return Boolean(rating && expectedType && (rating.includes(expectedType) || expectedType.includes(rating)));
+    });
+    return {
+      name,
+      role: person.role,
+      matched: true,
+      readiness: credential.credential_readiness,
+      credential_summary: credential.credential_summary,
+      type_rating_evidence_found: matchingTypeRating,
+    };
+  });
+  const crewSnapshot = {
+    manifest_present: Boolean(crewManifest),
+    manifest_status: crewManifest?.status || null,
+    extracted_crew_names: crewNames,
+    extracted_crew_roles: crewRoles,
+    members: crewMembers,
+    note: 'Crew names are matched to the operator personnel register. Credentials are evidence checks, not a substitute for operator crew assignment and licensing review.',
+  };
 
+  if (!crewManifest || !crewNames.length) add({
+    code: 'CREW_MANIFEST_NOT_CONFIRMED', severity: 'ATTENTION',
+    title: 'Mission crew manifest needs confirmation',
+    message: 'A current crew manifest with extractable crew names is not available for this mission.',
+    action_required: 'Upload the assigned crew manifest when the crew is confirmed. Existing verified crew credentials will be reused; individual licence and medical documents do not need to be re-uploaded for each mission.',
+    evidence_refs: crewManifest?.id ? [String(crewManifest.id)] : [],
+  });
+  if (crewManifest && !['ACCEPTED', 'VERIFIED'].includes(String(crewManifest.status).toUpperCase())) add({
+    code: 'CREW_MANIFEST_REQUIRES_REVIEW', severity: 'ATTENTION',
+    title: 'Crew manifest is awaiting review',
+    message: 'The crew manifest is on file but has not reached an accepted or verified evidence status.',
+    action_required: 'Confirm the extracted names and roles against the operator’s assigned crew roster.',
+    evidence_refs: [String(crewManifest.id)],
+  });
+  for (const member of crewMembers) {
+    if (!member.matched) {
+      add({
+        code: 'CREW_MEMBER_NOT_IN_OPERATOR_REGISTER', severity: 'ATTENTION',
+        title: 'A manifest crew member is not in the operator personnel register',
+        message: `${member.name} could not be matched to a personnel record for this operator.`,
+        action_required: 'Confirm the crew member identity and complete their operator personnel onboarding before relying on their credentials.',
+        evidence_refs: crewManifest?.id ? [String(crewManifest.id)] : [],
+      });
+    } else if (member.readiness !== 'READY') {
+      add({
+        code: 'CREW_CREDENTIALS_REQUIRE_REVIEW', severity: 'ATTENTION',
+        title: `Crew credentials need attention: ${member.name}`,
+        message: String(member.credential_summary || 'One or more role-required crew credentials are missing, expired or awaiting review.'),
+        action_required: 'Review the crew member’s existing licence, medical and identity records. Upload only the missing or updated credential.',
+        evidence_refs: crewManifest?.id ? [String(crewManifest.id)] : [],
+      });
+    }
+    if (member.matched && ['PIC_CAPTAIN', 'FIRST_OFFICER'].includes(String(member.role)) && !member.type_rating_evidence_found) {
+      add({
+        code: 'CREW_TYPE_RATING_REQUIRES_CONFIRMATION', severity: 'ATTENTION',
+        title: `Confirm aircraft type rating for ${member.name}`,
+        message: `No current type-rating evidence matching ${aircraft.model} was identified in the crew record. The system has not assumed the pilot is unqualified.`,
+        action_required: 'Confirm the applicable aircraft type rating and recurrent qualification with the operator’s crew records before flight.',
+        evidence_refs: crewManifest?.id ? [String(crewManifest.id)] : [],
+      });
+    }
+  }
   if (!latestMel) add({
     code: 'AIRCRAFT_MEL_NOT_ON_FILE', severity: 'ATTENTION',
     title: 'Approved aircraft MEL not on file',
@@ -545,10 +660,12 @@ export async function assessMissionIntelligence(params: {
     route_snapshot: routeSnapshot,
     weather_snapshot: weatherSnapshot,
     maintenance_snapshot: maintenanceSnapshot,
+    crew_snapshot: crewSnapshot,
     findings,
     source_metadata: {
       weather_sources: ['Open-Meteo Forecast API', 'NOAA Aviation Weather Center METAR/TAF API'],
       weather_assessed_at: now,
+      crew_source: 'OCC mission crew manifest and operator personnel/credential registries',
       maintenance_source: 'Supabase aircraft maintenance and aircraft document registries',
       methodology: 'Rule-based screening; not an airworthiness determination or dispatch release.',
       forecast_summaries: summaries,
@@ -599,6 +716,7 @@ export async function assessMissionIntelligence(params: {
     route: routeSnapshot,
     weather: weatherSnapshot,
     maintenance: maintenanceSnapshot,
+    crew: crewSnapshot,
     findings,
     operations_log_entries_created: logRows.length,
     decision_authority: 'OPERATOR_AUTHORISED_PERSONNEL',
@@ -634,6 +752,7 @@ export async function getMissionIntelligenceHistory(params: {
     route: row.route_snapshot || {},
     weather: row.weather_snapshot || {},
     maintenance: row.maintenance_snapshot || {},
+    crew: row.crew_snapshot || {},
     note: 'Historical decision-support screening only; it is not an airworthiness determination or flight release.',
     operational_release: false,
   }));
