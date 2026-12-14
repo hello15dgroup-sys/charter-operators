@@ -211,6 +211,7 @@ export async function assessMissionIntelligence(params: {
     throw new Error('AIRCRAFT_UUID_MISSING: Selected aircraft has no durable aircraft UUID for maintenance evidence lookup.');
   }
   const targetDate = missionDepartureDate(mission);
+  const departureInstant = safeDate(mission.operating_window_start) || (targetDate ? safeDate(`${targetDate}T00:00:00Z`) : null);
   const findings: MissionFinding[] = [];
   const add = (finding: MissionFinding) => findings.push(finding);
   const operatorDocuments = store.documents.filter((doc) =>
@@ -600,7 +601,6 @@ export async function assessMissionIntelligence(params: {
     action_required: 'Have maintenance control reconcile the MEL revision and each affected deferred item before the mission is assessed further.',
     evidence_refs: revisionMismatches.map((record: any) => String(record.id)).concat(latestMel ? [String(latestMel.id)] : []),
   });
-  const departureInstant = safeDate(mission.operating_window_start) || (targetDate ? safeDate(`${targetDate}T00:00:00Z`) : null);
   const overdueRecords = openRecords.filter((record: any) => {
     const dueAt = safeDate(record.due_at || record.mel_expires_at);
     const dueHours = Number(record.due_flight_hours);
