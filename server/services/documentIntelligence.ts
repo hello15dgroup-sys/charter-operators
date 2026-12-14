@@ -252,11 +252,13 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
   const fields: ExtractedDocumentFields = {
     document_category: firstText(extraction, ['document_type']),
     holder_or_company_name: firstText(merged, [
-      'operator_name', 'insured_party', 'holder_or_company_name', 'person_name', 'pilot_name', 'passenger_name',
+      'operator_name', 'insured_party', 'holder_or_company_name', 'person_name',
+      'beneficial_owner_name', 'account_holder_name', 'pilot_name', 'passenger_name',
     ]),
     document_number: firstText(merged, [
       'document_number', 'certificate_number', 'license_number', 'policy_number',
-      'permit_number', 'station_licence_number', 'maintenance_release_reference', 'registration_number',
+      'permit_number', 'station_licence_number', 'maintenance_release_reference',
+      'registration_number', 'passport_number', 'visa_number', 'identity_document_number',
     ]),
     aircraft_registration: firstText(merged, ['aircraft_registration', 'aircraft_tail', 'registration_number']),
     issuing_authority: firstText(merged, ['issuing_authority', 'authority_issuing_body', 'issuer']),
