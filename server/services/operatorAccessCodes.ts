@@ -178,6 +178,9 @@ export async function lookupOperatorAccessCode(
   const pendingClaim = cleanEmail
     ? await findExistingAccessCodeClaim(cleanCode, cleanEmail)
     : null;
+  if (pendingClaim && localRecord && !localRecord.orm_operator_id) {
+    localRecord.orm_operator_id = pendingClaim.orm_operator_id;
+  }
   if (pendingClaim) {
     // The invitation claim is a recovery checkpoint only until the durable
     // operator identity exists. Once the account row is committed, the
@@ -218,9 +221,9 @@ export async function lookupOperatorAccessCode(
                 redeemed_at: new Date().toISOString(),
                 redeemed_by_email: cleanEmail,
                 organisation_id: pendingClaim.organisation_id,
-                orm_operator_id: pendingClaim.orm_operator_id ? String(pendingClaim.orm_operator_id) : null,
+                orm_operator_id: pendingClaim.orm_operator_id,
               },
-              pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id, ormOperatorId: pendingClaim.orm_operator_id ? String(pendingClaim.orm_operator_id) : null },
+              pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id, ormOperatorId: pendingClaim.orm_operator_id },
             };
           }
         }
@@ -254,7 +257,7 @@ export async function lookupOperatorAccessCode(
             redeemed_at: new Date().toISOString(),
             redeemed_by_email: cleanEmail,
             organisation_id: pendingClaim.organisation_id,
-            orm_operator_id: pendingClaim.orm_operator_id ? String(pendingClaim.orm_operator_id) : null,
+            orm_operator_id: pendingClaim.orm_operator_id,
           },
           existingOrganisationId: membership?.organisation_id || pendingClaim.organisation_id,
           existingUserId: String(durableUser.id),
@@ -285,8 +288,9 @@ export async function lookupOperatorAccessCode(
           redeemed_at: new Date().toISOString(),
           redeemed_by_email: cleanEmail,
           organisation_id: pendingClaim.organisation_id,
+          orm_operator_id: pendingClaim.orm_operator_id,
         },
-        pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
+        pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id, ormOperatorId: pendingClaim.orm_operator_id },
       };
     }
     const claimedUser = store.users.find((u) => u.id === pendingClaim.user_id);
@@ -307,6 +311,8 @@ export async function lookupOperatorAccessCode(
           redeemed_at: new Date().toISOString(),
           redeemed_by_email: cleanEmail,
           organisation_id: pendingClaim.organisation_id,
+
+          orm_operator_id: pendingClaim.orm_operator_id,
         },
         existingOrganisationId: membership?.organisation_id || pendingClaim.organisation_id,
         existingUserId: claimedUser.id,
@@ -327,9 +333,34 @@ export async function lookupOperatorAccessCode(
         redeemed_at: new Date().toISOString(),
         redeemed_by_email: cleanEmail,
         organisation_id: pendingClaim.organisation_id,
+
+        orm_operator_id: pendingClaim.orm_operator_id,
       },
-      pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id },
+      pendingClaim: { userId: pendingClaim.user_id, organisationId: pendingClaim.organisation_id, ormOperatorId: pendingClaim.orm_operator_id },
     };
+  }
+
+  if (localRecord && !localRecord.orm_operator_id) {
+    const client = getSupabaseAdmin();
+    if (client) {
+      const { data: durableInvitation, error: invitationLookupError } = await client
+        .from('operator_access_codes')
+        .select('orm_operator_id,expires_at,status,redeemed_at,occ_organisation_id')
+        .eq('access_code', upperCode)
+        .maybeSingle();
+      if (invitationLookupError) throw new Error('Could not verify the invitation ORM identity assignment.');
+      if (durableInvitation) {
+        localRecord.orm_operator_id = durableInvitation.orm_operator_id ? String(durableInvitation.orm_operator_id) : null;
+        localRecord.source = 'SUPABASE_OPERATOR_ACCESS_CODES';
+        localRecord.external_row_id = upperCode;
+        if (durableInvitation.expires_at) localRecord.expires_at = String(durableInvitation.expires_at);
+        if (durableInvitation.occ_organisation_id) localRecord.organisation_id = String(durableInvitation.occ_organisation_id);
+        if (durableInvitation.redeemed_at) localRecord.redeemed_at = String(durableInvitation.redeemed_at);
+        if (durableInvitation.status === 'REDEEMED' || durableInvitation.redeemed_at) localRecord.status = 'REDEEMED';
+        else if (durableInvitation.status === 'REVOKED') localRecord.status = 'REVOKED';
+        else if (durableInvitation.status === 'EXPIRED') localRecord.status = 'EXPIRED';
+      }
+    }
   }
 
   if (localRecord) {
@@ -544,7 +575,6 @@ export async function lookupOperatorAccessCode(
       organisation_id: null,
       source: 'SUPABASE_OPERATOR_ACCESS_CODES',
       external_row_id: idInfo?.value || null,
-      orm_operator_id: pickString(matchedRow, ['orm_operator_id']) || null,
     };
     store.accessCodes.unshift(mirroredRecord);
 
@@ -600,6 +630,7 @@ export async function syncExternalAccessCodeRedemption(
     if ('redeemed_at' in match) patch.redeemed_at = new Date().toISOString();
     if ('redeemed_by_email' in match) patch.redeemed_by_email = email;
     if ('organisation_id' in match) patch.organisation_id = organisationId;
+    if ('occ_organisation_id' in match) patch.occ_organisation_id = organisationId;
 
     if (Object.keys(patch).length > 0) {
       await client
@@ -709,7 +740,8 @@ export async function listSupabaseOperatorAccessCodes(): Promise<AccessCodeRecor
         expires_at: expiresAt,
         redeemed_at: pickString(r, ['redeemed_at']) || null,
         redeemed_by_email: pickString(r, ['redeemed_by_email']) || null,
-        organisation_id: pickString(r, ['organisation_id']) || null,
+        organisation_id: pickString(r, ['occ_organisation_id', 'organisation_id']) || null,
+        orm_operator_id: pickString(r, ['orm_operator_id']) || null,
         source: 'SUPABASE_OPERATOR_ACCESS_CODES',
         external_row_id: idInfo?.value || null,
       };

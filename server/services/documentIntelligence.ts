@@ -20,6 +20,17 @@ import type {
   ValidationDecision,
 } from '../types.ts';
 
+export interface DocumentIntelligenceServiceBinding {
+  fetch(request: Request | string, init?: RequestInit): Promise<Response>;
+}
+
+let documentIntelligenceBinding: DocumentIntelligenceServiceBinding | null = null;
+
+/** Injected by the Cloudflare Worker entrypoint for this isolate. */
+export function setDocumentIntelligenceBinding(binding?: DocumentIntelligenceServiceBinding): void {
+  documentIntelligenceBinding = binding || null;
+}
+
 export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024; // 20 MB
 
 export const ALLOWED_DOCUMENT_MIMES = new Set<string>([
@@ -385,16 +396,22 @@ async function extractWithDocumentWorker(params: {
   };
   requirement: DocumentRequirement | null;
 }): Promise<DocumentWorkerExtractionResult> {
-  const baseUrl = String(process.env.DOC_INTELLIGENCE_WORKER_URL || '').trim().replace(/\/+$/, '');
+  // Production Cloudflare-to-Cloudflare calls use a Service Binding. No bearer
+  // token is required or sent on this private transport. URL/token remains a
+  // local-development compatibility path only.
+  const binding = documentIntelligenceBinding;
+  let baseUrl = String(process.env.DOC_INTELLIGENCE_WORKER_URL || '').trim();
+  while (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1);
   const token = String(process.env.DOC_INTELLIGENCE_WORKER_TOKEN || '').trim();
-  if (!baseUrl || !token) {
+  if (!binding && (!baseUrl || !token)) {
     return {
       succeeded: false, confidence: 0, fields: null, rawTextSnippet: null,
-      errorMessage: 'The Document Intelligence Worker URL and service token must both be configured.',
+      errorMessage: 'The internal Document Intelligence Service Binding is not configured.',
       isDocument: null, isAviationDocument: null, provider: '15d-document-intelligence-api', model: 'unavailable',
     };
   }
-  const endpoint = /\/v1\/documents\/analyze$/i.test(baseUrl)
+  const endpoint = 'https://document-api.internal/v1/documents/analyze';
+  const developmentEndpoint = baseUrl.toLowerCase().endsWith('/v1/documents/analyze')
     ? baseUrl
     : `${baseUrl}/v1/documents/analyze`;
   const form = new FormData();
@@ -424,15 +441,15 @@ async function extractWithDocumentWorker(params: {
   }));
 
   try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'X-Request-ID': params.requestId,
-        ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}),
-      },
-      body: form,
+    const headers = new Headers({
+      'X-Request-ID': params.requestId,
+      ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}),
     });
+    if (!binding) headers.set('Authorization', `Bearer ${token}`);
+    const request = new Request(binding ? endpoint : developmentEndpoint, {
+      method: 'POST', headers, body: form,
+    });
+    const response = binding ? await binding.fetch(request) : await fetch(request);
     const responseText = await response.text();
     let payload: any;
     try {
@@ -505,6 +522,9 @@ const REQUIRED_VISIBLE_FIELDS: Record<string, string[]> = {
   AIRCRAFT_REGISTRATION_CERT: ['aircraft_registration', 'aircraft_serial_number', 'document_number', 'issuing_authority'],
   RADIO_LICENCE: ['aircraft_registration', 'document_number', 'issuing_authority'],
   MAINTENANCE_RELEASE: ['aircraft_registration', 'document_number', 'signatory_name', 'maintenance_action'],
+  AIRCRAFT_MEL: ['aircraft_registration', 'aircraft_serial_number', 'document_number', 'issuing_authority'],
+  LATEST_MAINTENANCE_LOG: ['aircraft_registration', 'issue_date', 'signatory_name', 'maintenance_action'],
+  DEFERRED_DEFECT_REGISTER: ['aircraft_registration', 'issue_date', 'deferred_defects'],
   PILOT_LICENCE: ['holder_or_company_name', 'document_number', 'issuing_authority', 'licence_category'],
   MEDICAL_CERTIFICATE: ['holder_or_company_name', 'document_number', 'issuing_authority', 'medical_class'],
   TYPE_RATING_ENDORSEMENT: ['holder_or_company_name', 'document_number', 'issuing_authority', 'type_rating'],

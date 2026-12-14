@@ -99,8 +99,8 @@ export interface RouteClassification {
 
 export interface OrganisationProfile {
   id: string;
-  orm_operator_id?: string | null;
   uuid?: string;
+  orm_operator_id?: string | null;
   legal_name: string;
   trading_name: string;
   registration_number: string;
@@ -490,6 +490,47 @@ export interface PayoutDestination {
   rejection_reason: string | null;
   verified_at: string | null;
   updated_at: string;
+}
+
+
+export interface MissionIntelligenceFinding {
+  code: string;
+  severity: 'INFO' | 'ATTENTION' | 'CRITICAL_REVIEW';
+  title: string;
+  message: string;
+  action_required: string | null;
+  evidence_refs: string[];
+}
+
+export interface MissionIntelligenceAssessment {
+  assessment_id: string;
+  assessment_status: 'INFORMATION' | 'ATTENTION' | 'CRITICAL_REVIEW' | 'DATA_INCOMPLETE';
+  assessed_at: string;
+  mission_reference: string;
+  aircraft: { id: string; registration: string; model: string };
+  route: Record<string, unknown>;
+  weather: Record<string, unknown>;
+  maintenance: Record<string, unknown>;
+  crew: Record<string, unknown>;
+  eligibility: Record<string, unknown>;
+  findings: MissionIntelligenceFinding[];
+  operations_log_entries_created: number;
+  decision_authority: 'OPERATOR_AUTHORISED_PERSONNEL';
+  operational_release: false;
+  note: string;
+}
+
+export interface MissionIntelligenceHistory {
+  assessments: Array<Record<string, unknown>>;
+  operations_log: Array<{
+    id: string;
+    event_type: string;
+    severity: 'INFO' | 'ATTENTION' | 'CRITICAL_REVIEW' | 'SYSTEM';
+    message: string;
+    action_required: string | null;
+    occurred_at: string;
+    event_payload: Record<string, unknown>;
+  }>;
 }
 
 export interface MissionReusableDocument {

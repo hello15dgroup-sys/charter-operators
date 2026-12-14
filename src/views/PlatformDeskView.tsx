@@ -46,6 +46,11 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
   const [inviteDays, setInviteDays] = useState('14');
+  const [ormOperators, setOrmOperators] = useState<Awaited<ReturnType<typeof occApi.getOrmOperators>>['items']>([]);
+  const [selectedOrmOperatorId, setSelectedOrmOperatorId] = useState('');
+  const [occOrganisations, setOccOrganisations] = useState<Awaited<ReturnType<typeof occApi.getOrmOperators>>['organisations']>([]);
+  const [selectedLinkOrganisationId, setSelectedLinkOrganisationId] = useState('');
+  const [selectedLinkOrmOperatorId, setSelectedLinkOrmOperatorId] = useState('');
 
   // Publish mission form
   const [msnOrgId, setMsnOrgId] = useState('');
@@ -60,8 +65,13 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await occApi.getAdminOverview();
+      const [res, ormRegistry] = await Promise.all([occApi.getAdminOverview(), occApi.getOrmOperators()]);
       setData(res);
+      setOrmOperators(ormRegistry.items);
+      setOccOrganisations(ormRegistry.organisations);
+      if (selectedLinkOrganisationId && !ormRegistry.organisations.some((org) => org.id === selectedLinkOrganisationId && !org.orm_operator_id)) setSelectedLinkOrganisationId('');
+      if (selectedLinkOrmOperatorId && !ormRegistry.items.some((operator) => operator.id === selectedLinkOrmOperatorId && !operator.linked_organisation_id)) setSelectedLinkOrmOperatorId('');
+      if (selectedOrmOperatorId && !ormRegistry.items.some((operator) => operator.id === selectedOrmOperatorId && !operator.linked_organisation_id)) setSelectedOrmOperatorId('');
       if (!msnOrgId && res.organisations.length > 0) {
         setMsnOrgId(res.organisations[0].organisation.id);
       }
@@ -70,7 +80,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [msnOrgId]);
+  }, [msnOrgId, selectedOrmOperatorId, selectedLinkOrganisationId, selectedLinkOrmOperatorId]);
 
   useEffect(() => {
     void refresh();
@@ -198,11 +208,11 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
             <KeyRound className="w-4 h-4 text-sky-300" />
             <span>Issue Airline Invitation Access Code</span>
           </div>
-          <NeoInset className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-center">
+          <NeoInset className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-center">
             <input
               value={inviteName}
               onChange={(e) => setInviteName(e.target.value)}
-              placeholder="Airline company name"
+              placeholder="Invitation display name (optional)"
               className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
             />
             <input
@@ -212,6 +222,18 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
               placeholder="Operator email (sends via GAS)"
               className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
             />
+            <select
+              value={selectedOrmOperatorId}
+              onChange={(e) => setSelectedOrmOperatorId(e.target.value)}
+              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+            >
+              <option value="">Select existing ORM operator identity</option>
+              {ormOperators.filter((operator) => !operator.linked_organisation_id).map((operator) => (
+                <option key={operator.id} value={operator.id}>
+                  {operator.operator_id} · {operator.company_name} · {operator.contact_email} · {operator.status} / {operator.compliance_status} · {operator.is_orm_eligible ? 'ORM eligible' : 'Not yet eligible'}
+                </option>
+              ))}
+            </select>
             <input
               type="number"
               value={inviteDays}
@@ -221,6 +243,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
             />
             <LiquidGlassButton
               mode="blue"
+              disabled={!selectedOrmOperatorId}
               onClick={async () => {
                 setError(null);
                 setNotice(null);
@@ -228,6 +251,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
                   const res = await occApi.adminIssueAccessCode({
                     intended_email: inviteEmail.trim() || undefined,
                     intended_operator_name: inviteName.trim() || undefined,
+                    orm_operator_id: selectedOrmOperatorId,
                     valid_days: Number(inviteDays || 14),
                   });
                   await refresh();
@@ -247,13 +271,16 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
 
           {data && data.access_codes.length > 0 && (
             <div className="space-y-2">
-              {data.access_codes.map((c) => (
+              {data.access_codes.map((c) => {
+                const linkedOrm = ormOperators.find((operator) => operator.id === c.orm_operator_id);
+                return (
                 <NeoInset key={c.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div>
                     <span className="font-mono-tabular text-white font-medium">{c.code}</span>
                     <span className="text-[#9E9CB5] ml-3">
                       {c.intended_operator_name || 'Open invitation'}
                       {c.intended_email ? ` · ${c.intended_email}` : ''}
+                      {linkedOrm ? ` · ORM ${linkedOrm.operator_id}` : ''}
                       {c.redeemed_by_email ? ` · Redeemed by ${c.redeemed_by_email}` : ''}
                     </span>
                   </div>
@@ -275,9 +302,77 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
                     )}
                   </div>
                 </NeoInset>
-              ))}
+                );
+              })}
             </div>
           )}
+        </NeoCard>
+
+        {/* Link existing OCC organisation identities to the canonical ORM registry */}
+        <NeoCard className="space-y-4">
+          <div className="font-display-syncopate text-xs text-white flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-sky-300" />
+            <span>Link Existing OCC Organisations to ORM</span>
+          </div>
+          <p className="text-xs text-[#9E9CB5]">
+            Use this only for organisations that already exist in OCC. The link preserves the existing ORM identity and does not activate or approve the operator.
+          </p>
+          <NeoInset className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+            <select
+              value={selectedLinkOrganisationId}
+              onChange={(e) => setSelectedLinkOrganisationId(e.target.value)}
+              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+            >
+              <option value="">Select existing OCC organisation</option>
+              {occOrganisations.filter((org) => !org.orm_operator_id).map((org) => (
+                <option key={org.id} value={org.id}>{org.legal_name} · {org.business_email}</option>
+              ))}
+            </select>
+            <select
+              value={selectedLinkOrmOperatorId}
+              onChange={(e) => setSelectedLinkOrmOperatorId(e.target.value)}
+              className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+            >
+              <option value="">Select existing ORM identity</option>
+              {ormOperators.filter((operator) => !operator.linked_organisation_id).map((operator) => (
+                <option key={operator.id} value={operator.id}>{operator.operator_id} · {operator.company_name} · {operator.contact_email} · {operator.status} / {operator.compliance_status} · {operator.is_orm_eligible ? 'Eligible' : 'Not yet eligible'}</option>
+              ))}
+            </select>
+            <LiquidGlassButton
+              mode="blue"
+              disabled={!selectedLinkOrganisationId || !selectedLinkOrmOperatorId}
+              onClick={async () => {
+                setError(null);
+                setNotice(null);
+                try {
+                  await occApi.adminLinkOrmOrganisation({
+                    organisation_id: selectedLinkOrganisationId,
+                    orm_operator_id: selectedLinkOrmOperatorId,
+                  });
+                  setNotice('OCC organisation linked to its existing ORM operator identity. Eligibility status was not changed.');
+                  setSelectedLinkOrganisationId('');
+                  setSelectedLinkOrmOperatorId('');
+                  await refresh();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Could not link OCC organisation to ORM.');
+                }
+              }}
+            >
+              Link identities
+            </LiquidGlassButton>
+          </NeoInset>
+          {occOrganisations.filter((org) => org.orm_operator_id).map((org) => {
+            const linked = ormOperators.find((operator) => operator.id === org.orm_operator_id);
+            return (
+              <NeoInset key={org.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div>
+                  <span className="text-white">{org.legal_name}</span>
+                  <span className="text-[#9E9CB5] ml-3">{linked ? `${linked.operator_id} · ${linked.company_name}` : 'ORM identity linked'}</span>
+                </div>
+                <AuthoritativeStateText status={linked?.is_orm_eligible ? 'ORM_ELIGIBLE' : 'NOT_YET_ELIGIBLE'} />
+              </NeoInset>
+            );
+          })}
         </NeoCard>
 
         {/* 2. Documents, Fleet, Bases & Crew Review Queue */}

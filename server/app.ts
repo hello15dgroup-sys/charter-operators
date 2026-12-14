@@ -7,6 +7,7 @@ import {
 } from './routes/documents.ts';
 import { getOperatorAuthConfig, operatorRouter } from './routes/operator.ts';
 import { schedulePersist } from './services/persistence.ts';
+import { missionIntelligenceRouter } from './routes/missionIntelligence.ts';
 
 export interface CreateOccAppOptions {
   onMutateSuccess?: () => void;
@@ -58,6 +59,9 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
   // Shared public runtime configuration endpoint. Both OCC hostnames serve this same Worker.
   // Keep this response aligned with /v1/operator/auth/config; it contains readiness flags only.
   app.get('/api/config', getOperatorAuthConfig);
+
+  // Mission Intelligence is authenticated independently and mounted before the general operator router.
+  app.use('/v1/operator/mission-intelligence', missionIntelligenceRouter);
 
   // Controlled Airline Operator API
   app.use('/v1/operator', operatorRouter);

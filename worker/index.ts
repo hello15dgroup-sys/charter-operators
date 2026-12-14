@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { httpServerHandler, type WorkerFetchHandler } from 'cloudflare:node';
 import { createOccApp } from '../server/app.ts';
+import { setDocumentIntelligenceBinding } from '../server/services/documentIntelligence.ts';
 import { initPersistence, persistStoreNow } from '../server/services/persistence.ts';
+import { store } from '../server/store.ts';
+import { getSupabaseAdmin } from '../server/services/supabase.ts';
+import { assessMissionIntelligence } from '../server/services/missionIntelligence.ts';
 import type { CloudflareExecutionContext, OccWorkerEnv } from './types.ts';
 
 const WORKER_LOGICAL_PORT = 3000;
@@ -18,13 +22,12 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'SUPABASE_STORAGE_BUCKET',
     'VITE_SUPABASE_URL',
     'VITE_SUPABASE_PUBLISHABLE_KEY',
-    'DOC_INTELLIGENCE_WORKER_URL',
-    'DOC_INTELLIGENCE_WORKER_TOKEN',
     'AIRFIELD_WORKER_URL',
     'ALLOW_SANDBOX_MODE',
     'OCC_SEED_DEMO',
     'SUPABASE_SERVICE_ROLE_KEY',
     'GEMINI_API_KEY',
+    'OPEN_METEO_BASE_URL',
     'GAS_MAIL_WEBHOOK_URL',
     'GAS_WEBHOOK_URL',
     'MAIL_GAS_URL',
@@ -91,12 +94,100 @@ async function invokeNodeBridge(
 }
 
 export default {
+  async scheduled(
+    controller: { scheduledTime: number; cron: string },
+    env: OccWorkerEnv,
+    ctx: CloudflareExecutionContext,
+  ): Promise<void> {
+    void ctx;
+    syncBindingsToProcessEnv(env);
+    setDocumentIntelligenceBinding(env.DOCUMENT_INTELLIGENCE);
+    if ((env as unknown as { NODE_ENV?: string }).NODE_ENV !== 'production') {
+      console.info('[15D OCC] Mission Intelligence scheduler skipped outside production.');
+      return;
+    }
+    try {
+      await ensurePersistenceReady();
+      const client = getSupabaseAdmin();
+      if (!client) throw new Error('Supabase service-role client is unavailable to the Mission Intelligence scheduler.');
+
+      const now = controller.scheduledTime || Date.now();
+      const dueMissions = store.missions
+        .filter((mission) =>
+          mission.status === 'ACCEPTED' &&
+          Boolean(mission.assigned_aircraft_id) &&
+          typeof mission.operating_window_start === 'string' &&
+          mission.operating_window_start.includes('T') &&
+          /(?:Z|[+-]\d{2}:\d{2})$/i.test(mission.operating_window_start),
+        )
+        .map((mission) => ({
+          mission,
+          departureMs: Date.parse(mission.operating_window_start),
+        }))
+        .filter((item) => Number.isFinite(item.departureMs) && item.departureMs > now)
+        .map((item) => ({ ...item, hoursRemaining: (item.departureMs - now) / 3600000 }))
+        .filter((item) => item.hoursRemaining <= 48)
+        .sort((a, b) => a.hoursRemaining - b.hoursRemaining);
+
+      for (const item of dueMissions) {
+        const checkpoint: 'T48' | 'T24' | 'T6' =
+          item.hoursRemaining <= 6 ? 'T6' : item.hoursRemaining <= 24 ? 'T24' : 'T48';
+        const checkpointEvent = `MISSION_INTELLIGENCE_${checkpoint}_COMPLETED`;
+        const existing = await client.from('mission_operations_log')
+          .select('id')
+          .eq('organisation_id', item.mission.organisation_id)
+          .eq('mission_id', item.mission.id)
+          .eq('event_type', checkpointEvent)
+          .limit(1)
+          .maybeSingle();
+        if (existing.error) {
+          console.error('[15D OCC] Mission Intelligence checkpoint lookup failed.', {
+            mission: item.mission.mission_reference,
+            checkpoint,
+            message: existing.error.message,
+          });
+          continue;
+        }
+        if (existing.data) continue;
+
+        const aircraft = store.aircraft.find((record) =>
+          record.id === item.mission.assigned_aircraft_id &&
+          record.organisation_id === item.mission.organisation_id,
+        );
+        if (!aircraft) continue;
+
+        try {
+          await assessMissionIntelligence({
+            organisationId: item.mission.organisation_id,
+            actorId: 'SYSTEM_MISSION_INTELLIGENCE_SCHEDULER',
+            requestId: `mission-intelligence-${checkpoint.toLowerCase()}-${item.mission.id}-${Math.floor(item.departureMs)}`,
+            mission: item.mission,
+            aircraft,
+            checkpoint,
+          });
+        } catch (error) {
+          console.error('[15D OCC] Scheduled Mission Intelligence checkpoint failed.', {
+            mission: item.mission.mission_reference,
+            checkpoint,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    } catch (error) {
+      console.error('[15D OCC] Mission Intelligence scheduler could not initialise.', {
+        cron: controller.cron,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
   async fetch(
     request: Request,
     env: OccWorkerEnv,
     ctx: CloudflareExecutionContext,
   ): Promise<Response> {
     syncBindingsToProcessEnv(env);
+    setDocumentIntelligenceBinding(env.DOCUMENT_INTELLIGENCE);
     latestExecutionContext = ctx;
 
     const url = new URL(request.url);

@@ -28,14 +28,22 @@ html_handling = "auto-trailing-slash"
 not_found_handling = "single-page-application"
 run_worker_first = ["/v1/*", "/api/*"]
 
+[[services]]
+binding = "DOCUMENT_INTELLIGENCE"
+service = "document-api"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
 [durable_objects]
 bindings = []
 
 # ------------------------------------------------------------------------------
 # Runtime Environment Variables (Non-Sensitive)
 # Configure sensitive secrets separately via `wrangler secret put` or Dashboard
-# Secrets (`GEMINI_API_KEY`, `OCC_FILE_SIGNING_SECRET`,
-# `OCC_SESSION_SECRET`, `OCC_MFA_ENCRYPTION_KEY`, `SUPABASE_SERVICE_ROLE_KEY`).
+# Secrets (`GEMINI_API_KEY`, `OCC_FILE_SIGNING_SECRET`, `OCC_SESSION_SECRET`,
+# `OCC_MFA_ENCRYPTION_KEY`, `SUPABASE_SERVICE_ROLE_KEY`).
+# Optional OPEN_METEO_BASE_URL points to a separately operated HTTPS Open-Meteo instance.
 # ------------------------------------------------------------------------------
 [vars]
 NODE_ENV = "production"
@@ -44,22 +52,22 @@ SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
 SUPABASE_STORAGE_BUCKET = "occ-documents"
 VITE_SUPABASE_URL = "https://mhplukffgcxiorpfunyy.supabase.co"
 VITE_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_fmCwwyGOguTjtD7z0CO62Q_6yVE_XDh"
-DOC_INTELLIGENCE_WORKER_URL = "https://document-api.15dwingsltd.workers.dev"
 GAS_MAIL_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxY9oQOJRkcKYVzqLo7TKEZsrisXp6qn6Iu6tVHs6ozPmy2JJE6-QsPeic4TQWmvG8Lzg/exec"
 AIRFIELD_WORKER_URL = ""
 ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"
+OPEN_METEO_BASE_URL = ""
 
 # Isolated values for Cloudflare Workers Builds preview deployments.
 # Do not point preview builds at production Supabase or production workers.
 [previews.vars]
 NODE_ENV = "preview"
+OPEN_METEO_BASE_URL = ""
 APP_URL = "https://preview.invalid"
 SUPABASE_URL = ""
 SUPABASE_STORAGE_BUCKET = "occ-documents-preview"
 VITE_SUPABASE_URL = ""
 VITE_SUPABASE_PUBLISHABLE_KEY = ""
-DOC_INTELLIGENCE_WORKER_URL = ""
 AIRFIELD_WORKER_URL = ""
 ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"

@@ -23,11 +23,15 @@ Fallback data is never written to Supabase.
 
 ## Document Intelligence service configuration
 
-The OCC server calls the Document Intelligence Worker API v3.2.0. Configure:
-- `DOC_INTELLIGENCE_WORKER_URL` as the Worker base URL.
-- `DOC_INTELLIGENCE_WORKER_TOKEN` as a server-side secret matching the Document API Worker's `DOCUMENT_API_TOKEN`.
+The production OCC Worker calls the separate `document-api` Worker through the Cloudflare `DOCUMENT_INTELLIGENCE` Service Binding declared in `wrangler.toml`. The binding name is `DOCUMENT_INTELLIGENCE`; the target Worker service name is `document-api`.
 
-If either value is missing, the OCC server records extraction as failed and does not fall back to a separate Gemini implementation. A 200 response is accepted only when it is valid JSON, reports API version `3.2.0`, and contains a successful extraction contract.
+- Production Worker-to-Worker requests use `env.DOCUMENT_INTELLIGENCE.fetch(...)`.
+- The internal binding request does not send or require a Bearer token.
+- The OCC still validates the returned JSON contract and requires API version `3.2.0`.
+- The browser must not call the internal analysis route directly. The Document API's public endpoint must retain its own external access controls.
+- `DOC_INTELLIGENCE_WORKER_URL` and `DOC_INTELLIGENCE_WORKER_TOKEN` are retained only as a local-development compatibility path when running the Node server outside Cloudflare. They are not production binding requirements.
+
+The downstream `document-api` Worker must exist in the same Cloudflare account and must be deployed separately. Deploying the OCC Worker does not deploy or modify the Document API Worker.
 
 ## API response contract
 

@@ -336,7 +336,7 @@ export async function analyzeAndPersistDocument(params: {
     resolvedStakeholderId = auth.organisationId;
     holderNameForComparison = org.legal_name;
   } else if (scopeRaw === 'fleet') {
-    const isMaint = declaredDocType === 'MAINTENANCE_RELEASE';
+    const isMaint = ['MAINTENANCE_RELEASE', 'AIRCRAFT_MEL', 'LATEST_MAINTENANCE_LOG', 'DEFERRED_DEFECT_REGISTER'].includes(declaredDocType);
     if (
       (isMaint && !hasPermission(auth, 'SUBMIT_MAINTENANCE') && !hasPermission(auth, 'MANAGE_FLEET')) ||
       (!isMaint && !hasPermission(auth, 'MANAGE_FLEET') && !hasPermission(auth, 'SUBMIT_DOCUMENTS'))
@@ -1025,9 +1025,22 @@ export async function maintenanceRecordHandler(
 
   const contentType = String(req.headers['content-type'] || '').toLowerCase();
   if (contentType.includes('multipart/form-data') && req.file) {
+    const requestedType = normalizeDocumentType(
+      req.body?.declared_doc_type || req.body?.doc_type || 'MAINTENANCE_RELEASE',
+    );
+    const allowedMaintenanceTypes = new Set([
+      'MAINTENANCE_RELEASE',
+      'AIRCRAFT_MEL',
+      'LATEST_MAINTENANCE_LOG',
+      'DEFERRED_DEFECT_REGISTER',
+    ]);
+    if (!allowedMaintenanceTypes.has(requestedType)) {
+      sendError(res, 400, 'UNSUPPORTED_MAINTENANCE_DOCUMENT_TYPE', 'Choose a maintenance release, approved aircraft MEL, latest maintenance log, or deferred defect register.', req.requestId);
+      return;
+    }
     req.body = {
       ...req.body,
-      declared_doc_type: 'MAINTENANCE_RELEASE',
+      declared_doc_type: requestedType,
     };
     await analyzeAndPersistDocument({
       req,
@@ -1035,7 +1048,9 @@ export async function maintenanceRecordHandler(
       forcedScope: 'fleet',
       forcedStakeholderType: 'fleet',
       forcedStakeholderId: String(req.params.id),
-      forcedWorkflow: 'aircraft_maintenance_release',
+      forcedWorkflow: requestedType === 'MAINTENANCE_RELEASE'
+        ? 'aircraft_maintenance_release'
+        : `aircraft_${requestedType.toLowerCase()}_upload`,
     });
     return;
   }

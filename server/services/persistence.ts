@@ -216,6 +216,7 @@ async function syncNormalizedTables(): Promise<void> {
         store.organisations.map((o) => ({
           id: o.id,
           uuid: o.uuid,
+          orm_operator_id: o.orm_operator_id || null,
           legal_name: o.legal_name,
           trading_name: o.trading_name,
           registration_number: o.registration_number,

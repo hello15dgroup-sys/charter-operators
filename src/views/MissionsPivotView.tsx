@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { DocumentIntelligenceCard } from '../components/DocumentIntelligenceCard';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
+import { MissionIntelligencePanel } from '../components/MissionIntelligencePanel';
 import {
   AuthoritativeStateText,
   NeoCard,
@@ -140,7 +141,7 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
           const assignedPlane = fleet.find((f) => f.data.id === m.assigned_aircraft_id)?.data;
           const qAmt = quoteAmount[m.id] ?? m.disclosed_commercial_amount;
           const qNotes = quoteNotes[m.id] ?? 'Standard sector tariff & handling.';
-          const evType = evidenceType[m.id] ?? 'OVERFLIGHT_PERMIT';
+          const evType = evidenceType[m.id] ?? 'CREW_MANIFEST';
           const evNum = evidenceNumber[m.id] ?? '';
           const selectedFile = evidenceFileObj[m.id] || null;
           const selectedFileErr = evidenceFileErr[m.id] || null;
@@ -429,6 +430,11 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                     </NeoInset>
                   )}
 
+                  <MissionIntelligencePanel
+                    missionReference={m.mission_reference}
+                    aircraftId={m.assigned_aircraft_id || selectedAircraft[m.id] || ''}
+                  />
+
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {/* Required Mission Documents (Real Multipart Upload) */}
                     <NeoInset className="space-y-3">
@@ -438,6 +444,9 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                         </span>
                         <span className="text-[10px] text-[#9E9CB5]">PDF/Image · Max 20 MB</span>
                       </div>
+                      <p className="text-[11px] text-[#9E9CB5]">
+                        Upload only the evidence applicable to this route and operation. Permits, airport slots and ground-handling confirmations are conditional; they are not universal requirements.
+                      </p>
 
                       <div className="space-y-2">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -448,12 +457,17 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                             }
                             className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
                           >
-                            <option value="OVERFLIGHT_PERMIT">Overflight &amp; Landing Permit</option>
-                            <option value="CREW_MANIFEST">Crew Manifest</option>
-                            <option value="FLIGHT_PLAN_FILING">Operational Flight Plan</option>
-                            <option value="AIRCRAFT_READY">Aircraft Readiness Confirmation</option>
-                            <option value="WHEELS_UP_LOG">Departure Log</option>
-                            <option value="POST_FLIGHT_TECH_LOG">Post-Flight Sector Log</option>
+                            <option value="CREW_MANIFEST">Crew Manifest (mission-specific)</option>
+                            {m.passenger_count > 0 && <option value="PASSENGER_MANIFEST">Passenger Manifest (passenger missions)</option>}
+                            {m.route_classification?.jurisdiction_type === 'INTERNATIONAL' && (
+                              <>
+                                <option value="OVERFLIGHT_PERMIT">Overflight Permit (if required)</option>
+                                <option value="LANDING_PERMIT">Landing Permit (if required)</option>
+                              </>
+                            )}
+                            <option value="FLIGHT_PLAN_FILING">Flight Plan Filing (when required)</option>
+                            <option value="SLOT_CONFIRMATION">Airport Slot Confirmation (when required)</option>
+                            <option value="GROUND_HANDLING_CONFIRMATION">Ground Handling Confirmation (when required)</option>
                           </select>
                           <input
                             value={evNum}
