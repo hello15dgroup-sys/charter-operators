@@ -77,6 +77,20 @@ interface ToastState {
   mode: 'blue' | 'violet' | 'emerald' | 'amber' | 'crimson';
 }
 
+async function optionalWorkspaceLoad<T>(
+  label: string,
+  load: Promise<T>,
+  fallback: T,
+  failures: string[],
+): Promise<T> {
+  try {
+    return await load;
+  } catch {
+    failures.push(label);
+    return fallback;
+  }
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('overview');
   const [loading, setLoading] = useState(true);
@@ -144,6 +158,48 @@ export default function App() {
       // request. A failed dashboard endpoint must not erase a valid identity session.
       const meRes = profileSnapshot || await occApi.getMe();
       setMe(meRes);
+      const optionalFailures: string[] = [];
+      const now = new Date().toISOString();
+      const unavailableKyc: ResourceControls<KycApplication> = {
+        resource_id: 'kyc-unavailable',
+        status: 'UNAVAILABLE',
+        permitted_actions: [],
+        required_actions: [],
+        restriction: 'KYC_PROVIDER_UNAVAILABLE',
+        operator_actionable_reason: 'The KYC provider is not configured or could not be reached. No KYC action is enabled.',
+        deadline: null,
+        last_updated_at: now,
+        data: {
+          id: 'kyc-unavailable',
+          organisation_id: meRes.organisation_id,
+          provider_code: 'UNCONFIGURED',
+          provider_name: 'KYC service unavailable',
+          status: 'UNAVAILABLE',
+          jurisdiction_code: '',
+          legal_entity_name: meRes.organisation_name,
+          registration_number: '',
+          application_purpose: '',
+          parties: [],
+          source_of_funds: '',
+          evidence_refs: [],
+          provider_reference: null,
+          additional_info_request: null,
+          rejection_reason: null,
+          submitted_at: null,
+          decided_at: null,
+          expires_at: null,
+          updated_at: now,
+        },
+      };
+      const unavailableWallet: WalletBalances = {
+        currency: 'UNAVAILABLE',
+        available_balance: '0',
+        reserved_balance: '0',
+        pending_balance: '0',
+        settled_withdrawals: '0',
+        total_mission_earnings_settled: '0',
+        permitted_actions: [],
+      };
       const [
         orgRes,
         onbRes,
@@ -168,28 +224,39 @@ export default function App() {
         sessRes,
         clsRes,
       ] = await Promise.all([
+        // These two are the minimum identity/onboarding authority records.
+        // If either fails, retain the authenticated profile and show recovery UI.
         occApi.getOrganisation(),
         occApi.getOnboardingStatus(),
-        occApi.getDocumentRequirements(),
-        occApi.getDocuments(),
-        occApi.getDocumentExpirations(),
-        occApi.getBases(),
-        occApi.getFleet(),
-        occApi.getPersonnel(),
-        occApi.getEngagements(),
-        occApi.getKycStatus(),
-        occApi.getFinancialProducts(),
-        occApi.getDvaApplications(),
-        occApi.getDestinations(),
-        occApi.getWallet(),
-        occApi.getMissionPayouts(),
-        occApi.getWithdrawals(),
-        occApi.getTransactions(),
-        occApi.getNotifications(),
-        occApi.getMembers(),
-        occApi.getAudit(),
-        occApi.getSessions(),
-        occApi.getClosureStatus(),
+        optionalWorkspaceLoad('document requirements', occApi.getDocumentRequirements(), { requirements: [] }, optionalFailures),
+        optionalWorkspaceLoad('operator documents', occApi.getDocuments(), [], optionalFailures),
+        optionalWorkspaceLoad('document expirations', occApi.getDocumentExpirations(), {
+          summary: { expired: 0, within_24h: 0, within_7d: 0, within_30d: 0, valid: 0 },
+          expirations: [],
+        }, optionalFailures),
+        optionalWorkspaceLoad('operating bases', occApi.getBases(), [], optionalFailures),
+        optionalWorkspaceLoad('fleet records', occApi.getFleet(), [], optionalFailures),
+        optionalWorkspaceLoad('personnel records', occApi.getPersonnel(), [], optionalFailures),
+        optionalWorkspaceLoad('mission engagements', occApi.getEngagements(), [], optionalFailures),
+        optionalWorkspaceLoad('financial KYC', occApi.getKycStatus(), unavailableKyc, optionalFailures),
+        optionalWorkspaceLoad('financial products', occApi.getFinancialProducts(), [], optionalFailures),
+        optionalWorkspaceLoad('DVA applications', occApi.getDvaApplications(), [], optionalFailures),
+        optionalWorkspaceLoad('payout destinations', occApi.getDestinations(), [], optionalFailures),
+        optionalWorkspaceLoad('wallet balances', occApi.getWallet(), unavailableWallet, optionalFailures),
+        optionalWorkspaceLoad('mission payouts', occApi.getMissionPayouts(), [], optionalFailures),
+        optionalWorkspaceLoad('withdrawals', occApi.getWithdrawals(), [], optionalFailures),
+        optionalWorkspaceLoad('financial transactions', occApi.getTransactions(), [], optionalFailures),
+        optionalWorkspaceLoad('notifications', occApi.getNotifications(), [], optionalFailures),
+        optionalWorkspaceLoad('organisation members', occApi.getMembers(), { items: [], permitted_actions: [] }, optionalFailures),
+        optionalWorkspaceLoad('audit events', occApi.getAudit(), [], optionalFailures),
+        optionalWorkspaceLoad('active sessions', occApi.getSessions(), [], optionalFailures),
+        optionalWorkspaceLoad('closure status', occApi.getClosureStatus(), {
+          closure_status: 'UNKNOWN',
+          reason: null,
+          requested_effective_date: null,
+          blockers: [],
+          retention_notice: 'Closure status is unavailable. Retry workspace sync before taking closure-related action.',
+        }, optionalFailures),
       ]);
 
       setMe(meRes);
@@ -217,6 +284,13 @@ export default function App() {
       setSessions(sessRes);
       setClosureStatus(clsRes);
       setTelemetrySeries((prev) => [...prev.slice(1), onbRes.readiness_percentage]);
+      if (optionalFailures.length) {
+        showToast(
+          'Workspace partially available',
+          `${optionalFailures.length} secondary service(s) could not be loaded (${optionalFailures.join(', ')}). Your profile and onboarding remain available; unavailable services are shown without fabricated data or actions.`,
+          'amber',
+        );
+      }
     } catch (err) {
       if (err instanceof ApiError && err.code === 'MFA_ENROLLMENT_REQUIRED') {
         setMe(null);
