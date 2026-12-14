@@ -511,7 +511,7 @@ export default function App() {
   >(action: () => Promise<T>, defaultTitle: string): Promise<T | undefined> {
     try {
       const res = await action();
-      await loadAllOperatorData();
+      await loadAllOperatorData(me || undefined);
       const intel = res?.document_intelligence;
       const decision = intel?.validation_decision;
       const mode: ToastState['mode'] =
