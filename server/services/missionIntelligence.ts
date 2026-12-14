@@ -820,6 +820,7 @@ export async function getMissionIntelligenceHistory(params: {
     weather: row.weather_snapshot || {},
     maintenance: row.maintenance_snapshot || {},
     crew: row.crew_snapshot || {},
+    eligibility: row.source_metadata?.eligibility_snapshot || {},
     note: 'Historical decision-support screening only; it is not an airworthiness determination or flight release.',
     operational_release: false,
   }));
