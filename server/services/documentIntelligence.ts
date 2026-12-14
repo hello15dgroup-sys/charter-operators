@@ -451,7 +451,7 @@ function tokensCompatible(expected: string | null | undefined, extracted: string
 }
 
 export interface DeterministicValidationInput {
-  extraction: GeminiExtractionResult;
+  extraction: DocumentWorkerExtractionResult;
   declaredDocType: string;
   requirement: DocumentRequirement | null;
   submittedMetadata: {
@@ -494,7 +494,8 @@ const REQUIRED_VISIBLE_FIELDS: Record<string, string[]> = {
 };
 
 function hasExtractedValue(fields: ExtractedDocumentFields, key: string): boolean {
-  const value = (fields as unknown as Record<string, unknown>)[key];
+  const direct = (fields as unknown as Record<string, unknown>)[key];
+  const value = direct ?? fields.additional_fields?.[key];
   if (Array.isArray(value)) return value.length > 0 && value.every((item) => typeof item === 'string' && item.trim().length > 0);
   return value !== null && value !== undefined && String(value).trim().length > 0;
 }
@@ -557,20 +558,22 @@ export function runDeterministicValidation(
   const extractedType = normalizeDocumentType(f.document_category);
   const fieldMatches: Record<string, 'MATCH' | 'MISMATCH' | 'UNVERIFIABLE'> = {};
 
-  if (!extractedType) {
-    return review(['The vision engine did not establish a document category from visible evidence.']);
-  }
-
-  if (extractedType === 'UNRELATED_DOCUMENT') {
+  if (extraction.isDocument === false || extractedType === 'UNRELATED_DOCUMENT') {
     return {
       documentStatus: 'REJECTED',
       validationDecision: 'REJECTED_INVALID_DOCUMENT',
       fieldMatches: { document_category: 'MISMATCH' },
-      reasons: ['The uploaded file does not appear to be an aviation or operational document.'],
+      reasons: ['The uploaded file is not a document of an accepted class.'],
       resolvedExpiresAt,
       resolvedDocumentNumber: resolvedNumber,
       resolvedIssuingAuthority: resolvedAuthority,
     };
+  }
+
+  if (extraction.isDocument !== true || !extractedType || extractedType === 'UNKNOWN_DOCUMENT') {
+    return review(['The Worker could not conclusively identify the uploaded file as the declared document type.'], {
+      document_category: 'UNVERIFIABLE',
+    });
   }
 
   if (extractedType !== expectedType) {
@@ -588,6 +591,24 @@ export function runDeterministicValidation(
   }
   fieldMatches.document_category = 'MATCH';
 
+  if (requirement.requires_aviation_document !== false && extraction.isAviationDocument === false) {
+    return {
+      documentStatus: 'REJECTED',
+      validationDecision: 'REJECTED_INVALID_DOCUMENT',
+      fieldMatches: { ...fieldMatches, aviation_document: 'MISMATCH' },
+      reasons: ['This workflow requires aviation evidence, but the Worker classified the file as non-aviation evidence.'],
+      resolvedExpiresAt,
+      resolvedDocumentNumber: resolvedNumber,
+      resolvedIssuingAuthority: resolvedAuthority,
+    };
+  }
+  if (requirement.requires_aviation_document !== false && extraction.isAviationDocument !== true) {
+    return review(['The Worker did not return a conclusive aviation-document classification.'], {
+      ...fieldMatches,
+      aviation_document: 'UNVERIFIABLE',
+    });
+  }
+
   if (f.readability === 'ILLEGIBLE' || f.visual_alterations_detected) {
     const reasons: string[] = [];
     if (f.readability === 'ILLEGIBLE') reasons.push('The document image or scan is too unclear to read reliably.');
@@ -595,8 +616,10 @@ export function runDeterministicValidation(
     return review(reasons, fieldMatches);
   }
 
-  const requiredFields = REQUIRED_VISIBLE_FIELDS[expectedType];
-  if (!requiredFields) {
+  const requiredFields = requirement.required_fields?.length
+    ? requirement.required_fields
+    : REQUIRED_VISIBLE_FIELDS[expectedType];
+  if (!requiredFields || requiredFields.length === 0) {
     return review([`No deterministic extraction schema is configured for ${expectedType}.`], fieldMatches);
   }
 
