@@ -136,66 +136,190 @@ export default function App() {
     [],
   );
 
-  const loadAllOperatorData = useCallback(async () => {
+  const loadAllOperatorData = useCallback(async (profile?: MeResponse) => {
     setRefreshing(true);
     setWorkspaceError(null);
-    try {
-      const [
-        meRes,
-        orgRes,
-        onbRes,
-        reqRes,
-        docsRes,
-        expRes,
-        basesRes,
-        fleetRes,
-        persRes,
-        missionsRes,
-        kycRes,
-        prodRes,
-        accRes,
-        destRes,
-        walletRes,
-        mpRes,
-        wdRes,
-        txRes,
-        ntfRes,
-        memRes,
-        audRes,
-        sessRes,
-        clsRes,
-      ] = await Promise.all([
-        occApi.getMe(),
-        occApi.getOrganisation(),
-        occApi.getOnboardingStatus(),
-        occApi.getDocumentRequirements(),
-        occApi.getDocuments(),
-        occApi.getDocumentExpirations(),
-        occApi.getBases(),
-        occApi.getFleet(),
-        occApi.getPersonnel(),
-        occApi.getEngagements(),
-        occApi.getKycStatus(),
-        occApi.getFinancialProducts(),
-        occApi.getDvaApplications(),
-        occApi.getDestinations(),
-        occApi.getWallet(),
-        occApi.getMissionPayouts(),
-        occApi.getWithdrawals(),
-        occApi.getTransactions(),
-        occApi.getNotifications(),
-        occApi.getMembers(),
-        occApi.getAudit(),
-        occApi.getSessions(),
-        occApi.getClosureStatus(),
-      ]);
 
-      setMe(meRes);
-      setOrganisation(orgRes.data);
+    const profileForFallback = profile;
+    const emptyOrganisation: OrganisationProfile = {
+      id: profileForFallback?.organisation_id || '',
+      legal_name: '',
+      trading_name: profileForFallback?.organisation_name || '',
+      registration_number: '',
+      incorporation_country: '',
+      registered_address: '',
+      operational_address: '',
+      business_email: '',
+      business_phone: '',
+      website: '',
+      aoc_number: '',
+      operating_jurisdictions: [],
+      authorised_representatives: [],
+      beneficial_owners_summary: '',
+      standing: 'UNAVAILABLE',
+      onboarded_by_broker_id: null,
+      earned_broker_attribution_id: null,
+      broker_attribution_status: 'UNAVAILABLE',
+      broker_commission_status: 'UNAVAILABLE',
+      closure_status: 'UNAVAILABLE',
+      closure_reason: null,
+      closure_requested_effective_date: null,
+      closure_blockers: [],
+      updated_at: '',
+    };
+    const emptyOnboarding: OnboardingReadiness = {
+      operator_id: profileForFallback?.operator_id || '',
+      organisation_standing: 'UNAVAILABLE',
+      onboarding_status: 'UNAVAILABLE',
+      sections: {
+        corporate_profile: 'UNAVAILABLE',
+        documents: 'UNAVAILABLE',
+        bases: 'UNAVAILABLE',
+        fleet: 'UNAVAILABLE',
+        maintenance: 'UNAVAILABLE',
+        compliance: 'UNAVAILABLE',
+      },
+      aviation_compliance_status: 'UNAVAILABLE',
+      financial_readiness_status: 'UNAVAILABLE',
+      orm_eligible: false,
+      orm_eligibility_status: 'UNAVAILABLE',
+      orm_eligibility_note: 'Readiness data could not be loaded. Retry workspace sync.',
+      next_step: {
+        code: 'WORKSPACE_SYNC_REQUIRED',
+        title: 'Retry workspace sync',
+        what_happened: 'The operator profile is authenticated, but some workspace data is unavailable.',
+        what_it_means: 'The unavailable data has not been treated as complete or approved.',
+        what_to_do_next: 'Retry the workspace sync before relying on compliance or financial status.',
+        action_label: 'Retry sync',
+        permitted_action: 'RETRY_WORKSPACE_SYNC',
+        target_tab: 'overview',
+        severity: 'attention',
+      },
+      requirements: {},
+      readiness_percentage: 0,
+      ready_aircraft_count: 0,
+      total_aircraft_count: 0,
+      oii_operator_summary: {
+        integrity_status: 'UNAVAILABLE',
+        integrity_band: 'UNAVAILABLE',
+        score: 0,
+        last_evaluated_at: '',
+        factors: {},
+        appeal_available: false,
+      },
+      restrictions: [],
+    };
+    const unavailableKyc: ResourceControls<KycApplication> = {
+      resource_id: 'kyc-unavailable',
+      status: 'UNAVAILABLE',
+      permitted_actions: [],
+      required_actions: [],
+      restriction: 'KYC provider status is unavailable. No approval or submission is implied.',
+      operator_actionable_reason: null,
+      deadline: null,
+      last_updated_at: '',
+      data: {
+        id: '',
+        organisation_id: profileForFallback?.organisation_id || '',
+        provider_code: '',
+        provider_name: '',
+        status: 'UNAVAILABLE',
+        jurisdiction_code: '',
+        legal_entity_name: '',
+        registration_number: '',
+        application_purpose: '',
+        parties: [],
+        source_of_funds: '',
+        evidence_refs: [],
+        provider_reference: null,
+        additional_info_request: null,
+        rejection_reason: null,
+        submitted_at: null,
+        decided_at: null,
+        expires_at: null,
+        updated_at: '',
+      },
+    };
+    const unavailableWallet: WalletBalances = {
+      currency: '—',
+      available_balance: '—',
+      reserved_balance: '—',
+      pending_balance: '—',
+      settled_withdrawals: '—',
+      total_mission_earnings_settled: '—',
+      permitted_actions: [],
+    };
+    const unavailableClosure: ClosureStatusInfo = {
+      closure_status: 'UNAVAILABLE',
+      reason: 'Closure status could not be loaded.',
+      requested_effective_date: null,
+      blockers: [],
+      retention_notice: 'No closure state has been inferred. Retry workspace sync.',
+    };
+
+    // Profile authentication is the critical gate. Dashboard panels are
+    // loaded independently so one unrelated 200/error response cannot lock
+    // the operator out of their profile and onboarding workspace.
+    const tasks = [
+      ['organisation', occApi.getOrganisation()],
+      ['onboarding readiness', occApi.getOnboardingStatus()],
+      ['document requirements', occApi.getDocumentRequirements()],
+      ['documents', occApi.getDocuments()],
+      ['document expirations', occApi.getDocumentExpirations()],
+      ['operating bases', occApi.getBases()],
+      ['fleet', occApi.getFleet()],
+      ['personnel', occApi.getPersonnel()],
+      ['missions', occApi.getEngagements()],
+      ['KYC status', occApi.getKycStatus()],
+      ['financial products', occApi.getFinancialProducts()],
+      ['DVA applications', occApi.getDvaApplications()],
+      ['payout destinations', occApi.getDestinations()],
+      ['wallet', occApi.getWallet()],
+      ['mission payouts', occApi.getMissionPayouts()],
+      ['withdrawals', occApi.getWithdrawals()],
+      ['ledger', occApi.getTransactions()],
+      ['notifications', occApi.getNotifications()],
+      ['members', occApi.getMembers()],
+      ['audit history', occApi.getAudit()],
+      ['active sessions', occApi.getSessions()],
+      ['closure status', occApi.getClosureStatus()],
+    ] as const;
+
+    try {
+      const settled = await Promise.allSettled(tasks.map(([, promise]) => promise));
+      const value = <T,>(index: number, fallback: T): T => {
+        const result = settled[index];
+        return result?.status === 'fulfilled' ? (result.value as T) : fallback;
+      };
+
+      const orgRes = value(0, { data: emptyOrganisation });
+      const onbRes = value(1, emptyOnboarding);
+      const reqRes = value(2, { requirements: [] as DocumentRequirement[] });
+      const docsRes = value(3, [] as Array<ResourceControls<OperatorDocument>>);
+      const expRes = value(4, { expirations: [] as DocumentExpirationRecord[] });
+      const basesRes = value(5, [] as Array<ResourceControls<OperatingBase>>);
+      const fleetRes = value(6, [] as Array<ResourceControls<AircraftRecord>>);
+      const persRes = value(7, [] as PersonnelRecord[]);
+      const missionsRes = value(8, [] as Array<ResourceControls<MissionEngagement>>);
+      const kycRes = value(9, unavailableKyc);
+      const prodRes = value(10, [] as FinancialProduct[]);
+      const accRes = value(11, [] as Array<ResourceControls<FinancialAccountApplication>>);
+      const destRes = value(12, [] as Array<ResourceControls<PayoutDestination>>);
+      const walletRes = value(13, unavailableWallet);
+      const mpRes = value(14, [] as MissionPayoutRecord[]);
+      const wdRes = value(15, [] as Array<ResourceControls<WithdrawalRequest>>);
+      const txRes = value(16, [] as LedgerEntry[]);
+      const ntfRes = value(17, [] as OperatorNotification[]);
+      const memRes = value(18, { items: [] as MemberItem[], permitted_actions: [] as string[] });
+      const audRes = value(19, [] as AuditEvent[]);
+      const sessRes = value(20, [] as ActiveSessionRecord[]);
+      const clsRes = value(21, unavailableClosure);
+
+      setOrganisation(orgRes.data || emptyOrganisation);
       setOnboarding(onbRes);
-      setRequirements(reqRes.requirements);
+      setRequirements(reqRes.requirements || []);
       setDocuments(docsRes);
-      setExpirations(expRes.expirations);
+      setExpirations(expRes.expirations || []);
       setBases(basesRes);
       setFleet(fleetRes);
       setPersonnel(persRes);
@@ -209,23 +333,29 @@ export default function App() {
       setWithdrawals(wdRes);
       setLedger(txRes);
       setNotifications(ntfRes);
-      setMembers(memRes.items);
-      setMemberActions(memRes.permitted_actions);
+      setMembers(memRes.items || []);
+      setMemberActions(memRes.permitted_actions || []);
       setAuditEvents(audRes);
       setSessions(sessRes);
       setClosureStatus(clsRes);
-      setTelemetrySeries((prev) => [...prev.slice(1), onbRes.readiness_percentage]);
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'MFA_ENROLLMENT_REQUIRED') {
-        setMe(null);
-        setAuthDeepLink((prev) => ({ ...prev, mode: 'mfa-setup' }));
-        setRefreshing(false);
-        setLoading(false);
-        return;
+      setTelemetrySeries((prev) => [...prev.slice(1), onbRes.readiness_percentage || 0]);
+
+      const failedSections = tasks
+        .map(([label], index) => {
+          const result = settled[index];
+          if (result?.status !== 'rejected') return null;
+          const reason = result.reason instanceof Error ? result.reason.message : 'request failed';
+          return `${label}: ${reason.slice(0, 240)}`;
+        })
+        .filter((value): value is string => Boolean(value));
+
+      if (failedSections.length > 0) {
+        const msg = `Some workspace sections could not be synced: ${failedSections.join(' | ')}. Your authenticated operator profile remains available; retry sync before relying on any unavailable status.`;
+        setWorkspaceError(msg);
+        showToast('Partial Workspace Sync', msg, 'amber');
+      } else {
+        setWorkspaceError(null);
       }
-      const msg = err instanceof ApiError ? err.message : 'Unable to load your workspace.';
-      setWorkspaceError(msg);
-      showToast('Workspace Sync', msg, 'crimson');
     } finally {
       setRefreshing(false);
       setLoading(false);
@@ -251,12 +381,13 @@ export default function App() {
         return;
       }
       setMe(meRes);
-      await loadAllOperatorData();
+      await loadAllOperatorData(meRes);
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Unable to initialize your session.';
-      setAuthToken(null);
+      // Keep the newly issued session token. A profile/bootstrap transport
+      // failure must not silently destroy a valid authenticated session.
       setMe(null);
-      setWorkspaceError(null);
+      setWorkspaceError(msg);
       showToast('Sign-In Notice', msg, 'crimson');
       setLoading(false);
     }
@@ -341,10 +472,14 @@ export default function App() {
               return;
             }
             setMe(meRes);
-            await loadAllOperatorData();
+            await loadAllOperatorData(meRes);
             return;
-          } catch {
-            setAuthToken(null);
+          } catch (err) {
+            const msg = err instanceof ApiError ? err.message : 'Unable to restore your operator profile.';
+            // A failed profile read is not proof that the session is invalid.
+            // Keep the token so the user can retry without signing in again.
+            setWorkspaceError(msg);
+            showToast('Session Recovery', msg, 'crimson');
           }
         }
 
@@ -365,7 +500,7 @@ export default function App() {
   ): Promise<T | undefined> {
     try {
       const res = await action();
-      await loadAllOperatorData();
+      await loadAllOperatorData(me || undefined);
       showToast(successTitle, successMsg, mode);
       return res;
     } catch (err) {
@@ -381,7 +516,7 @@ export default function App() {
   >(action: () => Promise<T>, defaultTitle: string): Promise<T | undefined> {
     try {
       const res = await action();
-      await loadAllOperatorData();
+      await loadAllOperatorData(me || undefined);
       const intel = res?.document_intelligence;
       const decision = intel?.validation_decision;
       const mode: ToastState['mode'] =
@@ -437,6 +572,8 @@ export default function App() {
           initialEmail={authDeepLink.email}
           initialToken={authDeepLink.token}
           initialAccessCode={authDeepLink.accessCode}
+          sessionError={getAuthToken() ? workspaceError : null}
+          onRetrySession={handleAuthenticated}
           onAuthenticated={handleAuthenticated}
         />
       </>
@@ -477,7 +614,7 @@ export default function App() {
                 <LiquidGlassButton
                   mode="blue"
                   size="sm"
-                  onClick={() => void loadAllOperatorData()}
+                  onClick={() => void loadAllOperatorData(me || undefined)}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Retry Workspace</span>
@@ -532,6 +669,25 @@ export default function App() {
               <div className="text-xs font-medium text-white">{toast.title}</div>
               <div className="text-[11px] text-[#B4B2C8] mt-0.5">{toast.message}</div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {workspaceError && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,760px)] pointer-events-auto">
+          <div className="neo-card border border-amber-400/20 bg-[#17150F]/95 px-4 py-3 flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-[10px] font-semibold tracking-wide text-amber-200">PARTIAL WORKSPACE SYNC</div>
+              <p className="text-[10px] leading-relaxed text-[#D0C8B4] mt-1">{workspaceError}</p>
+            </div>
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => void loadAllOperatorData(me || undefined)}
+              className="shrink-0 rounded-lg border border-white/15 px-3 py-2 text-[10px] text-white hover:bg-white/10 disabled:opacity-50"
+            >
+              {refreshing ? 'Syncing…' : 'Retry'}
+            </button>
           </div>
         </div>
       )}
@@ -636,7 +792,7 @@ export default function App() {
               notifications={notifications}
               telemetrySeries={telemetrySeries}
               refreshing={refreshing}
-              onRefresh={loadAllOperatorData}
+              onRefresh={() => loadAllOperatorData(me || undefined)}
               onNavigate={(tab) => setActiveTab(tab as TabId)}
               onMarkNotificationRead={(id) =>
                 runAction(
@@ -717,7 +873,7 @@ export default function App() {
               onBeginMfaEnrollment={() => occApi.beginMfaEnrollment()}
               onConfirmMfaEnrollment={async (code) => {
                 const res = await occApi.confirmMfaEnrollment(code);
-                await loadAllOperatorData();
+                await loadAllOperatorData(me || undefined);
                 showToast('Authenticator Enabled', 'Two-step sign-in is now active for this account.', 'emerald');
                 return res;
               }}
@@ -1062,7 +1218,7 @@ export default function App() {
           activeUserId={me.user_id}
           onSelectPersona={async (userId) => {
             await occApi.switchSandboxPersona(userId);
-            await loadAllOperatorData();
+            await loadAllOperatorData(me || undefined);
             showToast(
               'Workspace Switched',
               'You are now viewing this operator workspace.',
@@ -1082,7 +1238,7 @@ export default function App() {
             const personaRes = await occApi.getSandboxPersonas();
             setPersonas(personaRes.personas);
           }
-          await loadAllOperatorData();
+          await loadAllOperatorData(me || undefined);
           setActiveTab('overview');
         }}
       />
