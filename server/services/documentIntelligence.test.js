@@ -244,6 +244,7 @@ describe('deterministic document validation', () => {
           coverage_limit: '10000000',
           coverage_currency: 'USD',
           country: 'NG',
+          dangerous_goods_classes: ['2.1', '3'],
           additional_fields: [],
           repeated_records: [],
           table_data: [],
@@ -256,6 +257,7 @@ describe('deterministic document validation', () => {
     expect(result.fields?.document_number).toBe('POL-123');
     expect(result.fields?.additional_fields?.insurer_name).toBe('Example Underwriters');
     expect(result.fields?.additional_fields?.coverage_currency).toBe('USD');
+    expect(result.fields?.additional_fields?.dangerous_goods_classes).toBe('["2.1","3"]');
     expect(result.isDocument).toBe(true);
     expect(result.isExpectedDocumentType).toBe(true);
     expect(result.isAviationDocument).toBe(true);
