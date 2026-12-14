@@ -373,12 +373,12 @@ adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Respons
 });
 
 adminRouter.post('/access-codes/:id/revoke', async (req: AuthenticatedRequest, res: Response) => {
-  const code = store.accessCodes.find((c) => c.id === req.params.id);
+  const code = store.accessCodes.find((c) => c.id === req.params.id)
+    || (await listSupabaseOperatorAccessCodes()).find((c) => c.id === req.params.id);
   if (!code) {
     sendError(res, 404, 'ACCESS_CODE_NOT_FOUND', 'Access code not found.', req.requestId);
     return;
   }
-  code.status = 'REVOKED';
   if (code.source === 'SUPABASE_OPERATOR_ACCESS_CODES' && code.external_row_id) {
     const client = getSupabaseAdmin();
     if (!client) {
@@ -386,12 +386,13 @@ adminRouter.post('/access-codes/:id/revoke', async (req: AuthenticatedRequest, r
       return;
     }
     const { error } = await client.from('operator_access_codes')
-      .update({ status: 'REVOKED' }).eq('access_code', code.code);
+      .update({ status: 'REVOKED' }).eq('access_code', code.code).is('redeemed_at', null);
     if (error) {
       sendError(res, 503, 'ACCESS_CODE_PERSISTENCE_FAILED', 'Could not persist invitation revocation.', req.requestId);
       return;
     }
   }
+  code.status = 'REVOKED';
   sendSuccess(res, 200, code, req.requestId);
 });
 
