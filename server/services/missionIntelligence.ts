@@ -144,6 +144,30 @@ async function getAviationWeather(icao: string): Promise<Record<string, unknown>
   };
 }
 
+function structuredRecordList(value: unknown): Array<Record<string, unknown>> {
+  let candidate = value;
+  if (typeof candidate === 'string') {
+    try { candidate = JSON.parse(candidate); } catch { return []; }
+  }
+  if (!Array.isArray(candidate)) return [];
+  return candidate.filter((item): item is Record<string, unknown> =>
+    Boolean(item) && typeof item === 'object' && !Array.isArray(item),
+  );
+}
+
+function recordText(record: Record<string, unknown>): string {
+  return [
+    record.description, record.defect, record.item, record.maintenance_item,
+    record.defect_description, record.system, record.ata_chapter,
+    record.mel_reference, record.operational_restrictions,
+  ].map((value) => typeof value === 'string' ? value : JSON.stringify(value || '')).join(' ');
+}
+
+function recordIsExplicitlyOpen(record: Record<string, unknown>): boolean {
+  const status = String(record.status || record.record_status || record.defect_status || record.rectification_status || '').toUpperCase();
+  return ['OPEN', 'DEFERRED', 'OUTSTANDING', 'PENDING', 'MEL_DEFERRED'].includes(status);
+}
+
 function includesAny(value: unknown, words: string[]): boolean {
   const text = typeof value === 'string' ? value.toLowerCase() : JSON.stringify(value || {}).toLowerCase();
   return words.some((word) => text.includes(word));
