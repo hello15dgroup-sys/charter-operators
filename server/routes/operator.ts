@@ -1228,6 +1228,9 @@ operatorRouter.get('/me', async (req: AuthenticatedRequest, res) => {
   sendSuccess(res, 200, {
     user_id: user.id, operator_id: org?.id || '__PLATFORM__',
     organisation_id: org?.id || '__PLATFORM__',
+    orm_operator_uuid: auth.ormOperatorUuid || null,
+    orm_operator_code: auth.ormOperatorCode || null,
+    orm_identity_linked: Boolean(auth.ormOperatorUuid),
     organisation_name: org?.legal_name || '15D Wings™ Operations Control',
     email: user.email, onboarding_email: user.onboarding_email || null,
     password_configured: passwordConfigured, full_name: user.full_name,
