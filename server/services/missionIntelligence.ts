@@ -238,6 +238,14 @@ export async function assessMissionIntelligence(params: {
         } : null,
       };
     });
+  const evidenceDate = (doc: any) => {
+    const fields = doc.intelligence?.structured_data || {};
+    const issueDate = safeDate(String(fields.issue_date || fields.effective_date || doc.issue_date || ''));
+    return issueDate || safeDate(doc.created_at) || '';
+  };
+  const sortedDocuments = [...aircraftDocuments].sort((a: any, b: any) =>
+    evidenceDate(b).localeCompare(evidenceDate(a)),
+  );
   const openRecords = maintenanceRecords.filter((record: any) =>
     !['CLOSED', 'RECTIFIED', 'CANCELLED'].includes(String(record.record_status || '').toUpperCase()),
   );
