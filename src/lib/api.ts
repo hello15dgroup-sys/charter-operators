@@ -677,23 +677,26 @@ export const occApi = {
   getKycStatus: () => request<ResourceControls<KycApplication>>('/financial/kyc/status'),
   addKycParty: (
     appId: string,
-    body: { party_type: string; full_name: string; ownership_percentage: number; nationality_code: string },
+    body: { party_type: string; full_name: string; date_of_birth: string; ownership_percentage: number; nationality_code: string; residence_country_code: string; control_basis: string },
   ) =>
     request<ResourceControls<KycApplication>>(`/financial/kyc/applications/${appId}/parties`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  submitKycEvidence: (appId: string, evidence_name: string) =>
-    request<ResourceControls<KycApplication>>(`/financial/kyc/applications/${appId}/evidence`, {
+  submitKycEvidence: (appId: string, formData: FormData) =>
+    requestMultipart<ResourceControls<KycApplication>>(`/financial/kyc/applications/${appId}/evidence`, formData),
+  submitKycToProvider: async (appId: string, body: { source_of_funds: string; jurisdiction_code: string }) => {
+    const draft = await request<ResourceControls<KycApplication>>('/financial/kyc/applications', {
       method: 'POST',
-      body: JSON.stringify({ evidence_name }),
-    }),
-  submitKycToProvider: (appId: string, body: { source_of_funds: string; jurisdiction_code: string }) =>
-    request<ResourceControls<KycApplication>>(`/financial/kyc/applications/${appId}/submit`, {
+      body: JSON.stringify(body),
+    });
+    const targetId = draft.data.id || appId;
+    return request<ResourceControls<KycApplication>>(`/financial/kyc/applications/${targetId}/submit`, {
       method: 'POST',
-      headers: { 'Idempotency-Key': `kyc-sub-${appId}-${Date.now()}` },
+      headers: { 'Idempotency-Key': `kyc-sub-${targetId}-${Date.now()}` },
       body: JSON.stringify({ confirm_information_accuracy: true, ...body }),
-    }),
+    });
+  },
   refreshFinancialCompliance: () =>
     request<ResourceControls<KycApplication>>('/financial/compliance/refresh', { method: 'POST' }),
   getFinancialProducts: () => request<FinancialProduct[]>('/financial/accounts/products'),
