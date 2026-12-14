@@ -2367,8 +2367,9 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
   }
   const quoteValue = Number(req.body?.quoted_amount || 0);
   const currency = String(req.body?.currency || msn.currency || 'USD').toUpperCase();
-  if (!Number.isFinite(quoteValue) || quoteValue <= 0 || !/^[A-Z]{3}$/.test(currency)) {
-    sendError(res, 400, 'INVALID_QUOTE_AMOUNT', 'Enter a positive quote amount and a valid three-letter currency code.', req.requestId); return;
+  const missionCurrency = String(msn.currency || 'USD').toUpperCase();
+  if (!Number.isFinite(quoteValue) || quoteValue <= 0 || !/^[A-Z]{3}$/.test(currency) || currency !== missionCurrency) {
+    sendError(res, 400, 'INVALID_QUOTE_AMOUNT', 'Enter a positive quote amount in the mission currency. Quote currency conversion is not enabled for this workflow.', req.requestId); return;
   }
   const quotedAmount = quoteValue.toFixed(2);
   const now = new Date().toISOString();
@@ -2407,7 +2408,7 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
       fleet_tier_match: true,
       reputation_rating: Number(candidate.reputation_rating || link.operator.reputation_rating || 0),
       dispatch_reliability_score: Number(candidate.dispatch_reliability_score || link.operator.dispatch_reliability_score || 0),
-      lead_time_hours: Math.max(0, Math.floor((new Date(msn.operating_window_start).getTime() - Date.now()) / 3600000)),
+      lead_time_hours: Number.isFinite(new Date(msn.operating_window_start).getTime()) ? Math.max(0, Math.floor((new Date(msn.operating_window_start).getTime() - Date.now()) / 3600000)) : 24,
       is_selected: false,
       selection_rank: Number(candidate.priority_rank || 0),
       status: 'SUBMITTED',
@@ -3219,6 +3220,7 @@ function mapPayoutDestinationRow(row: Record<string, any>, auth: NonNullable<Aut
     bank_code: String(row.bank_code || ''),
     swift_bic: String(metadata.swift_bic || ''),
     transfer_rail: String(metadata.transfer_rail || ''),
+    review_requested: Boolean(metadata.manual_review_requested_at),
     status,
     rejection_reason: row.provider_decision_summary ? String(row.provider_decision_summary) : null,
     verified_at: row.verified_at ? String(row.verified_at) : null,
@@ -3402,6 +3404,7 @@ operatorRouter.post('/financial/destinations', async (req: AuthenticatedRequest,
     const iban = String(req.body?.iban || '').replace(/\s+/g, '').toUpperCase();
     const bankAddress = String(req.body?.bank_address || '').trim();
     const branchName = String(req.body?.branch_name || '').trim();
+    bankCode = bankCode || (transferRail === 'SWIFT_WIRE' ? swiftBic : null);
     const routingNumber = String(req.body?.routing_number || '').trim();
     if (!beneficiaryName || !bankName || !/^\d{6,34}$/.test(accountNumber)
         || (assetCode === 'NGN' && (!/^\d{10}$/.test(accountNumber) || !bankCode))
@@ -3427,7 +3430,12 @@ operatorRouter.post('/financial/destinations', async (req: AuthenticatedRequest,
     const networkCode = networkName.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0,32);
     const { data: existingNetwork } = await client.from('financial_networks').select('id,network_status')
       .eq('network_code', networkCode).maybeSingle();
-    if (existingNetwork) networkId = String(existingNetwork.id);
+    if (existingNetwork) {
+      if (['SUSPENDED','RETIRED'].includes(String(existingNetwork.network_status))) {
+        sendError(res, 422, 'STABLECOIN_NETWORK_UNAVAILABLE', 'That blockchain network is suspended or retired and cannot be used for a new payout destination.', req.requestId); return;
+      }
+      networkId = String(existingNetwork.id);
+    }
     else {
       const { data: createdNetwork, error: networkError } = await client.from('financial_networks').insert({
         network_code: networkCode, display_name: networkName, network_status: 'PENDING_REVIEW',
@@ -3458,7 +3466,7 @@ operatorRouter.post('/financial/destinations', async (req: AuthenticatedRequest,
     p_asset_code: assetCode,
     p_currency_code: assetCode,
     p_jurisdiction_code: jurisdiction,
-    p_provider_account_reference: null,
+    p_provider_account_reference: destinationType === 'STABLECOIN_DVA' ? `MANUAL-WALLET-${crypto.randomUUID()}` : null,
     p_provider_beneficiary_reference: null,
     p_bank_code: bankCode,
     p_bank_name: bankName,
