@@ -400,7 +400,8 @@ async function extractWithDocumentWorker(params: {
   // token is required or sent on this private transport. URL/token remains a
   // local-development compatibility path only.
   const binding = documentIntelligenceBinding;
-  const baseUrl = String(process.env.DOC_INTELLIGENCE_WORKER_URL || '').trim().replace(/\\/+$/, '');
+  let baseUrl = String(process.env.DOC_INTELLIGENCE_WORKER_URL || '').trim();
+  while (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1);
   const token = String(process.env.DOC_INTELLIGENCE_WORKER_TOKEN || '').trim();
   if (!binding && (!baseUrl || !token)) {
     return {
@@ -410,7 +411,7 @@ async function extractWithDocumentWorker(params: {
     };
   }
   const endpoint = 'https://document-api.internal/v1/documents/analyze';
-  const developmentEndpoint = /\\/v1\\/documents\\/analyze$/i.test(baseUrl)
+  const developmentEndpoint = baseUrl.toLowerCase().endsWith('/v1/documents/analyze')
     ? baseUrl
     : `${baseUrl}/v1/documents/analyze`;
   const form = new FormData();
