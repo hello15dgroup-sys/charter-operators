@@ -296,10 +296,27 @@ export const occApi = {
       mission_payouts: MissionPayoutRecord[];
       withdrawals: WithdrawalRequest[];
     }>('/overview'),
+  getOrmOperators: () =>
+    requestAdmin<{ items: Array<{
+      id: string;
+      operator_id: string;
+      company_name: string;
+      contact_email: string;
+      status: string;
+      is_active: boolean;
+      is_verified: boolean;
+      compliance_status: string;
+      role_state: string;
+      score_band: string;
+      integrity_index: number | null;
+      is_orm_eligible: boolean;
+      linked_organisation_id: string | null;
+    }> }>('/orm/operators'),
   adminIssueAccessCode: (body: {
     intended_email?: string;
     intended_operator_name?: string;
     operator_category?: string;
+    orm_operator_id: string;
     valid_days?: number;
   }) =>
     requestAdmin<{
