@@ -2,7 +2,7 @@ name: OCC Cloudflare validation
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/mission-intelligence-service-binding]
   push:
     branches: [security/cloudflare-auth-mfa-mail, fix/operator-registration-durability]
 
