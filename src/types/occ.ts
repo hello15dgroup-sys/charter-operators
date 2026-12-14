@@ -99,6 +99,7 @@ export interface RouteClassification {
 
 export interface OrganisationProfile {
   id: string;
+  orm_operator_id?: string | null;
   uuid?: string;
   legal_name: string;
   trading_name: string;
