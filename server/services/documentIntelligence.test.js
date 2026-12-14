@@ -229,8 +229,13 @@ describe('deterministic document validation', () => {
         model: 'test-model',
         document_type: 'INSURANCE_CERTIFICATE',
         is_document: true,
+        is_expected_document_type: true,
         is_aviation_document: true,
         confidence: 0.96,
+        language: 'en',
+        freeform_description: 'Aviation insurance certificate',
+        visual_observations: ['Embossed insurer seal visible'],
+        unreadable_or_uncertain: ['Small-print exclusion is unclear'],
         raw_text: 'INSURANCE POLICY POL-123',
         structured_data: {
           operator_name: 'Example Air Ltd',
@@ -239,11 +244,11 @@ describe('deterministic document validation', () => {
           coverage_limit: '10000000',
           coverage_currency: 'USD',
           country: 'NG',
+          dangerous_goods_classes: ['2.1', '3'],
           additional_fields: [],
           repeated_records: [],
           table_data: [],
         },
-        unreadable_or_uncertain: [],
         visual_alterations_detected: false,
       },
     });
@@ -252,6 +257,15 @@ describe('deterministic document validation', () => {
     expect(result.fields?.document_number).toBe('POL-123');
     expect(result.fields?.additional_fields?.insurer_name).toBe('Example Underwriters');
     expect(result.fields?.additional_fields?.coverage_currency).toBe('USD');
+    expect(result.fields?.additional_fields?.dangerous_goods_classes).toBe('["2.1","3"]');
+    expect(result.isDocument).toBe(true);
+    expect(result.isExpectedDocumentType).toBe(true);
+    expect(result.isAviationDocument).toBe(true);
+    expect(result.extractedLanguage).toBe('en');
+    expect(result.freeformDescription).toBe('Aviation insurance certificate');
+    expect(result.visualObservations).toEqual(['Embossed insurer seal visible']);
+    expect(result.unreadableOrUncertain).toEqual(['Small-print exclusion is unclear']);
+    expect(result.workerApiVersion).toBe('3.2.0');
   });
 
   test('marks expired evidence as expired', () => {

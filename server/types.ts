@@ -403,6 +403,17 @@ export interface DocumentIntelligenceEvent {
   extraction_model: string;
   extraction_status: ExtractionStatus;
   extracted_doc_type: string | null;
+  is_document?: boolean | null;
+  is_expected_document_type?: boolean | null;
+  is_aviation_document?: boolean | null;
+  extracted_language?: string | null;
+  freeform_description?: string | null;
+  visual_observations?: string[];
+  unreadable_or_uncertain?: string[];
+  entered_details?: Record<string, unknown>;
+  validation_context?: Record<string, unknown>;
+  verification_result?: Record<string, unknown>;
+  raw_api_response?: Record<string, unknown> | null;
   structured_extraction: ExtractedDocumentFields | null;
   raw_ocr_text: string | null; // Internal only — stripped from standard operator API responses
   extraction_confidence: number;

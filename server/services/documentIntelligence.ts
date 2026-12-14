@@ -215,6 +215,12 @@ interface DocumentWorkerExtractionResult {
   isAviationDocument: boolean | null;
   provider: string;
   model: string;
+  isExpectedDocumentType?: boolean | null;
+  extractedLanguage?: string | null;
+  freeformDescription?: string | null;
+  visualObservations?: string[];
+  unreadableOrUncertain?: string[];
+  workerApiVersion?: string | null;
 }
 
 function firstText(source: Record<string, unknown>, keys: string[]): string | null {
@@ -255,6 +261,12 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
       extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = value.trim();
     } else if (typeof value === 'number' && Number.isFinite(value)) {
       extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = String(value);
+    } else if (typeof value === 'boolean') {
+      extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = String(value);
+    } else if (Array.isArray(value) && value.length > 0) {
+      extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = JSON.stringify(value);
+    } else if (value && typeof value === 'object') {
+      extras[key.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = JSON.stringify(value);
     }
   }
   if (Array.isArray(structured.additional_fields)) {
@@ -262,7 +274,8 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
       if (!item || typeof item.name !== 'string' || !item.name.trim()) continue;
       extras[item.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')] =
         typeof item.value === 'string' ? item.value.trim() || null :
-        typeof item.value === 'number' ? String(item.value) : null;
+        typeof item.value === 'number' || typeof item.value === 'boolean' ? String(item.value) :
+        item.value && typeof item.value === 'object' ? JSON.stringify(item.value) : null;
     }
   }
   if (Array.isArray(structured.repeated_records) && structured.repeated_records.length) {
@@ -335,7 +348,15 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
     rawTextSnippet: rawText.slice(0, 50000) || null,
     errorMessage: payload?.success === true ? null : String(payload?.error || 'Document Intelligence Worker rejected the request.'),
     isDocument: typeof extraction.is_document === 'boolean' ? extraction.is_document : null,
+    isExpectedDocumentType: typeof extraction.is_expected_document_type === 'boolean' ? extraction.is_expected_document_type : null,
     isAviationDocument: typeof extraction.is_aviation_document === 'boolean' ? extraction.is_aviation_document : null,
+    extractedLanguage: firstText(extraction, ['language']),
+    freeformDescription: firstText(extraction, ['freeform_description']),
+    visualObservations: Array.isArray(extraction.visual_observations)
+      ? extraction.visual_observations.filter((value: unknown): value is string => typeof value === 'string')
+      : [],
+    unreadableOrUncertain: unreadable,
+    workerApiVersion: typeof payload?.api_version === 'string' ? payload.api_version : null,
     provider: String(extraction.provider || '15d-document-intelligence-api'),
     model: String(extraction.model || 'unknown'),
   };
@@ -777,7 +798,7 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
   validation: DeterministicValidationOutput;
   publicSummary: DocumentIntelligenceSummaryPublic;
 }> {
-  const eventId = `die_${crypto.randomUUID().slice(0, 10)}`;
+  const eventId = crypto.randomUUID();
   const now = new Date().toISOString();
   const storageKey = buildScopedStorageKey({
     scope: params.scope,
@@ -864,6 +885,44 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
     extraction_model: extraction.model,
     extraction_status: extraction.succeeded ? 'SUCCEEDED' : 'FAILED',
     extracted_doc_type: extraction.fields?.document_category || null,
+    is_document: extraction.isDocument,
+    is_expected_document_type: extraction.isExpectedDocumentType ?? null,
+    is_aviation_document: extraction.isAviationDocument,
+    extracted_language: extraction.extractedLanguage ?? null,
+    freeform_description: extraction.freeformDescription ?? null,
+    visual_observations: extraction.visualObservations ?? [],
+    unreadable_or_uncertain: extraction.unreadableOrUncertain ?? [],
+    entered_details: params.submittedMetadata,
+    validation_context: {
+      requirement_id: params.requirement?.id ?? null,
+      scope: params.scope,
+      stakeholder_type: params.stakeholderType,
+      expected_document_type: params.declaredDocType,
+      requirement_level: params.requirement?.requirement_level ?? null,
+      mandatory: params.requirement?.mandatory ?? null,
+      required_fields: params.requirement?.required_fields ?? [],
+      minimum_validation_score: params.requirement?.minimum_validation_score ?? null,
+      requires_aviation_document: params.requirement?.requires_aviation_document !== false,
+      requires_independent_verification: params.requirement?.requires_independent_verification ?? true,
+      expiry_required: params.requirement?.expiry_required ?? false,
+      validity_required: params.requirement?.validity_required ?? false,
+      workflow: params.workflow,
+    },
+    verification_result: {
+      document_status: validation.documentStatus,
+      validation_decision: validation.validationDecision,
+      field_matches: validation.fieldMatches,
+      reasons: validation.reasons,
+    },
+    raw_api_response: {
+      api_version: extraction.workerApiVersion ?? null,
+      provider: extraction.provider,
+      model: extraction.model,
+      confidence: extraction.confidence,
+      is_document: extraction.isDocument,
+      is_expected_document_type: extraction.isExpectedDocumentType ?? null,
+      is_aviation_document: extraction.isAviationDocument,
+    },
     structured_extraction: extraction.fields,
     raw_ocr_text: extraction.rawTextSnippet,
     extraction_confidence: extraction.confidence,
