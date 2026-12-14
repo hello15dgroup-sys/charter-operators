@@ -467,10 +467,14 @@ export default function App() {
               return;
             }
             setMe(meRes);
-            await loadAllOperatorData();
+            await loadAllOperatorData(meRes);
             return;
-          } catch {
-            setAuthToken(null);
+          } catch (err) {
+            const msg = err instanceof ApiError ? err.message : 'Unable to restore your operator profile.';
+            // A failed profile read is not proof that the session is invalid.
+            // Keep the token so the user can retry without signing in again.
+            setWorkspaceError(msg);
+            showToast('Session Recovery', msg, 'crimson');
           }
         }
 
