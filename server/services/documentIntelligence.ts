@@ -771,12 +771,35 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
     persistenceStatus = 'FAILED';
   }
 
-  const extraction = await extractWithGeminiVision({
-    fileBuffer: params.fileBuffer,
-    mimeType: params.mimeType,
-    declaredDocType: params.declaredDocType,
-    scope: params.scope,
-  });
+  const extraction: DocumentWorkerExtractionResult = persistenceStatus === 'PERSISTED'
+    ? await extractWithDocumentWorker({
+        requestId: params.requestId,
+        idempotencyKey: params.idempotencyKey,
+        scope: params.scope,
+        stakeholderType: params.stakeholderType,
+        stakeholderId: params.stakeholderId,
+        operatorId: params.operatorId,
+        fleetId: params.fleetId,
+        missionId: params.missionId,
+        workflow: params.workflow,
+        declaredDocType: params.declaredDocType,
+        originalFilename: params.originalFilename,
+        mimeType: params.mimeType,
+        fileBuffer: params.fileBuffer,
+        submittedMetadata: params.submittedMetadata,
+        requirement: params.requirement,
+      })
+    : {
+        succeeded: false,
+        confidence: 0,
+        fields: null,
+        rawTextSnippet: null,
+        errorMessage: 'Private evidence storage failed; extraction was not started.',
+        isDocument: null,
+        isAviationDocument: null,
+        provider: '15d-document-intelligence-api',
+        model: 'unavailable',
+      };
 
   const deterministicValidation = runDeterministicValidation({
     extraction,
@@ -813,8 +836,8 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
     mime_type: params.mimeType,
     file_size: params.fileBuffer.length,
     r2_storage_key: storageKey,
-    extraction_provider: 'google-gemini-vision',
-    extraction_model: EXTRACTION_MODEL,
+    extraction_provider: extraction.provider,
+    extraction_model: extraction.model,
     extraction_status: extraction.succeeded ? 'SUCCEEDED' : 'FAILED',
     extracted_doc_type: extraction.fields?.document_category || null,
     structured_extraction: extraction.fields,
