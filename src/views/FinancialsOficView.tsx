@@ -124,10 +124,11 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
   const [wdAmount, setWdAmount] = useState('5000.00');
   const [wdDesc, setWdDesc] = useState('Company bank transfer');
 
-  const canKyc = permissions.includes('SUBMIT_KYC');
-  const canDva = permissions.includes('APPLY_FINANCIAL_ACCOUNT');
-  const canEditDest = permissions.includes('EDIT_PAYOUT_DESTINATION');
-  const canWithdraw = permissions.includes('REQUEST_WITHDRAWAL');
+  const financeUnavailable = kyc.status === 'UNAVAILABLE' || wallet.currency === 'UNAVAILABLE';
+  const canKyc = permissions.includes('SUBMIT_KYC') && kyc.status !== 'UNAVAILABLE';
+  const canDva = permissions.includes('APPLY_FINANCIAL_ACCOUNT') && kyc.status !== 'UNAVAILABLE' && products.length > 0;
+  const canEditDest = permissions.includes('EDIT_PAYOUT_DESTINATION') && kyc.status !== 'UNAVAILABLE';
+  const canWithdraw = permissions.includes('REQUEST_WITHDRAWAL') && wallet.currency !== 'UNAVAILABLE';
 
   const kycVerified = kyc.status === 'VERIFIED';
   const kycInReview = ['SUBMITTED', 'PROVIDER_REVIEW', 'RESUBMITTED', 'UNDER_REVIEW'].includes(
@@ -194,32 +195,38 @@ export const FinancialsOficView: React.FC<FinancialsOficViewProps> = ({
       </NeoCard>
 
       {/* Balance Summary Strip */}
+      {financeUnavailable && (
+        <NeoCard className="border border-amber-400/20 bg-amber-400/[0.04] p-4">
+          <p className="text-xs text-amber-200">Financial services are not fully available.</p>
+          <p className="text-[11px] text-[#B4B2C8] mt-1">Balances are withheld and provider-dependent actions are disabled until the relevant KYC and financial services respond.</p>
+        </NeoCard>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <NeoCard className="p-5 space-y-1">
           <div className="text-[11px] text-[#9E9CB5]">Available balance</div>
           <div className="font-mono-tabular text-xl text-emerald-300 font-medium">
-            ${Number(wallet.available_balance).toLocaleString()} {wallet.currency}
+            {wallet.currency === 'UNAVAILABLE' ? '—' : `${Number(wallet.available_balance).toLocaleString()} ${wallet.currency}`}
           </div>
           <div className="text-[11px] text-[#B4B2C8]">Ready for withdrawal</div>
         </NeoCard>
         <NeoCard className="p-5 space-y-1">
           <div className="text-[11px] text-[#9E9CB5]">Withdrawals in progress</div>
           <div className="font-mono-tabular text-xl text-sky-300 font-medium">
-            ${Number(wallet.reserved_balance).toLocaleString()} {wallet.currency}
+            {wallet.currency === 'UNAVAILABLE' ? '—' : `${Number(wallet.reserved_balance).toLocaleString()} ${wallet.currency}`}
           </div>
           <div className="text-[11px] text-[#B4B2C8]">Held safely while transferring</div>
         </NeoCard>
         <NeoCard className="p-5 space-y-1">
           <div className="text-[11px] text-[#9E9CB5]">Pending mission payments</div>
           <div className="font-mono-tabular text-xl text-sky-300 font-medium">
-            ${Number(wallet.pending_balance).toLocaleString()} {wallet.currency}
+            {wallet.currency === 'UNAVAILABLE' ? '—' : `${Number(wallet.pending_balance).toLocaleString()} ${wallet.currency}`}
           </div>
           <div className="text-[11px] text-[#B4B2C8]">Scheduled or processing</div>
         </NeoCard>
         <NeoCard className="p-5 space-y-1">
           <div className="text-[11px] text-[#9E9CB5]">Total mission payments received</div>
           <div className="font-mono-tabular text-xl text-white font-medium">
-            ${Number(wallet.total_mission_earnings_settled).toLocaleString()} {wallet.currency}
+            {wallet.currency === 'UNAVAILABLE' ? '—' : `${Number(wallet.total_mission_earnings_settled).toLocaleString()} ${wallet.currency}`}
           </div>
           <div className="text-[11px] text-[#B4B2C8]">Confirmed mission earnings</div>
         </NeoCard>
