@@ -271,13 +271,16 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
 
           {data && data.access_codes.length > 0 && (
             <div className="space-y-2">
-              {data.access_codes.map((c) => (
+              {data.access_codes.map((c) => {
+                const linkedOrm = ormOperators.find((operator) => operator.id === c.orm_operator_id);
+                return (
                 <NeoInset key={c.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div>
                     <span className="font-mono-tabular text-white font-medium">{c.code}</span>
                     <span className="text-[#9E9CB5] ml-3">
                       {c.intended_operator_name || 'Open invitation'}
                       {c.intended_email ? ` · ${c.intended_email}` : ''}
+                      {linkedOrm ? ` · ORM ${linkedOrm.operator_id}` : ''}
                       {c.redeemed_by_email ? ` · Redeemed by ${c.redeemed_by_email}` : ''}
                     </span>
                   </div>
@@ -299,7 +302,8 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
                     )}
                   </div>
                 </NeoInset>
-              ))}
+                );
+              })}
             </div>
           )}
         </NeoCard>
