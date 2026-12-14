@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { DocumentIntelligenceCard } from '../components/DocumentIntelligenceCard';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
+import { MissionIntelligencePanel } from '../components/MissionIntelligencePanel';
 import {
   AuthoritativeStateText,
   NeoCard,
@@ -428,6 +429,11 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                       </div>
                     </NeoInset>
                   )}
+
+                  <MissionIntelligencePanel
+                    missionReference={m.mission_reference}
+                    aircraftId={chosenAircraft}
+                  />
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {/* Required Mission Documents (Real Multipart Upload) */}
