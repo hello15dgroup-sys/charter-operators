@@ -11,6 +11,7 @@ create table if not exists public.mission_intelligence_assessments (
   route_snapshot jsonb not null default '{}'::jsonb,
   weather_snapshot jsonb not null default '{}'::jsonb,
   maintenance_snapshot jsonb not null default '{}'::jsonb,
+  crew_snapshot jsonb not null default '{}'::jsonb,
   findings jsonb not null default '[]'::jsonb,
   source_metadata jsonb not null default '{}'::jsonb,
   assessed_by text not null,
