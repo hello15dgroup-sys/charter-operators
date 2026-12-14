@@ -8,6 +8,7 @@ import {
 } from './supabase.ts';
 
 const LOCAL_FALLBACK_SNAPSHOT = path.resolve(process.cwd(), '.occ_runtime_state.json');
+const referenceDocumentRequirements = structuredClone(store.documentRequirements);
 
 interface SerializedOccState {
   schema_version: number;
