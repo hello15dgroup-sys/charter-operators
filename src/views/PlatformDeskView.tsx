@@ -69,15 +69,9 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
       setData(res);
       setOrmOperators(ormRegistry.items);
       setOccOrganisations(ormRegistry.organisations);
-      if (!selectedLinkOrganisationId) {
-        setSelectedLinkOrganisationId(ormRegistry.organisations.find((org) => !org.orm_operator_id)?.id || '');
-      }
-      if (!selectedLinkOrmOperatorId) {
-        setSelectedLinkOrmOperatorId(ormRegistry.items.find((operator) => !operator.linked_organisation_id)?.id || '');
-      }
-      if (!selectedOrmOperatorId) {
-        setSelectedOrmOperatorId(ormRegistry.items.find((item) => !item.linked_organisation_id)?.id || '');
-      }
+      if (selectedLinkOrganisationId && !ormRegistry.organisations.some((org) => org.id === selectedLinkOrganisationId && !org.orm_operator_id)) setSelectedLinkOrganisationId('');
+      if (selectedLinkOrmOperatorId && !ormRegistry.items.some((operator) => operator.id === selectedLinkOrmOperatorId && !operator.linked_organisation_id)) setSelectedLinkOrmOperatorId('');
+      if (selectedOrmOperatorId && !ormRegistry.items.some((operator) => operator.id === selectedOrmOperatorId && !operator.linked_organisation_id)) setSelectedOrmOperatorId('');
       if (!msnOrgId && res.organisations.length > 0) {
         setMsnOrgId(res.organisations[0].organisation.id);
       }
@@ -236,7 +230,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
               <option value="">Select existing ORM operator identity</option>
               {ormOperators.filter((operator) => !operator.linked_organisation_id).map((operator) => (
                 <option key={operator.id} value={operator.id}>
-                  {operator.operator_id} · {operator.company_name} · {operator.is_orm_eligible ? 'ORM eligible' : 'Not yet eligible'}
+                  {operator.operator_id} · {operator.company_name} · {operator.contact_email} · {operator.is_orm_eligible ? 'ORM eligible' : 'Not yet eligible'}
                 </option>
               ))}
             </select>
@@ -337,7 +331,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
             >
               <option value="">Select existing ORM identity</option>
               {ormOperators.filter((operator) => !operator.linked_organisation_id).map((operator) => (
-                <option key={operator.id} value={operator.id}>{operator.operator_id} · {operator.company_name} · {operator.is_orm_eligible ? 'Eligible' : 'Not yet eligible'}</option>
+                <option key={operator.id} value={operator.id}>{operator.operator_id} · {operator.company_name} · {operator.contact_email} · {operator.is_orm_eligible ? 'Eligible' : 'Not yet eligible'}</option>
               ))}
             </select>
             <LiquidGlassButton
