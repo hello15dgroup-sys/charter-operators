@@ -43,6 +43,8 @@ The MEL and latest maintenance log are uploaded once to the aircraft record and 
 
 ## Weather screening safeguards
 
+Open-Meteo is accessed through its commercial customer endpoint using the secret `OPEN_METEO_API_KEY`. The free public endpoint is restricted to non-commercial use and is not used by the production Worker. The operator must configure a commercial subscription key before forecasts are available. Open-Meteo output is attributed in the OCC UI under CC BY 4.0; the assessment indicates that the data has been screened/modified.
+
 - The initial route sample uses departure, destination and a geographic midpoint. It is a screening sample, not a full route/altitude weather model.
 - Pressure-level indicators cover model pressure surfaces from 850 to 150 hPa. They are not a flight-path vertical profile and do not establish liquid water content, aircraft-specific icing envelopes or exact flight-level conditions.
 - Freezing drizzle/rain WMO codes are escalated for priority operational review; they do not automatically determine that de-icing is required.
