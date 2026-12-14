@@ -10,7 +10,7 @@ It does **not** certify airworthiness, decide MEL dispatchability, determine tha
 
 1. **Document Intelligence v3.2.0** remains the document extraction and deterministic validation service.
 2. **Aircraft Maintenance Evidence** holds the aircraft-specific approved MEL, latest maintenance log, maintenance release/CRS, and (where separately maintained) deferred-defect register.
-3. **Weather screening** queries Open-Meteo forecast data and NOAA Aviation Weather Center METAR/TAF products.
+3. **Weather screening** queries NOAA Aviation Weather Center METAR/TAF products. Optional route-model forecasts can be added through an independently operated Open-Meteo instance.
 4. **Mission Intelligence** compares route/date indicators with open maintenance records, extracted maintenance-log entries, the mission crew manifest and operator personnel credentials.
 5. **Mission Operations Log** stores each finding and assessment as an append-only event.
 
@@ -43,12 +43,12 @@ The MEL and latest maintenance log are uploaded once to the aircraft record and 
 
 ## Weather screening safeguards
 
-Open-Meteo is accessed through its commercial customer endpoint using the secret `OPEN_METEO_API_KEY`. The free public endpoint is restricted to non-commercial use and is not used by the production Worker. The operator must configure a commercial subscription key before forecasts are available. Open-Meteo output is attributed in the OCC UI under CC BY 4.0; the assessment indicates that the data has been screened/modified.
+NOAA Aviation Weather Center METAR and TAF products are the no-subscription baseline. Its Data API documents worldwide METAR and TAF coverage, while PIREPs/AIREPs are primarily US and North Atlantic; station products do not provide a global en-route forecast. The system therefore reports route-model forecast coverage as unavailable unless `OPEN_METEO_BASE_URL` is configured to an independently operated Open-Meteo instance. No API key is required for that self-hosted endpoint. Do not point the production Worker at Open-Meteo's public free API, whose hosted service is intended for non-commercial use. Self-hosting is commercially permitted, but the Open-Meteo server is AGPL-3.0 and its weather data is CC BY 4.0; comply with the AGPL source-disclosure obligations and retain data attribution. The upstream self-hosting guide lists a minimum of 8 GB RAM and 100 GB storage, so it is not assumed to be cost-free infrastructure.
 
 - The initial route sample uses departure, destination and a geographic midpoint. It is a screening sample, not a full route/altitude weather model.
 - Pressure-level indicators cover model pressure surfaces from 850 to 150 hPa. They are not a flight-path vertical profile and do not establish liquid water content, aircraft-specific icing envelopes or exact flight-level conditions.
 - Freezing drizzle/rain WMO codes are escalated for priority operational review; they do not automatically determine that de-icing is required.
-- Open-Meteo is model forecast data, not an approved aviation weather briefing.
+- A self-hosted Open-Meteo output, when configured, is model forecast data, not an approved aviation weather briefing. Without it, route-model forecast coverage is explicitly unavailable.
 - NOAA METAR/TAF are station products and do not replace en-route SIGMET, AIRMET, NOTAM, upper-air or operator briefing procedures.
 - Possible icing is flagged from temperature/moisture/cloud indicators only. It is not a definitive icing forecast and never automatically means de-icing is required.
 - Snow/cold/wet indicators request review of runway condition, braking action, winter-operations procedures and de-icing facilities.
