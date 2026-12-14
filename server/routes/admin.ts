@@ -322,7 +322,7 @@ adminRouter.post('/access-codes', async (req: AuthenticatedRequest, res: Respons
   const { error: invitationInsertError } = await client.from('operator_access_codes').insert({
     email: targetEmail,
     access_code: generated,
-    company_name: operatorDisplayName,
+    company_name: String(ormOperator.company_name),
     created_at: new Date().toISOString(),
     broker_id: null,
     redeemed_at: null,
