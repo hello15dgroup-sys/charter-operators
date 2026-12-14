@@ -142,6 +142,9 @@ export const MissionIntelligencePanel: React.FC<MissionIntelligencePanelProps> =
           <div className="text-[10px] text-[#9E9CB5]">
             Weather data: {weatherStatus.replaceAll('_', ' ')} · {assessment.findings?.length || 0} finding(s)
           </div>
+          <div className="text-[10px] text-[#9E9CB5]">
+            Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noreferrer" className="text-sky-300 underline">Open-Meteo</a> (CC BY 4.0; screened/modified) · <a href="https://aviationweather.gov/data/api/" target="_blank" rel="noreferrer" className="text-sky-300 underline">NOAA Aviation Weather Center</a>
+          </div>
           {assessment.findings?.length ? (
             <div className="space-y-2">
               {assessment.findings.map((finding) => (
