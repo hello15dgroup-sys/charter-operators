@@ -24,6 +24,7 @@ type WeatherPoint = {
 
 const WEATHER_CACHE = new Map<string, { expiresAt: number; value: unknown }>();
 const WEATHER_CACHE_TTL_MS = 8 * 60 * 1000;
+const WEATHER_CACHE_MAX_ENTRIES = 256;
 const WEATHER_TIMEOUT_MS = 9000;
 
 async function fetchJson(url: string): Promise<any> {
@@ -38,7 +39,16 @@ async function fetchJson(url: string): Promise<any> {
     });
     if (!response.ok) throw new Error(`Weather provider returned HTTP ${response.status}`);
     const value = await response.json();
-    WEATHER_CACHE.set(url, { expiresAt: Date.now() + WEATHER_CACHE_TTL_MS, value });
+    const now = Date.now();
+    for (const [key, entry] of WEATHER_CACHE) {
+      if (entry.expiresAt <= now) WEATHER_CACHE.delete(key);
+    }
+    while (WEATHER_CACHE.size >= WEATHER_CACHE_MAX_ENTRIES) {
+      const oldestKey = WEATHER_CACHE.keys().next().value;
+      if (!oldestKey) break;
+      WEATHER_CACHE.delete(oldestKey);
+    }
+    WEATHER_CACHE.set(url, { expiresAt: now + WEATHER_CACHE_TTL_MS, value });
     return value;
   } finally {
     clearTimeout(timer);
@@ -51,11 +61,25 @@ function safeDate(value: string | null | undefined): string | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
+function hasExplicitTimezone(value: string | null | undefined): boolean {
+  return typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value.trim());
+}
+
 function missionDepartureDate(mission: MissionEngagement): string | null {
-  const raw = mission.operating_window_start || mission.departure_date;
-  const parsed = safeDate(raw);
+  const operatingWindow = String(mission.operating_window_start || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(operatingWindow)) return operatingWindow;
+  if (operatingWindow.includes('T')) {
+    if (hasExplicitTimezone(operatingWindow)) {
+      const parsedWindow = safeDate(operatingWindow);
+      if (parsedWindow) return parsedWindow.slice(0, 10);
+    }
+    const fallbackDate = String(mission.departure_date || '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(fallbackDate) ? fallbackDate : null;
+  }
+  const departureDate = String(mission.departure_date || '').trim();
+  const parsed = safeDate(departureDate);
   if (parsed) return parsed.slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(mission.departure_date) ? mission.departure_date : null;
+  return /^\d{4}-\d{2}-\d{2}$/.test(departureDate) ? departureDate : null;
 }
 
 /**
@@ -312,7 +336,9 @@ export async function assessMissionIntelligence(params: {
     throw new Error('AIRCRAFT_UUID_MISSING: Selected aircraft has no durable aircraft UUID for maintenance evidence lookup.');
   }
   const targetDate = missionDepartureDate(mission);
-  const departureInstant = safeDate(mission.operating_window_start) || (targetDate ? safeDate(`${targetDate}T00:00:00Z`) : null);
+  const departureInstant = hasExplicitTimezone(mission.operating_window_start)
+    ? safeDate(mission.operating_window_start)
+    : null;
   const findings: MissionFinding[] = [];
   const add = (finding: MissionFinding) => findings.push(finding);
   const operatorDocuments = store.documents.filter((doc) =>
@@ -389,6 +415,15 @@ export async function assessMissionIntelligence(params: {
       evidence_refs: [],
     });
   }
+  if (String(mission.operating_window_start || '').includes('T') && !hasExplicitTimezone(mission.operating_window_start)) {
+    add({
+      code: 'MISSION_DEPARTURE_TIMEZONE_AMBIGUOUS', severity: 'ATTENTION',
+      title: 'Departure time needs a timezone',
+      message: 'The operating-window timestamp has no explicit UTC offset or Z suffix. The system will not guess the local departure time for maintenance-limit comparisons or scheduled checkpoints.',
+      action_required: 'Confirm the departure time with its airport-local timezone or an explicit UTC offset.',
+      evidence_refs: [],
+    });
+  }
 
   const [departureAirport, arrivalAirport, maintenanceResult, maintenanceStatusResult] = await Promise.all([
     resolveAirportByCode(mission.departure_airport),
@@ -448,6 +483,14 @@ export async function assessMissionIntelligence(params: {
   ];
   const latestLogIssueDate = safeDate(String(logStructured.issue_date || logStructured.additional_fields?.issue_date || latestMaintenanceLog?.issue_date || ''));
   const latestMaintenanceRecordAt = safeDate(maintenanceRecords[0]?.opened_at);
+  if (latestMaintenanceLog && !latestLogIssueDate) add({
+    code: 'MAINTENANCE_LOG_DATE_UNVERIFIABLE',
+    severity: 'ATTENTION',
+    title: 'Maintenance log date could not be established',
+    message: 'A maintenance log is on file, but its issue date could not be extracted or matched to the submitted record. The system cannot establish whether it is the latest available log.',
+    action_required: 'Ask the operator maintenance department to confirm the log issue date and provide a dated current copy if necessary.',
+    evidence_refs: [String(latestMaintenanceLog.id)],
+  });
   if (latestLogIssueDate && latestMaintenanceRecordAt && latestLogIssueDate < latestMaintenanceRecordAt) add({
     code: 'MAINTENANCE_LOG_PREDATES_LATEST_RECORDED_WORK',
     severity: 'ATTENTION',
