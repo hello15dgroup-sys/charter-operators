@@ -300,7 +300,7 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
     aircraft_serial_number: firstText(merged, ['aircraft_serial_number', 'serial_number']),
     issuing_authority: firstText(merged, ['issuing_authority', 'authority_issuing_body', 'issuer']),
     issuer_country: firstText(merged, ['issuer_country', 'country', 'issuing_country']),
-    issue_date: firstText(merged, ['issue_date', 'issued_at', 'release_date', 'effective_date']),
+    issue_date: firstText(merged, ['issue_date', 'issued_at', 'release_date', 'effective_date', 'check_date']),
     expiry_date: firstText(merged, ['expiry_date', 'valid_until', 'valid_to', 'expiration_date', 'validity_end']),
     valid_from: firstText(merged, ['valid_from', 'validity_start']),
     valid_until: firstText(merged, ['valid_until', 'valid_to', 'validity_end', 'expiry_date']),
