@@ -149,10 +149,6 @@ function includesAny(value: unknown, words: string[]): boolean {
   return words.some((word) => text.includes(word));
 }
 
-function severityRank(value: FindingSeverity): number {
-  return value === 'CRITICAL_REVIEW' ? 3 : value === 'ATTENTION' ? 2 : 1;
-}
-
 export async function assessMissionIntelligence(params: {
   organisationId: string;
   actorId: string;
@@ -243,7 +239,6 @@ export async function assessMissionIntelligence(params: {
     evidence_refs: openRecords.map((record: any) => String(record.id)),
   });
 
-  const targetAircraftText = `${aircraft.model} ${aircraft.registration}`.toLowerCase();
   const melText = JSON.stringify(latestMel || {});
   if (latestMel && !includesAny(melText, [aircraft.registration.toLowerCase()]) && aircraft.registration) {
     add({
