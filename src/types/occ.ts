@@ -350,6 +350,28 @@ export interface OperatingBase {
   updated_at: string;
 }
 
+export interface AircraftModelOption {
+  manufacturer: string;
+  model: string;
+  model_type: string;
+  category: string;
+  max_passengers: number;
+  range_nm: number;
+  cruise_speed_ktas: number;
+}
+
+export interface AircraftMediaRecord {
+  id: string;
+  aircraft_id: string;
+  media_type: 'IMAGE' | 'VIDEO' | 'VIRTUAL_TOUR';
+  file_name: string;
+  mime_type: string;
+  file_size_bytes: number;
+  review_status: string;
+  signed_url: string | null;
+  created_at: string;
+}
+
 export interface AircraftRecord {
   id: string;
   uuid?: string;
@@ -371,6 +393,8 @@ export interface AircraftRecord {
   next_inspection_due: string;
   reported_defects: string | null;
   updated_at: string;
+  orm_fleet_aircraft_id?: string | null;
+  media?: AircraftMediaRecord[];
 }
 
 export interface PersonnelRecord {
