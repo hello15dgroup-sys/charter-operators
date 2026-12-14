@@ -69,6 +69,7 @@ import {
 } from './documents.ts';
 import type {
   HeartbeatStatus,
+  KycApplication,
   OperatorDocument,
   OperatorRole,
   PivotRecoveryState,
@@ -1210,7 +1211,11 @@ operatorRouter.post('/auth/set-password', async (req: AuthenticatedRequest, res)
 
 operatorRouter.get('/me', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  const user = store.users.find((u) => u.id === auth.userId)!;
+  const user = store.users.find((u) => u.id === auth.userId);
+  if (!user) {
+    sendError(res, 404, 'USER_NOT_FOUND', 'User account not found.', req.requestId);
+    return;
+  }
   const org = store.organisations.find((o) => o.id === auth.organisationId);
   const passwordConfigured = user.password_configured === true || (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
   let mfaEnabled = false;
@@ -1275,7 +1280,11 @@ const patchOrgHandler = (req: AuthenticatedRequest, res: Response) => {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot modify organisation profile.', req.requestId);
     return;
   }
-  const org = store.organisations.find((o) => o.id === auth.organisationId)!;
+  const org = store.organisations.find((o) => o.id === auth.organisationId);
+  if (!org) {
+    sendError(res, 404, 'ORGANISATION_NOT_FOUND', 'Organisation record not found.', req.requestId);
+    return;
+  }
   const prevStanding = org.standing;
   const fields = [
     'trading_name',
@@ -2612,13 +2621,62 @@ operatorRouter.post('/missions/:mission_reference/recovery-responses', (req: Aut
 // 6. OFIC KYC, COMPLIANCE MAINTENANCE, PRODUCTS, DVA & DESTINATIONS (§11–§12, §15)
 // ============================================================================
 
+function buildDefaultNotStartedKyc(organisationId: string): KycApplication {
+  const org = store.organisations.find((o) => o.id === organisationId);
+  const countryCode =
+    org?.incorporation_country && org.incorporation_country !== 'PENDING'
+      ? org.incorporation_country
+      : 'NG';
+  return {
+    id: `kyc_draft_${organisationId}`,
+    organisation_id: organisationId,
+    provider_code: 'OFIC_KYB',
+    provider_name: '15D Financial Compliance (OFIC)',
+    provider_reference: null,
+    status: 'NOT_STARTED',
+    legal_entity_name: org?.legal_name || 'Pending legal entity details',
+    registration_number: org?.registration_number || 'PENDING',
+    application_purpose: 'Charter operator financial onboarding & payout settlement',
+    source_of_funds: '',
+    jurisdiction_code: countryCode,
+    parties: [],
+    evidence_refs: [],
+    submitted_at: null,
+    decided_at: null,
+    expires_at: null,
+    rejection_reason: null,
+    additional_info_request: null,
+    updated_at: org?.updated_at || new Date().toISOString(),
+  };
+}
+
+function getOrCreateDraftKyc(organisationId: string, requestedId?: string): KycApplication | undefined {
+  const existing = requestedId
+    ? store.kycApplications.find(
+        (k) => k.id === requestedId && k.organisation_id === organisationId,
+      )
+    : store.kycApplications.find((k) => k.organisation_id === organisationId);
+  if (existing) return existing;
+
+  const orgKyc = store.kycApplications.find((k) => k.organisation_id === organisationId);
+  if (orgKyc) {
+    return requestedId && orgKyc.id !== requestedId ? undefined : orgKyc;
+  }
+
+  if (requestedId && requestedId !== `kyc_draft_${organisationId}`) {
+    return undefined;
+  }
+
+  const created = buildDefaultNotStartedKyc(organisationId);
+  store.kycApplications.push(created);
+  return created;
+}
+
 operatorRouter.get('/financial/kyc/status', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
-  if (!kyc) {
-    sendError(res, 404, 'KYC_NOT_FOUND', 'OFIC KYC record not found.', req.requestId);
-    return;
-  }
+  const kyc =
+    store.kycApplications.find((k) => k.organisation_id === auth.organisationId) ||
+    buildDefaultNotStartedKyc(auth.organisationId);
   sendSuccess(res, 200, envelopeKyc(kyc, auth), req.requestId);
 });
 
@@ -2650,7 +2708,7 @@ operatorRouter.post('/financial/kyc/applications', (req: AuthenticatedRequest, r
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot create KYC applications.', req.requestId);
     return;
   }
-  const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
+  const kyc = getOrCreateDraftKyc(auth.organisationId);
   if (!kyc) {
     sendError(res, 404, 'KYC_NOT_FOUND', 'OFIC record not found.', req.requestId);
     return;
@@ -2672,9 +2730,7 @@ operatorRouter.post('/financial/kyc/applications/:id/parties', (req: Authenticat
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot modify KYC parties.', req.requestId);
     return;
   }
-  const kyc = store.kycApplications.find(
-    (k) => k.id === req.params.id && k.organisation_id === auth.organisationId,
-  );
+  const kyc = getOrCreateDraftKyc(auth.organisationId, String(req.params.id));
   if (!kyc) {
     sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
     return;
@@ -2718,9 +2774,7 @@ operatorRouter.post('/financial/kyc/applications/:id/evidence', (req: Authentica
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot submit KYC evidence.', req.requestId);
     return;
   }
-  const kyc = store.kycApplications.find(
-    (k) => k.id === req.params.id && k.organisation_id === auth.organisationId,
-  );
+  const kyc = getOrCreateDraftKyc(auth.organisationId, String(req.params.id));
   if (!kyc) {
     sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
     return;
@@ -2746,9 +2800,7 @@ operatorRouter.post('/financial/kyc/applications/:id/submit', (req: Authenticate
   const idemp = checkIdempotency(`kyc_sub:${auth.organisationId}:${req.params.id}`, req, res, req.requestId!);
   if (idemp.replayed) return;
 
-  const kyc = store.kycApplications.find(
-    (k) => k.id === req.params.id && k.organisation_id === auth.organisationId,
-  );
+  const kyc = getOrCreateDraftKyc(auth.organisationId, String(req.params.id));
   if (!kyc) {
     sendError(res, 404, 'KYC_NOT_FOUND', 'KYC application not found.', req.requestId);
     return;
@@ -2796,7 +2848,7 @@ operatorRouter.post('/financial/compliance/refresh', (req: AuthenticatedRequest,
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot trigger compliance refresh.', req.requestId);
     return;
   }
-  const kyc = store.kycApplications.find((k) => k.organisation_id === auth.organisationId);
+  const kyc = getOrCreateDraftKyc(auth.organisationId);
   if (!kyc) {
     sendError(res, 404, 'KYC_NOT_FOUND', 'KYC record not found.', req.requestId);
     return;
@@ -3196,7 +3248,11 @@ operatorRouter.post('/financial/withdrawals/:id/cancel', (req: AuthenticatedRequ
 // ============================================================================
 
 operatorRouter.get('/broker-attribution', (req: AuthenticatedRequest, res) => {
-  const org = store.organisations.find((o) => o.id === req.auth!.organisationId)!;
+  const org = store.organisations.find((o) => o.id === req.auth!.organisationId);
+  if (!org) {
+    sendError(res, 404, 'ORGANISATION_NOT_FOUND', 'Organisation record not found.', req.requestId);
+    return;
+  }
   sendSuccess(
     res,
     200,
@@ -3277,7 +3333,11 @@ operatorRouter.delete('/webhooks/:id', (req: AuthenticatedRequest, res) => {
 // Account Closure Lifecycle (§19)
 operatorRouter.get('/account/closure-status', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  const org = store.organisations.find((o) => o.id === auth.organisationId)!;
+  const org = store.organisations.find((o) => o.id === auth.organisationId);
+  if (!org) {
+    sendError(res, 404, 'ORGANISATION_NOT_FOUND', 'Organisation record not found.', req.requestId);
+    return;
+  }
   const blockers = computeClosureBlockers(auth.organisationId);
   sendSuccess(
     res,
@@ -3299,7 +3359,11 @@ operatorRouter.post('/account/closure-requests', async (req: AuthenticatedReques
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Only Organisation Owner can request closure.', req.requestId);
     return;
   }
-  const org = store.organisations.find((o) => o.id === auth.organisationId)!;
+  const org = store.organisations.find((o) => o.id === auth.organisationId);
+  if (!org) {
+    sendError(res, 404, 'ORGANISATION_NOT_FOUND', 'Organisation record not found.', req.requestId);
+    return;
+  }
   const blockers = computeClosureBlockers(auth.organisationId);
   const now = new Date().toISOString();
   const prev = org.closure_status;

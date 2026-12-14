@@ -202,7 +202,7 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
     const client = getSupabaseAdmin();
     if (client) {
       const { data: dbUser, error: userError } = await client.from('operator_users')
-        .select('id,email,full_name,password_hash,email_verified,is_platform_admin,account_status,payload')
+        .select('id,email,full_name,password_hash,email_verified,mfa_enabled,is_platform_admin,account_status,payload')
         .eq('id', payload.uid).maybeSingle();
       if (userError || !dbUser || dbUser.account_status !== 'ACTIVE') {
         sendError(res,401,'USER_NOT_FOUND','Authenticated user is unavailable or inactive.',requestId); return;
@@ -218,6 +218,7 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
         auth_source: String(profile.auth_source || 'PASSWORD') as any,
         email_verified: Boolean(dbUser.email_verified), email_verify_token: null,
         password_reset_token: null,
+        mfa_enabled: Boolean(dbUser.mfa_enabled),
         account_status: String(dbUser.account_status || 'ACTIVE'),
         is_platform_admin: Boolean(dbUser.is_platform_admin),
         created_at: String(profile.created_at || new Date().toISOString()),
@@ -241,10 +242,38 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
       if (membershipIndex >= 0) store.memberships[membershipIndex] = normalizedMembership;
       else store.memberships.push(normalizedMembership);
       const { data: dbOrganisation, error: organisationError } = await client.from('organisations')
-        .select('id,payload').eq('id', membership.organisation_id).maybeSingle();
+        .select('id,uuid,legal_name,trading_name,registration_number,incorporation_country,business_email,aoc_number,standing,closure_status,payload,updated_at')
+        .eq('id', membership.organisation_id).maybeSingle();
       if (organisationError) { sendError(res,503,'ORGANISATION_LOOKUP_UNAVAILABLE','Organisation access could not be verified.',requestId); return; }
-      if (dbOrganisation?.payload) {
-        const organisation = dbOrganisation.payload as any;
+      if (dbOrganisation) {
+        const organisation = (dbOrganisation.payload || {
+          id: String(dbOrganisation.id),
+          uuid: String(dbOrganisation.uuid || dbOrganisation.id),
+          legal_name: String(dbOrganisation.legal_name || 'Pending legal entity details'),
+          trading_name: String(dbOrganisation.trading_name || dbOrganisation.legal_name || 'Pending legal entity details'),
+          registration_number: String(dbOrganisation.registration_number || 'PENDING'),
+          incorporation_country: String(dbOrganisation.incorporation_country || 'PENDING'),
+          registered_address: 'Pending Profile Completion',
+          operational_address: 'Pending Profile Completion',
+          business_email: String(dbOrganisation.business_email || dbUser.email),
+          business_phone: '',
+          website: '',
+          aoc_number: String(dbOrganisation.aoc_number || 'PENDING'),
+          operating_jurisdictions: [],
+          operating_regions: [],
+          authorised_representatives: [String(dbUser.full_name)],
+          beneficial_owners_summary: 'Pending OFIC KYC disclosure',
+          standing: String(dbOrganisation.standing || 'ONBOARDING'),
+          onboarded_by_broker_id: null,
+          earned_broker_attribution_id: null,
+          broker_attribution_status: 'NOT_REFERRED',
+          broker_commission_status: 'NOT_ENTITLED',
+          closure_status: String(dbOrganisation.closure_status || 'NONE'),
+          closure_reason: null,
+          closure_requested_effective_date: null,
+          closure_blockers: [],
+          updated_at: String(dbOrganisation.updated_at || new Date().toISOString()),
+        }) as any;
         const organisationIndex = store.organisations.findIndex((item) => item.id === organisation.id);
         if (organisationIndex >= 0) store.organisations[organisationIndex] = organisation;
         else store.organisations.push(organisation);

@@ -81,6 +81,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('overview');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -137,6 +138,7 @@ export default function App() {
 
   const loadAllOperatorData = useCallback(async () => {
     setRefreshing(true);
+    setWorkspaceError(null);
     try {
       const [
         meRes,
@@ -222,6 +224,7 @@ export default function App() {
         return;
       }
       const msg = err instanceof ApiError ? err.message : 'Unable to load your workspace.';
+      setWorkspaceError(msg);
       showToast('Workspace Sync', msg, 'crimson');
     } finally {
       setRefreshing(false);
@@ -231,6 +234,7 @@ export default function App() {
 
   const handleAuthenticated = useCallback(async () => {
     setLoading(true);
+    setWorkspaceError(null);
     try {
       const cfg = await occApi.getAuthConfig();
       setAuthConfig(cfg);
@@ -250,6 +254,9 @@ export default function App() {
       await loadAllOperatorData();
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Unable to initialize your session.';
+      setAuthToken(null);
+      setMe(null);
+      setWorkspaceError(null);
       showToast('Sign-In Notice', msg, 'crimson');
       setLoading(false);
     }
@@ -263,6 +270,7 @@ export default function App() {
     setWallet(null);
     setKyc(null);
     setClosureStatus(null);
+    setWorkspaceError(null);
     setActiveTab('overview');
     setAuthDeepLink({});
     try {
@@ -457,12 +465,32 @@ export default function App() {
   if (!organisation || !onboarding || !wallet || !kyc || !closureStatus) {
     return (
       <div className="min-h-screen bg-[#09090D] flex items-center justify-center p-6">
-        <NeoCard className="max-w-md w-full text-center space-y-3 py-10">
+        <NeoCard className="max-w-md w-full text-center space-y-4 py-10">
           <div className="w-10 h-10 rounded-full neo-icon-btn mx-auto flex items-center justify-center text-sky-300">
-            <RefreshCw className="w-4 h-4 animate-spin" />
+            <RefreshCw className={`w-4 h-4 ${workspaceError ? 'text-rose-300' : 'animate-spin'}`} />
           </div>
           <div className="font-display-syncopate text-xs text-white">15D Wings™</div>
-          <p className="text-xs text-[#9E9CB5]">Loading your operator workspace...</p>
+          {workspaceError ? (
+            <>
+              <p className="text-xs text-rose-200">{workspaceError}</p>
+              <div className="flex items-center justify-center gap-3 pt-2">
+                <LiquidGlassButton
+                  mode="blue"
+                  size="sm"
+                  onClick={() => void loadAllOperatorData()}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Retry Workspace</span>
+                </LiquidGlassButton>
+                <LiquidGlassButton mode="violet" size="sm" onClick={() => void handleLogout()}>
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </LiquidGlassButton>
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-[#9E9CB5]">Loading your operator workspace...</p>
+          )}
         </NeoCard>
       </div>
     );

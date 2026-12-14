@@ -405,7 +405,10 @@ export const occApi = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
-  getSessions: () => request<ActiveSessionRecord[]>('/sessions'),
+  getSessions: () =>
+    request<{ items: ActiveSessionRecord[] } | ActiveSessionRecord[]>('/sessions').then((data) =>
+      Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : [],
+    ),
   revokeSession: (sid: string) => request<{ revoked: boolean }>(`/sessions/${sid}`, { method: 'DELETE' }),
   beginMfaEnrollment: () => request<{ secret: string; otpauth_uri: string }>('/auth/mfa/enroll', { method: 'POST' }),
   confirmMfaEnrollment: (code: string) => request<{ enabled: boolean; recovery_codes: string[] }>('/auth/mfa/confirm', { method: 'POST', body: JSON.stringify({ code }) }),
