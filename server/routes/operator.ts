@@ -3204,7 +3204,8 @@ function mapPayoutDestinationRow(row: Record<string, any>, auth: NonNullable<Aut
   const status = verification === 'VERIFIED' && row.destination_status === 'ACTIVE' ? 'VERIFIED'
     : verification === 'REJECTED' ? 'REJECTED'
     : verification === 'SUSPENDED' ? 'SUSPENDED'
-    : 'VERIFICATION_PENDING';
+    : verification === 'REVIEW_REQUIRED' ? 'VERIFICATION_PENDING'
+    : 'UNVERIFIED';
   const destination = {
     id: String(row.id),
     organisation_id: auth.organisationId,
@@ -3263,6 +3264,10 @@ operatorRouter.get('/financial/dvas/applications', async (req: AuthenticatedRequ
   const { data: apps, error } = await client.from('operator_dva_applications').select('*')
     .eq('operator_id', link.operator.id).order('created_at', { ascending: false });
   if (error) { sendError(res, 503, 'DVA_STORAGE_UNAVAILABLE', 'Virtual account applications could not be loaded.', req.requestId); return; }
+  const { data: verifiedKyc } = await client.from('operator_kyc_applications').select('id')
+    .eq('operator_id', link.operator.id).eq('status', 'VERIFIED')
+    .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString()).limit(1).maybeSingle();
+  const kycVerified = Boolean(verifiedKyc);
   const ids = (apps || []).map((app: Record<string, unknown>) => String(app.id));
   const { data: accounts, error: accountsError } = ids.length
     ? await client.from('operator_dva_accounts').select('*').eq('operator_id', link.operator.id).in('dva_application_id', ids)
@@ -3290,7 +3295,7 @@ operatorRouter.get('/financial/dvas/applications', async (req: AuthenticatedRequ
       manual_provisioning: true,
       updated_at: String(app.updated_at),
     };
-    return envelopeDva(itemData as any, auth);
+    return envelopeDva(itemData as any, auth, kycVerified);
   });
   sendSuccess(res, 200, items, req.requestId);
 });
@@ -3351,7 +3356,7 @@ operatorRouter.post('/financial/dvas/applications', async (req: AuthenticatedReq
     issued_account_number_masked: null, issued_bank_or_network: null, issued_at: null,
     rejection_reason: null, manual_provisioning: true, updated_at: String(app.updated_at),
   };
-  sendSuccess(res, 201, envelopeDva(itemData as any, auth), req.requestId);
+  sendSuccess(res, 201, envelopeDva(itemData as any, auth, true), req.requestId);
 });
 
 // Payout Destinations (§12.6)
