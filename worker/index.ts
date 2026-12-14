@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { httpServerHandler, type WorkerFetchHandler } from 'cloudflare:node';
 import { createOccApp } from '../server/app.ts';
+import { setDocumentIntelligenceBinding } from '../server/services/documentIntelligence.ts';
 import { initPersistence, persistStoreNow } from '../server/services/persistence.ts';
 import type { CloudflareExecutionContext, OccWorkerEnv } from './types.ts';
 
@@ -18,8 +19,6 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'SUPABASE_STORAGE_BUCKET',
     'VITE_SUPABASE_URL',
     'VITE_SUPABASE_PUBLISHABLE_KEY',
-    'DOC_INTELLIGENCE_WORKER_URL',
-    'DOC_INTELLIGENCE_WORKER_TOKEN',
     'AIRFIELD_WORKER_URL',
     'ALLOW_SANDBOX_MODE',
     'OCC_SEED_DEMO',
@@ -97,6 +96,7 @@ export default {
     ctx: CloudflareExecutionContext,
   ): Promise<Response> {
     syncBindingsToProcessEnv(env);
+    setDocumentIntelligenceBinding(env.DOCUMENT_INTELLIGENCE);
     latestExecutionContext = ctx;
 
     const url = new URL(request.url);
