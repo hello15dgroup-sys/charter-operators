@@ -1143,9 +1143,9 @@ export default function App() {
                   'blue',
                 );
               }}
-              onSubmitKycEvidence={async (appId, ev) => {
+              onSubmitKycEvidence={async (appId, formData) => {
                 await runAction(
-                  () => occApi.submitKycEvidence(appId, ev),
+                  () => occApi.submitKycEvidence(appId, formData),
                   'Document Attached',
                   'Your supporting document has been added.',
                   'blue',
