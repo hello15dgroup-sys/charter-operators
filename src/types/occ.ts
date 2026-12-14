@@ -505,6 +505,7 @@ export interface MissionIntelligenceAssessment {
   weather: Record<string, unknown>;
   maintenance: Record<string, unknown>;
   crew: Record<string, unknown>;
+  eligibility: Record<string, unknown>;
   findings: MissionIntelligenceFinding[];
   operations_log_entries_created: number;
   decision_authority: 'OPERATOR_AUTHORISED_PERSONNEL';
