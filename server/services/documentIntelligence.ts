@@ -117,6 +117,10 @@ export function resolveSafeStoragePath(storageKey: string): string {
   return resolved;
 }
 
+function localEvidenceStorageAllowed(): boolean {
+  return ['development', 'test'].includes(String(process.env.NODE_ENV || '').toLowerCase());
+}
+
 export async function writePrivateFile(
   storageKey: string,
   buffer: Buffer,
@@ -125,11 +129,11 @@ export async function writePrivateFile(
   if (isSupabaseConfigured()) {
     const uploaded = await uploadPrivateObject(storageKey, buffer, mimeType);
     if (uploaded) return;
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error('Private evidence storage failed; production documents cannot fall back to ephemeral local storage.');
+    if (!localEvidenceStorageAllowed()) {
+      throw new Error('Private evidence storage failed; non-development document intake cannot fall back to ephemeral local storage.');
     }
-  } else if (process.env.NODE_ENV === 'production') {
-    throw new Error('Private evidence storage is not configured; production document intake is blocked.');
+  } else if (!localEvidenceStorageAllowed()) {
+    throw new Error('Private evidence storage is not configured; document intake is blocked outside local development.');
   }
 
   const absPath = resolveSafeStoragePath(storageKey);
@@ -141,8 +145,8 @@ export async function readPrivateFile(storageKey: string): Promise<Buffer | null
   if (isSupabaseConfigured()) {
     const fromBucket = await downloadPrivateObject(storageKey);
     if (fromBucket) return fromBucket;
-    if (process.env.NODE_ENV === 'production') return null;
-  } else if (process.env.NODE_ENV === 'production') {
+    if (!localEvidenceStorageAllowed()) return null;
+  } else if (!localEvidenceStorageAllowed()) {
     return null;
   }
   try {
@@ -723,6 +727,7 @@ export interface AnalyzeDocumentParams {
     holder_name?: string;
     aircraft_registration?: string;
     issuing_authority?: string;
+    mission_reference?: string;
   };
   requirement: DocumentRequirement | null;
   targetRecordId?: string | null;
