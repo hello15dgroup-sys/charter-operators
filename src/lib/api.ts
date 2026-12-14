@@ -311,7 +311,9 @@ export const occApi = {
       integrity_index: number | null;
       is_orm_eligible: boolean;
       linked_organisation_id: string | null;
-    }> }>('/orm/operators'),
+    }>; organisations: Array<{ id: string; legal_name: string; business_email: string; orm_operator_id: string | null }> }>('/orm/operators'),
+  adminLinkOrmOrganisation: (body: { organisation_id: string; orm_operator_id: string }) =>
+    request<{ linked: boolean; organisation_id: string; orm_operator_id: string }>('/orm/link', { method: 'POST', body: JSON.stringify(body) }),
   adminIssueAccessCode: (body: {
     intended_email?: string;
     intended_operator_name?: string;
