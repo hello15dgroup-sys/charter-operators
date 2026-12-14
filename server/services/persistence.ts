@@ -141,10 +141,25 @@ function hydrateStore(data: Partial<SerializedOccState>): void {
   store.sessions = Array.isArray(data.sessions) ? data.sessions : [];
   store.memberships = Array.isArray(data.memberships) ? data.memberships : [];
   store.organisations = Array.isArray(data.organisations) ? data.organisations : [];
-  store.documentRequirements =
-    Array.isArray(data.documentRequirements) && data.documentRequirements.length > 0
-      ? data.documentRequirements
-      : structuredClone(referenceDocumentRequirements);
+  const persistedRequirements = Array.isArray(data.documentRequirements) ? data.documentRequirements : [];
+  const persistedRequirementsById = new Map(persistedRequirements.map((item) => [item.id, item]));
+  const canonicalRequirementIds = new Set(referenceDocumentRequirements.map((item) => item.id));
+  // Keep operational toggles/thresholds from the durable snapshot, but always
+  // apply the current code-owned evidence schema. New requirements must not be
+  // hidden by an older snapshot created before those requirements existed.
+  store.documentRequirements = [
+    ...structuredClone(referenceDocumentRequirements).map((reference) => {
+      const persisted = persistedRequirementsById.get(reference.id);
+      return {
+        ...reference,
+        ...(persisted || {}),
+        required_fields: reference.required_fields || persisted?.required_fields || [],
+        requires_aviation_document:
+          reference.requires_aviation_document ?? persisted?.requires_aviation_document ?? true,
+      };
+    }),
+    ...persistedRequirements.filter((item) => !canonicalRequirementIds.has(item.id)),
+  ];
   store.documents = Array.isArray(data.documents) ? data.documents : [];
   store.crewDocuments = Array.isArray(data.crewDocuments) ? data.crewDocuments : [];
   store.operatorAircraftAuthorizations = Array.isArray(data.operatorAircraftAuthorizations)
