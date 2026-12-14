@@ -601,6 +601,7 @@ export async function syncExternalAccessCodeRedemption(
     if ('redeemed_at' in match) patch.redeemed_at = new Date().toISOString();
     if ('redeemed_by_email' in match) patch.redeemed_by_email = email;
     if ('organisation_id' in match) patch.organisation_id = organisationId;
+    if ('occ_organisation_id' in match) patch.occ_organisation_id = organisationId;
 
     if (Object.keys(patch).length > 0) {
       await client
