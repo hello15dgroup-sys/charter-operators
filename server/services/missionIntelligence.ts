@@ -723,6 +723,7 @@ export async function assessMissionIntelligence(params: {
   });
 
   const iceTerms = ['anti-ice', 'anti ice', 'de-ice', 'deice', 'ice protection', 'pitot heat', 'windshield heat', 'wing heat', 'engine inlet heat'];
+  const tyreTerms = ['tyre', 'tire', 'brake', 'landing gear', 'anti skid', 'anti-skid'];
   const reportedDefectText = String(aircraft.reported_defects || '');
   const reportedIceDefect = includesAny(reportedDefectText, iceTerms) ? reportedDefectText : '';
   const reportedTyreDefect = includesAny(reportedDefectText, tyreTerms) ? reportedDefectText : '';
@@ -737,7 +738,6 @@ export async function assessMissionIntelligence(params: {
     evidence_refs: [String(iceDefect.id), ...(latestMel ? [String(latestMel.id)] : [])],
   });
 
-  const tyreTerms = ['tyre', 'tire', 'brake', 'landing gear', 'anti skid', 'anti-skid'];
   const tyreDefect = openRecords.find((record: any) =>
     includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''}`, tyreTerms),
   ) || explicitlyOpenLogEntries.find((record) => includesAny(recordText(record), tyreTerms)) || (reportedTyreDefect ? { id: 'aircraft-reported-defects', description: reportedTyreDefect } : null);
