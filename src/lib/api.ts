@@ -279,6 +279,7 @@ export const occApi = {
         intended_operator_name: string | null;
         expires_at: string;
         redeemed_by_email: string | null;
+        orm_operator_id?: string | null;
       }>;
       organisations: Array<{
         organisation: OrganisationProfile;
