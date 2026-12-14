@@ -484,6 +484,7 @@ export interface FinancialAccountApplication {
   currency_code: string;
   network: string;
   status: string;
+  manual_provisioning?: boolean;
   external_provider_ref: string | null;
   issued_account_number_masked: string | null;
   issued_bank_or_network: string | null;
