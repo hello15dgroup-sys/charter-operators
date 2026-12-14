@@ -19,7 +19,7 @@ export interface AccessCodeMatchResult {
   record?: AccessCodeRecord;
   existingOrganisationId?: string | null;
   existingUserId?: string | null;
-  pendingClaim?: { userId: string; organisationId: string };
+  pendingClaim?: { userId: string; organisationId: string; ormOperatorId: string | null };
   metadata?: {
     operatorName?: string;
     fullName?: string;
