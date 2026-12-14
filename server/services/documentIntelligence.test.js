@@ -172,6 +172,45 @@ describe('deterministic document validation', () => {
     expect(result.documentStatus).toBe('REVIEW_REQUIRED');
   });
 
+  test('does not require aviation classification for financial KYC evidence', () => {
+    const result = runDeterministicValidation({
+      extraction: extraction({
+        fields: {
+          document_category: 'BANK_ACCOUNT_PROOF',
+          holder_or_company_name: 'Example Air Ltd',
+          document_number: null,
+          issuer_country: 'NG',
+          issue_date: null,
+          expiry_date: null,
+          valid_from: null,
+          valid_until: null,
+          readability: 'CLEAR',
+          visual_alterations_detected: false,
+          visible_summary: 'Bank account proof',
+          additional_fields: {
+            account_holder_name: 'Example Air Ltd',
+            bank_name: 'Example Bank',
+            account_number_last4: '1234',
+          },
+        },
+        isAviationDocument: false,
+      }),
+      declaredDocType: 'BANK_ACCOUNT_PROOF',
+      requirement: {
+        ...requirement,
+        document_type: 'BANK_ACCOUNT_PROOF',
+        doc_type: 'BANK_ACCOUNT_PROOF',
+        requires_aviation_document: false,
+        validity_required: false,
+        expiry_required: false,
+        required_fields: ['account_holder_name', 'bank_name', 'account_number_last4', 'issuer_country'],
+      },
+      submittedMetadata: {},
+    });
+    expect(result.documentStatus).toBe('VALIDATION_PASSED');
+    expect(result.validationDecision).toBe('NOT_REQUESTED');
+  });
+
   test('maps the v3.2 Worker response into the OCC extended field schema', () => {
     const result = mapWorkerExtraction({
       api_version: '3.2.0',
