@@ -715,12 +715,22 @@ export const occApi = {
   registerDestination: (body: {
     destination_type: string;
     label: string;
-    provider_code: string;
     currency: string;
     asset: string;
-    network: string;
-    account_identifier: string;
     beneficiary_name: string;
+    jurisdiction_code: string;
+    transfer_rail?: string;
+    bank_name?: string;
+    bank_code?: string;
+    account_number?: string;
+    swift_bic?: string;
+    iban?: string;
+    bank_address?: string;
+    branch_name?: string;
+    routing_number?: string;
+    wallet_address?: string;
+    network_name?: string;
+    chain_id?: string;
   }) =>
     request<ResourceControls<PayoutDestination>>('/financial/destinations', {
       method: 'POST',
