@@ -584,7 +584,7 @@ begin
       provider_decision_code = left(p_provider_decision_code,120),
       provider_reference = coalesce(nullif(p_provider_reference,''),provider_reference),
       normalized_result = coalesce(p_normalized_result,'{}'::jsonb),
-      result_hash = encode(digest(convert_to(coalesce(p_normalized_result,'{}'::jsonb)::text,'UTF8'),'sha256'),'hex'),
+      result_hash = null,
       expires_at = p_expires_at,
       submitted_at = case when p_new_status in ('SUBMITTED','IN_PROGRESS','PENDING_PROVIDER','PENDING_REVIEW') then coalesce(submitted_at,now()) else submitted_at end,
       decided_at = case when p_new_status in ('VERIFIED','REJECTED','FAILED','EXPIRED') then now() else decided_at end,
