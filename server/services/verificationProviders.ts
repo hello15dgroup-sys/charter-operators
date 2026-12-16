@@ -4,6 +4,7 @@ export interface VerificationProviderRoute {
   id: string;
   provider_id: string;
   priority: number;
+  jurisdiction_code: string;
   configuration: Record<string, unknown>;
   verification_providers: {
     id: string;
@@ -22,7 +23,7 @@ export async function selectVerificationProvider(
 ): Promise<VerificationProviderRoute | null> {
   const { data, error } = await admin
     .from('verification_provider_capabilities')
-    .select('id,provider_id,priority,configuration,verification_providers!inner(id,provider_code,display_name,adapter_key,provider_status,environment)')
+    .select('id,provider_id,priority,jurisdiction_code,configuration,verification_providers!inner(id,provider_code,display_name,adapter_key,provider_status,environment)')
     .eq('capability_code', capabilityCode)
     .eq('capability_status', 'ACTIVE')
     .in('jurisdiction_code', [jurisdictionCode, 'GLOBAL'])
@@ -34,8 +35,8 @@ export async function selectVerificationProvider(
   return routes
     .filter((route) => route.verification_providers?.provider_status === 'ACTIVE')
     .sort((a, b) => {
-      const aSpecific = a.configuration && (a as any).jurisdiction_code === jurisdictionCode ? 0 : 1;
-      const bSpecific = b.configuration && (b as any).jurisdiction_code === jurisdictionCode ? 0 : 1;
+      const aSpecific = a.jurisdiction_code === jurisdictionCode ? 0 : 1;
+      const bSpecific = b.jurisdiction_code === jurisdictionCode ? 0 : 1;
       return aSpecific - bSpecific || a.priority - b.priority;
     })[0] || null;
 }
