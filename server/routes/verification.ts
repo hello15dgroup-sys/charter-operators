@@ -192,46 +192,29 @@ verificationRouter.post('/cases', async (req: VerificationRequest, res: Response
       });
     }
 
-    let subjectId: string | null = null;
-    if (linkedEntityType === 'BROKER_CLIENT') {
-      const { data: link, error: linkError } = await admin
-        .from('identity_subject_links')
-        .select('subject_id')
-        .eq('entity_type', linkedEntityType)
-        .eq('entity_id', linkedEntityId)
-        .eq('link_status', 'ACTIVE')
-        .maybeSingle();
-      if (linkError) throw linkError;
-      subjectId = link?.subject_id || null;
-    }
+    const { data: resolvedSubjectId, error: subjectResolveError } = await admin.rpc(
+      'resolve_identity_subject_for_entity',
+      {
+        p_entity_type: linkedEntityType,
+        p_entity_id: linkedEntityId,
+        p_subject_kind: subjectKind,
+        p_canonical_name: canonicalName,
+        p_country_code: jurisdictionCode,
+        p_declared_capacity: partyRole,
+        p_source_system: '15D_WINGS_BROKER_PLATFORM',
+      },
+    );
+    if (subjectResolveError || !resolvedSubjectId) throw new Error('IDENTITY_SUBJECT_RESOLUTION_FAILED');
+    const subjectId = String(resolvedSubjectId);
 
-    if (!subjectId) {
-      const { data: subject, error: subjectError } = await admin
-        .from('identity_subjects')
-        .insert({ subject_kind: subjectKind, canonical_name: canonicalName, country_code: jurisdictionCode })
-        .select('id')
-        .single();
-      if (subjectError) throw subjectError;
-      subjectId = subject.id;
-
-      const { error: linkError } = await admin.from('identity_subject_links').insert({
-        subject_id: subjectId,
-        entity_type: linkedEntityType,
-        entity_id: linkedEntityId,
-        declared_capacity: partyRole,
-        source_system: '15D_WINGS_BROKER_PLATFORM',
-      });
-      if (linkError && linkError.code !== '23505') throw linkError;
-    }
-
-    const { error: partyError } = await admin.from('mission_party_roles').insert({
+    const { error: partyError } = await admin.from('mission_party_roles').upsert({
       mission_id: missionId,
       subject_id: subjectId,
       party_role: partyRole,
       broker_id: actor.brokerId,
       declared_by_auth_user_id: actor.authUserId,
       verification_status: 'PENDING',
-    });
+    }, { onConflict: 'mission_id,subject_id,party_role', ignoreDuplicates: true });
     if (partyError && partyError.code !== '23505') throw partyError;
 
     const providerRoute = await selectVerificationProvider(admin, capabilityCode, jurisdictionCode);
@@ -265,15 +248,20 @@ verificationRouter.post('/cases', async (req: VerificationRequest, res: Response
       launchUrl = createDojahEasyOnboardUrl(process.env.DOJAH_EASYONBOARD_URL_TEMPLATE, providerReference);
       providerConfigurationReady = Boolean(launchUrl);
       if (launchUrl) {
-        const { error: updateError } = await admin.from('identity_verification_cases').update({
-          status: 'READY',
-          provider_reference: providerReference,
-          provider_session_reference: 'DOJAH_EASYONBOARD',
-          updated_by_actor_type: 'SYSTEM',
-          updated_by_actor_id: 'VERIFICATION_ROUTER',
-          updated_at: new Date().toISOString(),
-        }).eq('id', verificationCase.id);
+        const { error: updateError } = await admin.rpc('record_identity_verification_decision', {
+          p_case_id: verificationCase.id,
+          p_new_status: 'READY',
+          p_decision: null,
+          p_risk_level: 'UNASSESSED',
+          p_provider_reference: providerReference,
+          p_actor_type: 'SYSTEM',
+          p_actor_id: 'VERIFICATION_ROUTER',
+        });
         if (updateError) throw updateError;
+        const { error: sessionUpdateError } = await admin.from('identity_verification_cases')
+          .update({ provider_session_reference: 'DOJAH_EASYONBOARD' })
+          .eq('id', verificationCase.id);
+        if (sessionUpdateError) throw sessionUpdateError;
       }
     }
 
