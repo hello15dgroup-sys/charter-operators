@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { getSupabaseAdmin } from '../services/supabase.ts';
 import {
@@ -154,7 +155,7 @@ verificationRouter.post('/cases', async (req: VerificationRequest, res: Response
     let canonicalName = String(body.subject_name || '').trim();
     let subjectKind = String(body.subject_kind || 'PERSON').trim().toUpperCase();
     let linkedEntityType = 'CLIENT_MISSION_PARTY';
-    let linkedEntityId = missionId + ':' + partyRole + ':' + String(body.subject_reference || '').trim();
+    let linkedEntityId = missionId + ':' + partyRole + ':' + (String(body.subject_reference || '').trim() || randomUUID());
 
     if (partyRole === 'PRINCIPAL' && mission.client_id) {
       const { data: client, error: clientError } = await admin
@@ -314,7 +315,7 @@ verificationRouter.get('/cases/:caseId', async (req: VerificationRequest, res: R
   if (!admin || !actor) return reply(res, 503, { success: false, error: 'VERIFICATION_SERVICE_UNAVAILABLE' });
   const { data, error } = await admin
     .from('identity_verification_cases')
-    .select('id,mission_id,subject_id,provider_id,capability_code,purpose,status,decision,risk_level,provider_reference,provider_decision_code,normalized_result,submitted_at,decided_at,verified_at,expires_at,created_at,updated_at')
+    .select('id,mission_id,subject_id,provider_id,capability_code,purpose,status,decision,risk_level,provider_reference,provider_decision_code,submitted_at,decided_at,verified_at,expires_at,created_at,updated_at')
     .eq('id', req.params.caseId)
     .eq('broker_id', actor.brokerId)
     .maybeSingle();
