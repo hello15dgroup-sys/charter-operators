@@ -166,9 +166,10 @@ verificationRouter.post('/cases', async (req: VerificationRequest, res: Response
         .maybeSingle();
       if (clientError) throw clientError;
       if (client) {
-        canonicalName = String(client.company_name || client.full_name || canonicalName).trim();
-        subjectKind = ['COMPANY','CORPORATE','LEGAL_ENTITY'].includes(String(client.client_type || '').toUpperCase())
-          ? 'LEGAL_ENTITY' : 'PERSON';
+        const clientType = String(client.client_type || '').toUpperCase();
+        const isLegalEntity = ['COMPANY','CORPORATE','LEGAL_ENTITY','BUSINESS'].includes(clientType);
+        canonicalName = String((isLegalEntity ? client.company_name : client.full_name) || client.company_name || client.full_name || canonicalName).trim();
+        subjectKind = isLegalEntity ? 'LEGAL_ENTITY' : 'PERSON';
         linkedEntityType = 'BROKER_CLIENT';
         linkedEntityId = client.id;
       }
