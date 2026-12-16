@@ -8,6 +8,7 @@ import {
 import { getOperatorAuthConfig, operatorRouter } from './routes/operator.ts';
 import { schedulePersist } from './services/persistence.ts';
 import { missionIntelligenceRouter } from './routes/missionIntelligence.ts';
+import { verificationRouter } from './routes/verification.ts';
 
 export interface CreateOccAppOptions {
   onMutateSuccess?: () => void;
@@ -61,6 +62,8 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
   app.get('/api/config', getOperatorAuthConfig);
 
   // Mission Intelligence is authenticated independently and mounted before the general operator router.
+  app.use('/v1/verification', verificationRouter);
+
   app.use('/v1/operator/mission-intelligence', missionIntelligenceRouter);
 
   // Controlled Airline Operator API
