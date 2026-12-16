@@ -31,7 +31,13 @@ export async function selectVerificationProvider(
 
   if (error) throw new Error('VERIFICATION_PROVIDER_ROUTING_FAILED');
   const routes = (data || []) as unknown as VerificationProviderRoute[];
-  return routes.find((route) => route.verification_providers?.provider_status === 'ACTIVE') || null;
+  return routes
+    .filter((route) => route.verification_providers?.provider_status === 'ACTIVE')
+    .sort((a, b) => {
+      const aSpecific = a.configuration && (a as any).jurisdiction_code === jurisdictionCode ? 0 : 1;
+      const bSpecific = b.configuration && (b as any).jurisdiction_code === jurisdictionCode ? 0 : 1;
+      return aSpecific - bSpecific || a.priority - b.priority;
+    })[0] || null;
 }
 
 export function createDojahEasyOnboardUrl(
