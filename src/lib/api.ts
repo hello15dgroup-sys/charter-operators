@@ -310,6 +310,10 @@ export const occApi = {
       role_state: string;
       score_band: string;
       integrity_index: number | null;
+      academic_score: number | null;
+      academic_status: string;
+      academic_completed_at: string | null;
+      academic_assessment_version: string | null;
       is_orm_eligible: boolean;
       linked_organisation_id: string | null;
     }>; organisations: Array<{ id: string; legal_name: string; business_email: string; orm_operator_id: string | null }> }>('/orm/operators'),
