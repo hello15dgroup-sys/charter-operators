@@ -4,6 +4,23 @@ import {
   normalizeDojahAmlResponse,
   resolveDojahAmlCategoryOutcome,
 } from './dojahAml.ts';
+import { deduplicateAmlScreeningParties } from './missionAmlMonitoring.ts';
+
+describe('mission party AML screening subject selection',()=>{
+  test('screens a persistent subject once across multiple mission roles and fails closed if any role is not verified',()=>{
+    const parties=deduplicateAmlScreeningParties([
+      {subject_id:'subject-1',party_role:'PRINCIPAL',verification_status:'VERIFIED'},
+      {subject_id:'subject-1',party_role:'PAYER',verification_status:'VERIFIED'},
+      {subject_id:'subject-2',party_role:'PASSENGER',verification_status:'VERIFIED'},
+      {subject_id:'subject-2',party_role:'REFUND_BENEFICIARY',verification_status:'PENDING'},
+      {subject_id:'subject-3',party_role:'OPERATOR_CONTACT',verification_status:'VERIFIED'},
+    ]);
+    expect(parties).toHaveLength(2);
+    expect(parties.find(item=>item.subject_id==='subject-1')?.verification_status).toBe('VERIFIED');
+    expect(parties.find(item=>item.subject_id==='subject-2')?.verification_status).toBe('PENDING');
+    expect(parties.some(item=>item.subject_id==='subject-3')).toBe(false);
+  });
+});
 
 describe('Dojah AML v2 request mapping',()=>{
   test('screens individuals against PEP, sanctions and adverse media without sending unavailable identity fields',()=>{
