@@ -179,7 +179,7 @@ export interface OnboardingReadiness {
   oii_operator_summary: {
     integrity_status: string;
     integrity_band: string;
-    score: number;
+    score: number | null;
     last_evaluated_at: string;
     factors: Record<string, string>;
     appeal_available: boolean;
