@@ -2361,7 +2361,7 @@ operatorRouter.post('/sle/accept', async (req: AuthenticatedRequest, res) => {
   }
   const signatureMime = match[1];
   const signatureBytes = Buffer.from(match[2], 'base64');
-  if (signatureBytes.length < 100 || signatureBytes.length > 3 * 1024 * 1024) {
+  if (signatureBytes.length < 100 || signatureBytes.length > 1 * 1024 * 1024) {
     sendError(res, 413, 'SLE_SIGNATURE_SIZE_INVALID', 'Signature image must be smaller than 3 MB.', req.requestId);
     return;
   }
@@ -2422,7 +2422,7 @@ operatorRouter.post('/sle/accept', async (req: AuthenticatedRequest, res) => {
   const signedHtmlBytes = Buffer.from(signedHtml, 'utf8');
   const signedHtmlPath = auth.organisationId + '/' + auth.ormOperatorUuid + '/' + version.version + '/' + agreementId + '/signed-agreement.html';
   const htmlSha = crypto.createHash('sha256').update(signedHtmlBytes).digest('hex');
-  const documentUpload = await client.storage.from(OPERATOR_SLE_BUCKET).upload(signedHtmlPath, signedHtmlBytes, { contentType: 'text/html; charset=utf-8', upsert: false });
+  const documentUpload = await client.storage.from(OPERATOR_SLE_BUCKET).upload(signedHtmlPath, signedHtmlBytes, { contentType: 'text/html', upsert: false });
   if (documentUpload.error) {
     await client.storage.from(OPERATOR_SLE_BUCKET).remove([signaturePath]);
     sendError(res, 503, 'SLE_DOCUMENT_STORAGE_FAILED', 'The signed agreement copy could not be securely stored. The agreement has not been accepted.', req.requestId);
