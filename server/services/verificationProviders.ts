@@ -66,6 +66,43 @@ export function createDojahEasyOnboardUrl(
   return url.toString();
 }
 
+export interface VerificationLaunchResult {
+  ready: boolean;
+  launchUrl: string | null;
+  providerReference: string | null;
+  sessionReference: string | null;
+}
+
+/**
+ * Provider launch adapter boundary. Routing remains registry-driven by capability
+ * and jurisdiction; provider-specific protocol details live here, not in routes.
+ * Adding another provider requires a dedicated adapter implementation and its
+ * own credentials/configuration, never a guessed URL or shared Dojah payload.
+ */
+export function launchVerificationProvider(
+  provider: Pick<VerificationProviderRoute['verification_providers'], 'provider_code' | 'adapter_key'>,
+  input: { referenceId: string; dojahWidgetUrlTemplate?: string },
+): VerificationLaunchResult {
+  switch (provider.adapter_key) {
+    case 'DOJAH_EASYONBOARD': {
+      const launchUrl = createDojahEasyOnboardUrl(input.dojahWidgetUrlTemplate, input.referenceId);
+      return {
+        ready: Boolean(launchUrl),
+        launchUrl,
+        providerReference: launchUrl ? input.referenceId : null,
+        sessionReference: launchUrl ? 'DOJAH_EASYONBOARD' : null,
+      };
+    }
+    default:
+      return {
+        ready: false,
+        launchUrl: null,
+        providerReference: null,
+        sessionReference: null,
+      };
+  }
+}
+
 export function makeVerificationReference(): string {
   return '15DW-' + crypto.randomUUID().replaceAll('-', '').slice(0, 20).toUpperCase();
 }
