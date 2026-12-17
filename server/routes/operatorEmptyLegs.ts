@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.ts';
 import { hasPermission, sendError, sendSuccess } from '../auth.ts';
@@ -341,4 +342,233 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
   });
 
   sendSuccess(res, 201, { inventory, icc_notifications_queued: queued, emails_sent: dispatch.sent, emails_pending_retry: dispatch.retrying }, req.requestId);
+});
+
+
+operatorEmptyLegsRouter.post('/interests/:interestId/offer', async (req: AuthenticatedRequest, res: Response) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'SUBMIT_QUOTE') || !['ORG_OWNER', 'ADMIN', 'OPS_MANAGER'].includes(auth.role)) {
+    return sendError(res, 403, 'MTLEG_OFFER_PERMISSION_REQUIRED', 'Your operator role cannot issue MTLEG offers.', req.requestId);
+  }
+  const admin = getSupabaseAdmin();
+  if (!admin) return sendError(res, 503, 'MTLEG_DATABASE_UNAVAILABLE', 'MTLEG services are unavailable.', req.requestId);
+
+  let context: Awaited<ReturnType<typeof getOrmReadyContext>>;
+  try { context = await getOrmReadyContext(auth, admin); }
+  catch (error) {
+    sendReadinessError(res, error instanceof Error ? error.message : 'ORM_READINESS_CHECK_FAILED', req.requestId);
+    return;
+  }
+
+  const interestId = String(req.params.interestId || '').trim();
+  const confirmationReference = String(req.body?.operator_confirmation_reference || '').trim();
+  const validHours = Math.max(1, Math.min(48, Number(req.body?.valid_hours || 12)));
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(interestId) || !confirmationReference) {
+    return sendError(res, 400, 'MTLEG_OFFER_INPUT_INVALID', 'A valid interest ID and fresh operator confirmation reference are required.', req.requestId);
+  }
+
+  const { data: interest, error: interestError } = await admin.from('empty_leg_interests')
+    .select('id,inventory_id,requester_type,requester_name,requester_email,broker_id,requested_seats,request_details,status')
+    .eq('id', interestId).maybeSingle();
+  if (interestError || !interest) return sendError(res, 404, 'MTLEG_INTEREST_NOT_FOUND', 'The customer interest was not found.', req.requestId);
+
+  const { data: inventory, error: inventoryError } = await admin.from('empty_leg_inventory')
+    .select('id,public_reference,organisation_id,operator_id,departure_icao,arrival_icao,departure_window_start,departure_window_end,aircraft_type,aircraft_registration,available_seats,operator_net_amount,currency_code,fifteen_d_fee_amount,customer_amount,pricing_policy_version,pricing_snapshot,status,expires_at')
+    .eq('id', interest.inventory_id).eq('organisation_id', auth.organisationId).maybeSingle();
+  if (inventoryError || !inventory) return sendError(res, 404, 'MTLEG_INVENTORY_NOT_FOUND', 'The opportunity does not belong to this operator organisation.', req.requestId);
+  if (!['PUBLISHED', 'INTEREST_RECEIVED', 'OPERATOR_RECONFIRMATION'].includes(String(inventory.status)) ||
+      !['RECEIVED', 'QUALIFYING', 'OPERATOR_RECONFIRMATION'].includes(String(interest.status))) {
+    return sendError(res, 409, 'MTLEG_INTEREST_NOT_OFFERABLE', 'This interest or inventory is no longer eligible for a formal offer.', req.requestId, {
+      inventory_status: inventory.status, interest_status: interest.status,
+    });
+  }
+  if (Number(interest.requested_seats) > Number(inventory.available_seats) ||
+      new Date(inventory.expires_at).getTime() <= Date.now()) {
+    return sendError(res, 409, 'MTLEG_CAPACITY_OR_EXPIRY_BLOCK', 'The requested passenger capacity is unavailable or the opportunity has expired.', req.requestId);
+  }
+
+  const reconfirm = await admin.rpc('operator_reconfirm_empty_leg', {
+    p_inventory_id: inventory.id,
+    p_organisation_id: auth.organisationId,
+    p_orm_operator_id: context.operator.id,
+    p_operator_user_id: auth.userId,
+    p_confirmation_reference: confirmationReference,
+  });
+  if (reconfirm.error) return sendError(res, 409, 'MTLEG_RECONFIRMATION_REJECTED', 'The database rejected operator availability reconfirmation.', req.requestId, { reason: reconfirm.error.message });
+
+  const priorSnapshot = (inventory.pricing_snapshot || {}) as Record<string, unknown>;
+  const fxRate = Number(priorSnapshot.fxUsdPerCurrencyUnit);
+  const vatRate = Number(priorSnapshot.vatRate);
+  const processingRate = Number(priorSnapshot.processingRate);
+  if (!Number.isFinite(fxRate) || fxRate <= 0 || !Number.isFinite(vatRate) || vatRate < 0 ||
+      !Number.isFinite(processingRate) || processingRate < 0) {
+    return sendError(res, 503, 'MTLEG_PRICING_SNAPSHOT_INVALID', 'The inventory pricing snapshot is incomplete. ICC must return the listing for correction.', req.requestId);
+  }
+
+  let pricing;
+  try {
+    pricing = calculateMtlegPricing({
+      operatorNetAmount: Number(inventory.operator_net_amount),
+      currencyCode: String(inventory.currency_code),
+      usdPerCurrencyUnit: fxRate,
+      vatRate,
+      processingRate,
+    });
+  } catch (error) {
+    return sendError(res, 409, 'MTLEG_OFFER_PRICING_FAILED', error instanceof Error ? error.message : 'The formal offer could not be priced.', req.requestId);
+  }
+
+  const now = Date.now();
+  const validUntil = new Date(Math.min(
+    now + validHours * 60 * 60 * 1000,
+    new Date(inventory.expires_at).getTime(),
+  )).toISOString();
+  if (Date.parse(validUntil) <= now) return sendError(res, 409, 'MTLEG_OFFER_EXPIRED', 'No valid offer window remains.', req.requestId);
+
+  const { data: offer, error: offerError } = await admin.from('empty_leg_offers').insert({
+    interest_id: interest.id,
+    inventory_id: inventory.id,
+    operator_confirmed_at: new Date().toISOString(),
+    operator_reconfirmed_at: new Date().toISOString(),
+    operator_confirmation_reference: confirmationReference.slice(0, 180),
+    offer_currency: inventory.currency_code,
+    operator_net_amount: pricing.operatorNetAmount,
+    fifteen_d_fee_amount: pricing.platformFeeAmount,
+    total_client_amount: pricing.customerTotal,
+    vat_amount: pricing.vatAmount,
+    payment_processing_amount: pricing.processingAmount,
+    pricing_policy_version: pricing.policyVersion,
+    pricing_snapshot: pricing,
+    payment_status: 'NOT_INITIATED',
+    status: 'ISSUED',
+    valid_until: validUntil,
+    created_by: auth.userId,
+    offer_version: 1,
+  }).select('id,interest_id,inventory_id,offer_currency,operator_net_amount,fifteen_d_fee_amount,total_client_amount,vat_amount,payment_processing_amount,pricing_policy_version,pricing_snapshot,status,payment_status,valid_until,created_at').single();
+
+  if (offerError || !offer) return sendError(res, 409, 'MTLEG_FORMAL_OFFER_CREATE_FAILED', 'The formal offer could not be created.', req.requestId);
+
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const { error: tokenError } = await admin.from('mtleg_customer_access_tokens').insert({
+    offer_id: offer.id,
+    interest_id: interest.id,
+    email: interest.requester_email.toLowerCase(),
+    token_hash: tokenHash,
+    expires_at: validUntil,
+  });
+  if (tokenError) {
+    await admin.from('empty_leg_offers').update({ status: 'WITHDRAWN' }).eq('id', offer.id);
+    return sendError(res, 503, 'MTLEG_OFFER_ACCESS_TOKEN_FAILED', 'A secure customer offer access link could not be created.', req.requestId);
+  }
+
+  const issued = await admin.rpc('operator_issue_mtleg_offer', {
+    p_inventory_id: inventory.id,
+    p_interest_id: interest.id,
+    p_offer_id: offer.id,
+    p_organisation_id: auth.organisationId,
+    p_orm_operator_id: context.operator.id,
+    p_operator_user_id: auth.userId,
+  });
+  if (issued.error) {
+    await admin.from('mtleg_customer_access_tokens').update({ revoked_at: new Date().toISOString() }).eq('offer_id', offer.id);
+    await admin.from('empty_leg_offers').update({ status: 'WITHDRAWN' }).eq('id', offer.id);
+    return sendError(res, 409, 'MTLEG_OFFER_TRANSITION_REJECTED', 'The database rejected formal offer issuance.', req.requestId, { reason: issued.error.message });
+  }
+
+  const publicBase = String(process.env.MTLEG_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  let customerUrl: string | null = null;
+  if (publicBase) {
+    try {
+      const base = new URL(publicBase);
+      if (base.protocol === 'https:') {
+        customerUrl = new URL('/mtleg/offer/' + encodeURIComponent(offer.id) + '?token=' + encodeURIComponent(rawToken), base).toString();
+      }
+    } catch { /* no unsafe or guessed email link */ }
+  }
+
+  await enqueueMtlegNotification(admin, {
+    eventType: 'MTLEG_FORMAL_OFFER_ISSUED',
+    recipientType: 'CLIENT',
+    recipientEmail: interest.requester_email,
+    title: 'Your MTLEG formal offer is ready',
+    message: 'The operator has reconfirmed availability and issued a customer-specific offer. Review the terms and payment options before accepting.',
+    actionPath: customerUrl,
+    resourceType: 'MTLEG_OFFER',
+    resourceId: String(offer.id),
+    dedupeKey: 'mtleg-offer-issued:' + offer.id + ':client',
+    email: {
+      subject: '15D Wings™ | Your empty-leg offer is ready',
+      heading: 'Your customer-specific MTLEG offer is ready for review.',
+      summary: 'The operator has reconfirmed availability for ' + inventory.departure_icao + ' to ' + inventory.arrival_icao +
+        '. Review the offer, validity window and payment terms. The opportunity is not booked until payment is verified and the mission is activated.',
+      reference: String(inventory.public_reference),
+      actionUrl: customerUrl,
+      actionLabel: 'REVIEW FORMAL OFFER',
+    },
+  });
+
+  const { data: operatorRow } = await admin.from('operators')
+    .select('auth_user_id,user_id,contact_email')
+    .eq('id', context.operator.id).maybeSingle();
+  const operatorUserId = String(operatorRow?.auth_user_id || operatorRow?.user_id || auth.userId);
+  const operatorEmail = String(operatorRow?.contact_email || context.org.business_email || auth.email);
+  await enqueueMtlegNotification(admin, {
+    eventType: 'MTLEG_FORMAL_OFFER_ISSUED',
+    recipientType: 'OPERATOR',
+    recipientUserId: operatorUserId,
+    recipientEmail: operatorEmail,
+    recipientOrganisationId: auth.organisationId,
+    title: 'MTLEG formal offer issued',
+    message: 'A customer-specific offer was issued and its secure review link was sent to the requester.',
+    actionPath: '/empty-legs/offers/' + offer.id,
+    resourceType: 'MTLEG_OFFER',
+    resourceId: String(offer.id),
+    dedupeKey: 'mtleg-offer-issued:' + offer.id + ':operator',
+    email: {
+      subject: '15D Wings™ | MTLEG offer issued',
+      heading: 'A customer-specific MTLEG offer has been issued.',
+      summary: 'The formal offer for ' + inventory.departure_icao + ' to ' + inventory.arrival_icao + ' is now awaiting customer review.',
+      reference: String(inventory.public_reference),
+      actionUrl: String(process.env.APP_URL || '').trim() || null,
+      actionLabel: 'OPEN OPERATOR WORKSPACE',
+    },
+  });
+
+  if (interest.broker_id) {
+    const { data: broker } = await admin.from('brokers').select('id,email').eq('id', interest.broker_id).maybeSingle();
+    if (broker?.email) {
+      await enqueueMtlegNotification(admin, {
+        eventType: 'MTLEG_FORMAL_OFFER_ISSUED',
+        recipientType: 'BROKER',
+        recipientEmail: broker.email,
+        title: 'MTLEG offer issued for your client',
+        message: 'The operator has issued a formal MTLEG offer for the opportunity you introduced. The client has received the secure offer link.',
+        actionPath: '/mtleg/offers/' + offer.id,
+        resourceType: 'MTLEG_OFFER',
+        resourceId: String(offer.id),
+        dedupeKey: 'mtleg-offer-issued:' + offer.id + ':broker',
+        email: {
+          subject: '15D Wings™ | MTLEG offer issued for your client',
+          heading: 'The operator has issued the formal offer.',
+          summary: 'The customer-specific offer is now with your client for review. Do not collect payment outside the approved 15D payment workflow.',
+          reference: String(inventory.public_reference),
+          actionUrl: customerUrl,
+          actionLabel: 'VIEW CUSTOMER OFFER',
+        },
+      });
+    }
+  }
+
+  let dispatch = { claimed: 0, sent: 0, retrying: 0 };
+  try { dispatch = await dispatchMtlegNotificationOutbox(admin, 25); } catch (error) {
+    console.error('[15D MTLEG] Offer notification dispatch deferred.', { offerId: offer.id, message: error instanceof Error ? error.message : String(error) });
+  }
+
+  return sendSuccess(res, 201, {
+    offer,
+    customer_link_dispatched: Boolean(customerUrl),
+    notification_emails_sent: dispatch.sent,
+    notification_emails_pending_retry: dispatch.retrying,
+  }, req.requestId);
 });
