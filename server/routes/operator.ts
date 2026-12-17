@@ -3767,3 +3767,139 @@ operatorRouter.post('/webhooks/simulate', (req: AuthenticatedRequest, res) => {
 
   sendError(res, 400, 'UNSUPPORTED_WEBHOOK_EVENT', 'Unsupported webhook event type.', req.requestId);
 });
+
+
+// 15D Wings™ flight-assurance identity binding. A PIC decision is accepted only
+// from a verified personnel record linked to the authenticated operator account.
+operatorRouter.post('/personnel/:personnel_id/auth-link', async (req: AuthenticatedRequest, res) => {
+  const auth=req.auth!;
+  if(!hasPermission(auth,'MANAGE_PERSONNEL')) {
+    sendError(res,403,'FORBIDDEN_ROLE_PERMISSION','Role cannot link operator accounts to flight personnel.',req.requestId); return;
+  }
+  const client=getSupabaseAdmin();
+  if(!client) { sendError(res,503,'FLIGHT_ASSURANCE_UNAVAILABLE','Flight assurance database is unavailable.',req.requestId); return; }
+  const operatorUserId=String(req.body?.operator_user_id||'').trim();
+  if(!operatorUserId) { sendError(res,400,'OPERATOR_USER_REQUIRED','An operator account is required.',req.requestId); return; }
+  const {data:person,error:personError}=await client.from('operator_personnel')
+    .select('id,organisation_id,role,status,full_name').eq('id',req.params.personnel_id)
+    .eq('organisation_id',auth.organisationId).maybeSingle();
+  if(personError||!person||person.status!=='VERIFIED'||!['PIC_CAPTAIN','DISPATCHER'].includes(person.role)) {
+    sendError(res,409,'VERIFIED_PIC_OR_DISPATCHER_REQUIRED','Only verified PIC or dispatcher personnel can be linked.',req.requestId); return;
+  }
+  const {data:membership,error:membershipError}=await client.from('organisation_memberships')
+    .select('id').eq('user_id',operatorUserId).eq('organisation_id',auth.organisationId).eq('status','ACTIVE').maybeSingle();
+  if(membershipError||!membership) {
+    sendError(res,404,'ACTIVE_OPERATOR_MEMBERSHIP_REQUIRED','The selected user is not an active member of this operator organisation.',req.requestId); return;
+  }
+  const {data:existing,error:existingError}=await client.from('operator_personnel_auth_links')
+    .select('id,status').eq('organisation_id',auth.organisationId).eq('operator_user_id',operatorUserId)
+    .eq('personnel_id',person.id).maybeSingle();
+  if(existingError) { sendError(res,503,'PERSONNEL_LINK_LOOKUP_FAILED','Personnel account link could not be loaded.',req.requestId); return; }
+  if(existing?.status==='ACTIVE') { sendSuccess(res,200,{link:existing,replayed:true},req.requestId); return; }
+  const {data:link,error}=await client.from('operator_personnel_auth_links').upsert({
+    organisation_id:auth.organisationId,operator_user_id:operatorUserId,personnel_id:person.id,
+    status:'ACTIVE',linked_by_user_id:auth.userId,revoked_at:null,
+  },{onConflict:'organisation_id,operator_user_id,personnel_id'}).select('id,organisation_id,operator_user_id,personnel_id,status,created_at').single();
+  if(error) { sendError(res,503,'PERSONNEL_LINK_CREATE_FAILED','Personnel account link could not be created.',req.requestId); return; }
+  sendSuccess(res,201,{link,personnel_name:person.full_name},req.requestId);
+});
+
+operatorRouter.post('/missions/:mission_reference/flight-assurance/crew', async (req: AuthenticatedRequest, res) => {
+  const auth=req.auth!;
+  if(!hasPermission(auth,'MANAGE_PERSONNEL')) {
+    sendError(res,403,'FORBIDDEN_ROLE_PERMISSION','Role cannot submit mission crew assurance.',req.requestId); return;
+  }
+  const client=getSupabaseAdmin();
+  if(!client) { sendError(res,503,'FLIGHT_ASSURANCE_UNAVAILABLE','Flight assurance database is unavailable.',req.requestId); return; }
+  const missionId=String(req.params.mission_reference||'').trim();
+  const picPersonnelId=String(req.body?.pic_personnel_id||'').trim();
+  const crewIds=Array.isArray(req.body?.crew_personnel_ids)?[...new Set(req.body.crew_personnel_ids.map((value:unknown)=>String(value).trim()).filter(Boolean))]:[];
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  if(!missionId||!picPersonnelId||!crewIds.includes(picPersonnelId)||crewIds.length===0||!evidenceReference) {
+    sendError(res,400,'CREW_MANIFEST_INPUT_INVALID','Mission, PIC, crew roster and crew manifest evidence reference are required.',req.requestId); return;
+  }
+  const {data:mission,error:missionError}=await client.from('missions').select('id,operator_id').eq('id',missionId).maybeSingle();
+  if(missionError||!mission||mission.operator_id!==auth.organisationId) {
+    sendError(res,404,'MISSION_NOT_ASSIGNED_TO_OPERATOR','Mission is not assigned to this operator organisation.',req.requestId); return;
+  }
+  const {data:engagement,error:engagementError}=await client.from('operator_mission_engagements')
+    .select('id,status').eq('mission_reference',missionId).eq('organisation_id',auth.organisationId).maybeSingle();
+  if(engagementError||!engagement||engagement.status!=='ACCEPTED') {
+    sendError(res,409,'ACCEPTED_OPERATOR_ENGAGEMENT_REQUIRED','Operator must accept the mission before submitting crew assurance.',req.requestId); return;
+  }
+  const {data:personnel,error:personnelError}=await client.from('operator_personnel')
+    .select('id,role,status').eq('organisation_id',auth.organisationId).in('id',crewIds);
+  if(personnelError||!personnel||personnel.length!==crewIds.length||personnel.some(person=>person.status!=='VERIFIED')) {
+    sendError(res,409,'VERIFIED_CREW_REQUIRED','Every assigned crew member must be verified in the operator personnel register.',req.requestId); return;
+  }
+  const pic=personnel.find(person=>person.id===picPersonnelId);
+  if(!pic||pic.role!=='PIC_CAPTAIN') {
+    sendError(res,409,'VERIFIED_PIC_REQUIRED','The designated PIC must hold a verified PIC_CAPTAIN personnel record.',req.requestId); return;
+  }
+  const {data,error}=await client.rpc('record_mission_flight_assurance',{
+    p_mission_id:missionId,p_operator_id:auth.organisationId,p_pillar:'CREW',
+    p_assurance_status:'VERIFIED',p_evidence_type:'OPERATOR_CREW_MANIFEST',
+    p_evidence_reference:evidenceReference,p_evidence_payload:{
+      crew_personnel_ids:crewIds,pic_personnel_id:picPersonnelId,
+      dispatcher_personnel_id:String(req.body?.dispatcher_personnel_id||'').trim()||null,
+      notes:String(req.body?.notes||'').slice(0,1000),
+    },
+    p_source_channel:'OPERATOR_PORTAL',p_source_identity:auth.userId,
+    p_actor_type:'OPERATOR',p_actor_id:auth.userId,p_operator_user_id:auth.userId,p_valid_until:null,
+  });
+  if(error) { sendError(res,409,'CREW_ASSURANCE_RECORD_FAILED','Crew assurance could not be recorded.',req.requestId); return; }
+  sendSuccess(res,201,data,req.requestId);
+});
+
+operatorRouter.post('/missions/:mission_reference/flight-assurance/pic-final-decision', async (req: AuthenticatedRequest, res) => {
+  const auth=req.auth!;
+  const client=getSupabaseAdmin();
+  if(!client) { sendError(res,503,'FLIGHT_ASSURANCE_UNAVAILABLE','Flight assurance database is unavailable.',req.requestId); return; }
+  const missionId=String(req.params.mission_reference||'').trim();
+  const decision=String(req.body?.decision||'').toUpperCase();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  const validUntil=String(req.body?.valid_until||'').trim();
+  if(!missionId||!['GO','NO_GO'].includes(decision)||!evidenceReference||
+      (decision==='GO'&&(!validUntil||!Number.isFinite(new Date(validUntil).getTime())||
+        new Date(validUntil).getTime()<=Date.now()||new Date(validUntil).getTime()>Date.now()+24*60*60*1000))) {
+    sendError(res,400,'PIC_FINAL_DECISION_INPUT_INVALID','Provide GO or NO_GO, evidence reference and a future validity window of no more than 24 hours for GO.',req.requestId); return;
+  }
+  const {data:link,error:linkError}=await client.from('operator_personnel_auth_links')
+    .select('personnel_id').eq('organisation_id',auth.organisationId).eq('operator_user_id',auth.userId).eq('status','ACTIVE').limit(10);
+  if(linkError||!link||link.length===0) { sendError(res,403,'PIC_PERSONNEL_AUTH_LINK_REQUIRED','This operator account is not linked to verified flight personnel.',req.requestId); return; }
+  const personnelIds=link.map(item=>item.personnel_id);
+  const {data:personnel,error:personnelError}=await client.from('operator_personnel')
+    .select('id,role,status').eq('organisation_id',auth.organisationId).in('id',personnelIds);
+  if(personnelError) { sendError(res,503,'PIC_PERSONNEL_LOOKUP_FAILED','PIC personnel identity could not be verified.',req.requestId); return; }
+  const pic=personnel?.find(person=>person.role==='PIC_CAPTAIN'&&person.status==='VERIFIED');
+  if(!pic) { sendError(res,403,'VERIFIED_PIC_ROLE_REQUIRED','Only the authenticated, verified PIC assigned to the operator account may submit the final decision.',req.requestId); return; }
+
+  const {data:mission,error:missionError}=await client.from('missions').select('id,operator_id').eq('id',missionId).maybeSingle();
+  if(missionError||!mission||mission.operator_id!==auth.organisationId) { sendError(res,404,'MISSION_NOT_ASSIGNED_TO_OPERATOR','Mission is not assigned to this operator organisation.',req.requestId); return; }
+  const {data:crew,error:crewError}=await client.from('mission_operator_assurance')
+    .select('assurance_status,evidence_payload,version').eq('mission_id',missionId)
+    .eq('operator_id',auth.organisationId).eq('pillar','CREW').order('version',{ascending:false}).limit(1).maybeSingle();
+  if(crewError||!crew||crew.assurance_status!=='VERIFIED'||crew.evidence_payload?.pic_personnel_id!==pic.id) {
+    sendError(res,409,'PIC_NOT_ASSIGNED_TO_MISSION_CREW','The authenticated PIC is not the verified PIC in the latest accepted crew manifest.',req.requestId); return;
+  }
+
+  const common={
+    p_mission_id:missionId,p_operator_id:auth.organisationId,p_assurance_status:'VERIFIED',
+    p_evidence_type:'PIC_MISSION_ACKNOWLEDGEMENT',p_evidence_reference:evidenceReference,
+    p_evidence_payload:{decision,notes:String(req.body?.notes||'').slice(0,1000)},
+    p_source_channel:'OPERATOR_PORTAL',p_source_identity:pic.id,p_actor_type:'PIC',
+    p_actor_id:pic.id,p_operator_user_id:auth.userId,p_valid_until:null,
+  };
+  const {error:ackError}=await client.rpc('record_mission_flight_assurance',{
+    ...common,p_pillar:'PIC_ACKNOWLEDGEMENT',
+  });
+  if(ackError) { sendError(res,409,'PIC_ACKNOWLEDGEMENT_FAILED','PIC mission acknowledgement could not be recorded.',req.requestId); return; }
+  const {data,error}=await client.rpc('record_mission_flight_assurance',{
+    ...common,p_pillar:'PIC_FINAL_GO_NO_GO',
+    p_assurance_status:decision==='GO'?'VERIFIED':'FAILED',
+    p_evidence_type:'PIC_FINAL_GO_NO_GO',
+    p_valid_until:decision==='GO'?new Date(validUntil).toISOString():null,
+  });
+  if(error) { sendError(res,409,'PIC_FINAL_DECISION_FAILED','PIC final GO/NO-GO decision could not be recorded.',req.requestId); return; }
+  sendSuccess(res,200,{decision,...(data as Record<string,unknown>)},req.requestId);
+});
