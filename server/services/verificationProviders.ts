@@ -26,6 +26,8 @@ export async function selectVerificationProvider(
     .select('id,provider_id,priority,jurisdiction_code,configuration,verification_providers!inner(id,provider_code,display_name,adapter_key,provider_status,environment)')
     .eq('capability_code', capabilityCode)
     .eq('capability_status', 'ACTIVE')
+    .lte('effective_from', new Date().toISOString())
+    .or('effective_until.is.null,effective_until.gt.' + new Date().toISOString())
     .in('jurisdiction_code', [jurisdictionCode, 'GLOBAL'])
     .order('priority', { ascending: true })
     .limit(20);
