@@ -127,9 +127,20 @@ adminRouter.get('/operator-sle/agreements', async (req: AuthenticatedRequest, re
   }
   try {
     const { data: agreements, error } = await client.from('operator_sle_acceptances')
-      .select('id,operator_id,organisation_id,signed_by_user_id,signer_name,signer_title,signer_email,notification_cc,agreement_version,agreement_sha256,signature_method,signature_storage_path,signature_sha256,signed_document_storage_path,signed_document_sha256,accepted_at,mail_dispatched,mail_error,status')
+      .select('id,operator_id,organisation_id,signed_by_user_id,signer_name,signer_title,signer_email,notification_cc,agreement_version,agreement_sha256,signature_method,signature_storage_path,signature_sha256,signed_document_storage_path,signed_document_sha256,accepted_at,status')
       .order('accepted_at', { ascending: false }).limit(250);
     if (error) throw error;
+    const agreementIds = (agreements || []).map((item: any) => String(item.id));
+    const { data: deliveryEvents, error: deliveryError } = await client.from('operator_sle_delivery_events')
+      .select('acceptance_id,mail_dispatched,mail_error,created_at')
+      .in('acceptance_id', agreementIds.length ? agreementIds : ['00000000-0000-0000-0000-000000000000'])
+      .order('created_at', { ascending: false });
+    if (deliveryError) throw deliveryError;
+    const latestDeliveryByAcceptance = new Map<string, any>();
+    for (const event of deliveryEvents || []) {
+      const key = String(event.acceptance_id);
+      if (!latestDeliveryByAcceptance.has(key)) latestDeliveryByAcceptance.set(key, event);
+    }
     const organisationIds = [...new Set((agreements || []).map((item: any) => String(item.organisation_id)))];
     const operatorIds = [...new Set((agreements || []).map((item: any) => String(item.operator_id)))];
     const [{ data: organisations, error: orgError }, { data: operators, error: operatorError }] = await Promise.all([
@@ -146,6 +157,7 @@ adminRouter.get('/operator-sle/agreements', async (req: AuthenticatedRequest, re
       ]);
       const org: any = orgById.get(String(item.organisation_id)) || {};
       const operator: any = operatorById.get(String(item.operator_id)) || {};
+      const delivery: any = latestDeliveryByAcceptance.get(String(item.id)) || {};
       return {
         id: String(item.id),
         operator_uuid: String(item.operator_id),
@@ -161,8 +173,8 @@ adminRouter.get('/operator-sle/agreements', async (req: AuthenticatedRequest, re
         agreement_sha256: String(item.agreement_sha256),
         signature_method: String(item.signature_method),
         accepted_at: String(item.accepted_at),
-        mail_dispatched: Boolean(item.mail_dispatched),
-        mail_error: item.mail_error ? String(item.mail_error) : null,
+        mail_dispatched: Boolean(delivery.mail_dispatched),
+        mail_error: delivery.mail_error ? String(delivery.mail_error) : null,
         status: String(item.status),
         signed_document_url: document.data?.signedUrl || null,
         signature_url: signature.data?.signedUrl || null,
