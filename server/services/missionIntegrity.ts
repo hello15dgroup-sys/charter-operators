@@ -125,14 +125,21 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const reasons=domains.filter(([,s])=>s!=='VERIFIED'&&s!=='NOT_APPLICABLE').map(([d,s])=>({code:d+'_'+s,domain:d,detail:d+' evidence is '+s.toLowerCase().replaceAll('_',' ')+'.'}));
   const risks=[...cases,...amlCases,...amlTransactionReviews].map(c=>String(c.risk_level||'UNASSESSED').toUpperCase());
   const riskLevel=risks.includes('PROHIBITED')?'PROHIBITED':risks.includes('HIGH')?'HIGH':risks.includes('MEDIUM')?'MEDIUM':risks.length>0&&risks.every(value=>value==='LOW')?'LOW':'UNASSESSED';
-  const rejected=domains.some(([,s])=>s==='REJECTED'||s==='RESTRICTED')||riskLevel==='PROHIBITED';
-  const clear=domains.every(([,s])=>s==='VERIFIED'||s==='NOT_APPLICABLE');
+  const activationDomains:DomainStatus[]=[identity,commercial,payment,aml,mcf];
+  const rejected=activationDomains.some(s=>s==='REJECTED'||s==='RESTRICTED')||riskLevel==='PROHIBITED';
+  const clear=activationDomains.every(s=>s==='VERIFIED'||s==='NOT_APPLICABLE');
   const decision:DecisionCode=rejected?'NO_GO':clear&&riskLevel==='LOW'?'GO':clear&&riskLevel==='MEDIUM'?'CONDITIONAL':'HOLD';
-  const summary=decision==='NO_GO'?'A rejected or prohibited integrity condition prevents this mission from proceeding.':decision==='GO'?'All required integrity domains are verified under the active ruleset.':decision==='CONDITIONAL'?'All domains are resolved, with additional controls required.':'One or more required evidence domains remain incomplete or unresolved.';
+  const summary=decision==='NO_GO'?'A rejected or prohibited integrity condition prevents this mission from proceeding.':
+    decision==='GO'?'Identity, commercial, payment, AML and MCF controls are clear. Mission activation may proceed; flight execution remains separately gated.':
+    decision==='CONDITIONAL'?'Required domains are resolved with medium residual risk; restricted actions require additional authority.':
+    'One or more required identity, commercial, payment, AML or MCF evidence domains remain incomplete or unresolved.';
+  const blockedActions=decision==='GO'
+    ? [...(flight==='VERIFIED'||flight==='NOT_APPLICABLE'?[]:['FLIGHT_EXECUTION']),'BENEFICIARY_CHANGE']
+    : ['MISSION_ACTIVATION','PROVIDER_SETTLEMENT','REFUND_DISBURSEMENT','FLIGHT_EXECUTION','BENEFICIARY_CHANGE'];
   const payload={
     identity_status:identity,commercial_status:commercial,payment_status:payment,aml_status:aml,mcf_status:mcf,flight_status:flight,
     decision_code:decision,decision_summary:summary,risk_level:riskLevel,
-    blocked_actions:decision==='GO'?[]:['MISSION_ACTIVATION','PROVIDER_SETTLEMENT','REFUND_DISBURSEMENT','BENEFICIARY_CHANGE'],
+    blocked_actions:blockedActions,
     decision_reasons:reasons,ruleset_version:RULESET_VERSION,
   };
   const {data,error}=await admin.rpc('record_mission_integrity_assessment',{p_mission_id:missionId,p_payload:payload,p_actor_type:'SYSTEM',p_actor_id:actorId});
