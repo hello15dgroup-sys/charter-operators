@@ -151,7 +151,7 @@ begin
      or (p_engagement_id is null and p_payment_declaration_id is null) then
     raise exception 'PRINCIPAL_CONFIRMATION_SCOPE_REQUIRED';
   end if;
-  if p_contact_source not in ('INDEPENDENTLY_SOURCED','PREVIOUSLY_VERIFIED') then
+  if p_contact_source is null or p_contact_source not in ('INDEPENDENTLY_SOURCED','PREVIOUSLY_VERIFIED') then
     raise exception 'INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED';
   end if;
   if coalesce(p_recipient_email_hash,'') !~ '^[a-fA-F0-9]{64}$'
@@ -163,6 +163,11 @@ begin
   if p_expires_at is null or p_expires_at<=now() or p_expires_at>now()+interval '48 hours' then
     raise exception 'PRINCIPAL_CONFIRMATION_EXPIRY_INVALID';
   end if;
+
+  -- Serialize invitation issue/consume operations for the same mission scope.
+  perform pg_advisory_xact_lock(hashtextextended(
+    'principal-confirmation:'||p_mission_id||':'||coalesce(p_engagement_id::text,'')||':'||coalesce(p_payment_declaration_id::text,''),0
+  ));
 
   if p_engagement_id is not null then
     select * into v_engagement from public.mission_commercial_engagements
@@ -248,10 +253,18 @@ declare
   v_result text;
 begin
   if coalesce(auth.jwt()->>'role','')<>'service_role' then raise exception 'SERVICE_ROLE_REQUIRED'; end if;
-  if p_decision not in ('CONFIRM','DISPUTE') then raise exception 'INVALID_PRINCIPAL_CONFIRMATION_DECISION'; end if;
+  if p_decision is null or p_decision not in ('CONFIRM','DISPUTE') then raise exception 'INVALID_PRINCIPAL_CONFIRMATION_DECISION'; end if;
 
+  -- Read scope first, then take the same advisory lock as invitation issuance
+  -- before locking either the invitation or the underlying mission records.
   select * into v_invitation from public.mission_principal_confirmation_invitations
-  where token_hash=p_token_hash for update;
+  where token_hash=p_token_hash;
+  if not found then raise exception 'PRINCIPAL_CONFIRMATION_INVITATION_NOT_FOUND'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(
+    'principal-confirmation:'||v_invitation.mission_id||':'||coalesce(v_invitation.engagement_id::text,'')||':'||coalesce(v_invitation.payment_declaration_id::text,''),0
+  ));
+  select * into v_invitation from public.mission_principal_confirmation_invitations
+  where id=v_invitation.id for update;
   if not found then raise exception 'PRINCIPAL_CONFIRMATION_INVITATION_NOT_FOUND'; end if;
   if v_invitation.status<>'ISSUED' then raise exception 'PRINCIPAL_CONFIRMATION_INVITATION_ALREADY_USED'; end if;
   if v_invitation.expires_at<=now() then
