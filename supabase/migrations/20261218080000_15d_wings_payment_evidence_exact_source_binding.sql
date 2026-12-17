@@ -1,3 +1,16 @@
+-- One verified settled transaction reference cannot fund two evidence rows
+-- for the same mission, leg and provider/source namespace.
+create unique index if not exists mission_payment_evidence_verified_reference_uidx
+  on public.mission_payment_evidence (
+    mission_id,
+    evidence_leg,
+    coalesce(nullif(verification_metadata->>'provider_code',''),source_type),
+    lower(external_transaction_reference)
+  )
+  where verification_status='VERIFIED'
+    and transaction_status='SETTLED'
+    and external_transaction_reference is not null;
+
 -- Bind a Mission Integrity payment evidence item to the exact independently
 -- verified transaction, not merely another settled transaction with the same
 -- amount and currency.
