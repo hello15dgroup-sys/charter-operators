@@ -328,7 +328,7 @@ verificationRouter.post('/missions/:missionId/integrity/assess', async (req: Ver
       brokerId: actor.brokerId,
       actorId: actor.teamMemberId || actor.authUserId,
     });
-    return reply(res, 200, { success: true, assessment: result });
+    return reply(res, 200, { success: true, assessment: { assessment_id: result.assessment_id, mission_id: result.mission_id, decision_code: result.decision_code, overall_status: result.overall_status, identity_status: result.identity_status, commercial_status: result.commercial_status, payment_status: result.payment_status, aml_status: result.aml_status, mcf_status: result.mcf_status, flight_status: result.flight_status, decision_summary: result.decision_summary, blocked_actions: result.blocked_actions, ruleset_version: result.ruleset_version, state_version: result.state_version, last_evaluated_at: result.last_evaluated_at } });
   } catch (error) {
     if (error instanceof Error && error.message === 'MISSION_NOT_FOUND') {
       return reply(res, 404, { success: false, error: 'MISSION_NOT_FOUND' });
@@ -347,7 +347,7 @@ verificationRouter.get('/missions/:missionId/integrity', async (req: Verificatio
   if (missionError) return reply(res, 503, { success: false, error: 'MISSION_INTEGRITY_LOOKUP_FAILED' });
   if (!mission || mission.broker_id !== actor.brokerId) return reply(res, 404, { success: false, error: 'MISSION_NOT_FOUND' });
   const { data, error } = await admin.from('mission_integrity_assessments')
-    .select('mission_id,identity_status,commercial_status,payment_status,aml_status,mcf_status,flight_status,overall_status,decision_code,decision_summary,risk_level,blocked_actions,decision_reasons,ruleset_version,state_version,last_evaluated_at')
+    .select('mission_id,identity_status,commercial_status,payment_status,aml_status,mcf_status,flight_status,overall_status,decision_code,decision_summary,blocked_actions,ruleset_version,state_version,last_evaluated_at')
     .eq('mission_id', String(req.params.missionId)).maybeSingle();
   if (error) return reply(res, 503, { success: false, error: 'MISSION_INTEGRITY_LOOKUP_FAILED' });
   if (!data) return reply(res, 200, { success: true, assessment: null });
