@@ -47,6 +47,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
   const [inviteName, setInviteName] = useState('');
   const [inviteDays, setInviteDays] = useState('14');
   const [ormOperators, setOrmOperators] = useState<Awaited<ReturnType<typeof occApi.getOrmOperators>>['items']>([]);
+  const [sleAgreements, setSleAgreements] = useState<Awaited<ReturnType<typeof occApi.getOperatorSleAgreements>>['items']>([]);
   const [selectedOrmOperatorId, setSelectedOrmOperatorId] = useState('');
   const [occOrganisations, setOccOrganisations] = useState<Awaited<ReturnType<typeof occApi.getOrmOperators>>['organisations']>([]);
   const [selectedLinkOrganisationId, setSelectedLinkOrganisationId] = useState('');
@@ -65,9 +66,10 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, ormRegistry] = await Promise.all([occApi.getAdminOverview(), occApi.getOrmOperators()]);
+      const [res, ormRegistry, sleRegistry] = await Promise.all([occApi.getAdminOverview(), occApi.getOrmOperators(), occApi.getOperatorSleAgreements()]);
       setData(res);
       setOrmOperators(ormRegistry.items);
+      setSleAgreements(sleRegistry.items);
       setOccOrganisations(ormRegistry.organisations);
       if (selectedLinkOrganisationId && !ormRegistry.organisations.some((org) => org.id === selectedLinkOrganisationId && !org.orm_operator_id)) setSelectedLinkOrganisationId('');
       if (selectedLinkOrmOperatorId && !ormRegistry.items.some((operator) => operator.id === selectedLinkOrmOperatorId && !operator.linked_organisation_id)) setSelectedLinkOrmOperatorId('');
@@ -401,6 +403,37 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
               </NeoInset>
             ))}
             {ormOperators.length === 0 && <p className="text-xs text-[#9E9CB5]">No ORM operator identities were returned.</p>}
+          </div>
+        </NeoCard>
+
+        <NeoCard className="space-y-4">
+          <div>
+            <div className="font-display-syncopate text-xs text-white">SIGNED OPERATOR SLE REGISTER</div>
+            <p className="text-[11px] leading-5 text-[#9E9CB5] mt-2">Authoritative agreement records, signer identity, acceptance version and private signed-copy access.</p>
+          </div>
+          <div className="space-y-2">
+            {sleAgreements.map((agreement) => (
+              <NeoInset key={agreement.id} className="grid grid-cols-1 lg:grid-cols-[1.4fr_1fr_0.8fr_auto] gap-3 items-center">
+                <div>
+                  <div className="text-xs text-white font-medium">{agreement.organisation_name}</div>
+                  <div className="text-[10px] text-[#9E9CB5] mt-1">{agreement.operator_code || agreement.operator_uuid} · {agreement.agreement_version}</div>
+                </div>
+                <div>
+                  <div className="text-xs text-white">{agreement.signer_name}</div>
+                  <div className="text-[10px] text-[#9E9CB5] mt-1">{agreement.signer_title} · {agreement.signer_email}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[#9E9CB5]">ACCEPTED</div>
+                  <div className="text-xs text-white mt-1">{new Date(agreement.accepted_at).toLocaleString()}</div>
+                  <div className="text-[10px] mt-1">{agreement.mail_dispatched ? 'Email sent' : 'Email unconfirmed'}</div>
+                </div>
+                <div className="flex flex-wrap gap-2 lg:justify-end">
+                  {agreement.signed_document_url && <a href={agreement.signed_document_url} target="_blank" rel="noreferrer" className="text-[10px] text-sky-300 border border-sky-300/25 rounded-lg px-3 py-2">Download SLE</a>}
+                  {agreement.signature_url && <a href={agreement.signature_url} target="_blank" rel="noreferrer" className="text-[10px] text-[#B4B2C8] border border-white/15 rounded-lg px-3 py-2">View signature</a>}
+                </div>
+              </NeoInset>
+            ))}
+            {sleAgreements.length === 0 && <p className="text-xs text-[#9E9CB5]">No signed operator SLE records have been received yet.</p>}
           </div>
         </NeoCard>
 
