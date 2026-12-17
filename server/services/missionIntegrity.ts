@@ -18,6 +18,7 @@ export function resolveCoreIdentityOutcome(
 ): DomainStatus {
   if (partyStatus === 'REVOKED' || partyStatus === 'REJECTED') return 'REJECTED';
   if (partyStatus === 'EXCEPTION') return 'EXCEPTION';
+  if (partyStatus !== undefined && partyStatus !== 'VERIFIED') return 'PENDING';
   const requiredCapability=subjectKind==='LEGAL_ENTITY'
     ? 'BUSINESS_VERIFICATION'
     : 'IDENTITY_DOCUMENT_VERIFICATION';
