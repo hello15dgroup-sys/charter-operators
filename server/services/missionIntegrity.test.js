@@ -60,6 +60,12 @@ describe('AML transaction integrity decision', () => {
 
 
 describe('core identity proof decision', () => {
+  test('does not treat a missing or invalid subject kind as a natural person', () => {
+    const passed=[{ capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS' }];
+    expect(resolveCoreIdentityOutcome(undefined, passed, Date.now(), 'VERIFIED')).toBe('PENDING');
+    expect(resolveCoreIdentityOutcome('UNKNOWN', passed, Date.now(), 'VERIFIED')).toBe('PENDING');
+  });
+
   test('does not treat liveness or face match alone as identity-document verification', () => {
     expect(resolveCoreIdentityOutcome('PERSON', [
       { capability_code: 'LIVENESS', status: 'VERIFIED', decision: 'PASS' },
