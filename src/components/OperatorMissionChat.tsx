@@ -17,6 +17,7 @@ export function OperatorMissionChat({missionId}:{missionId:string}) {
   const [expanded,setExpanded]=useState(false);
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState('');
+  const [refreshKey,setRefreshKey]=useState(0);
   const token=getAuthToken();
 
   useEffect(()=>{
@@ -33,11 +34,11 @@ export function OperatorMissionChat({missionId}:{missionId:string}) {
     }).catch(cause=>{if(active)setError(cause instanceof Error?cause.message:'Mission communications are unavailable.');})
       .finally(()=>{if(active)setLoading(false);});
     return()=>{active=false;};
-  },[missionId,token]);
+  },[missionId,token,refreshKey]);
 
   if(loading)return <div className="operator-mission-chat-status">Checking secure ICC communications…</div>;
   if(error)return <div className="operator-mission-chat-status is-error">{error}</div>;
-  if(!conversation)return <div className="operator-mission-chat-status">ICC mission communications will appear here once the mission channel has been provisioned.</div>;
+  if(!conversation)return <div className="operator-mission-chat-status">ICC mission communications will appear here once the mission channel has been provisioned. <button type="button" className="operator-mission-chat-refresh" onClick={()=>setRefreshKey(value=>value+1)}>Check again</button></div>;
   const contact=conversation.operator_directory?.responsible_contact;
   if(expanded)return <CommsPanel
     conversationId={conversation.id}
