@@ -14,6 +14,7 @@ var CONFIG = {
   MAX_HTML_CHARS: 180000,
   MAX_TEXT_CHARS: 90000,
   MAX_SUBJECT_CHARS: 240,
+  MAX_ATTACHMENT_BYTES: 4194304,
   MIN_QUOTA_RESERVE: 2,
   IDEMPOTENCY_PREFIX: 'mail_idem_'
 };
@@ -76,6 +77,7 @@ function doPost(e) {
       htmlBody: normalized.html_body,
       name: CONFIG.FROM_NAME
     };
+    if (normalized.attachments.length) options.attachments = normalized.attachments;
 
     var activeUser = '';
     try {
@@ -109,6 +111,7 @@ function doPost(e) {
         htmlBody: normalized.html_body,
         name: CONFIG.FROM_NAME
       };
+      if (normalized.attachments.length) mailOpts.attachments = normalized.attachments;
       if (normalized.cc.length) mailOpts.cc = normalized.cc.join(',');
       if (normalized.bcc.length) mailOpts.bcc = normalized.bcc.join(',');
       if (normalized.reply_to) mailOpts.replyTo = normalized.reply_to;
@@ -173,6 +176,23 @@ function normalizePayload_(p) {
   if (!htmlBody || htmlBody.length > CONFIG.MAX_HTML_CHARS) throw new Error('INVALID_HTML_BODY');
   if (textBody.length > CONFIG.MAX_TEXT_CHARS) throw new Error('INVALID_TEXT_BODY');
 
+  var rawAttachments = Array.isArray(p.attachments) ? p.attachments.slice(0, 2) : [];
+  var attachments = rawAttachments.map(function (item) {
+    if (!item || typeof item !== 'object') throw new Error('INVALID_ATTACHMENT');
+    var filename = String(item.filename || '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+    var mime = String(item.mime_type || '').toLowerCase();
+    var encoded = String(item.content_base64 || '');
+    if (!filename || ['text/html', 'application/pdf', 'image/png', 'image/jpeg'].indexOf(mime) === -1) {
+      throw new Error('INVALID_ATTACHMENT_METADATA');
+    }
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length > 5600000) {
+      throw new Error('INVALID_ATTACHMENT_ENCODING_OR_SIZE');
+    }
+    var bytes = Utilities.base64Decode(encoded);
+    if (!bytes.length || bytes.length > CONFIG.MAX_ATTACHMENT_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
+    return Utilities.newBlob(bytes, mime, filename);
+  });
+
   var requestId = String(p.request_id || p.idempotency_key || Utilities.getUuid()).trim();
 
   return {
@@ -183,6 +203,7 @@ function normalizePayload_(p) {
     subject: subject,
     html_body: htmlBody,
     text_body: textBody || 'This message is best viewed in an HTML-capable email client.',
+    attachments: attachments,
     reply_to: p.reply_to || p.replyTo || null
   };
 }
