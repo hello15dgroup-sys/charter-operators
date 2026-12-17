@@ -3,7 +3,7 @@ import type { AuthenticatedRequest } from '../auth.ts';
 import { hasPermission, sendError, sendSuccess } from '../auth.ts';
 import { getSupabaseAdmin } from '../services/supabase.ts';
 import { calculateMtlegPricing } from '../services/mtlegPricing.ts';
-import { sendMtlegEventEmail } from '../services/mtlegMail.ts';
+import { enqueueMtlegNotification, dispatchMtlegNotificationOutbox } from '../services/mtlegOutbox.ts';
 
 export const operatorEmptyLegsRouter = Router();
 
@@ -244,33 +244,75 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
     },
   });
 
-  const iccRecipients = String(process.env.MTLEG_ICC_NOTIFICATION_EMAILS || '')
-    .split(',').map(value => value.trim()).filter(Boolean);
-  let mailDispatched = false;
-  let mailReason: string | null = null;
-  if (iccRecipients.length) {
-    const mail = await sendMtlegEventEmail({
-      to: iccRecipients,
-      subject: '15D Wings™ | MTLEG submitted for ICC verification',
-      heading: 'A confirmed empty-leg opportunity requires ICC verification.',
-      summary: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
-        '. The opportunity is not public and cannot be requested until ICC verification and commercial approval are complete.',
-      reference: String(inventory.public_reference),
-      actionUrl: String(process.env.MTLEG_ICC_WORKSPACE_URL || '').trim() || null,
-      actionLabel: 'OPEN ICC MTLEG REVIEW',
-      eventType: 'MTLEG_INVENTORY_SUBMITTED',
+  const { data: iccStaff, error: staffError } = await admin.from('icc_staff')
+    .select('id,auth_user_id,icc_code,authority_code')
+    .eq('account_status', 'ACTIVE').eq('employment_status', 'ACTIVE');
+  if (staffError) {
+    await admin.from('empty_leg_events').insert({
+      inventory_id: inventory.id, event_type: 'MTLEG_ICC_NOTIFICATION_QUEUE_FAILED',
+      actor_type: 'SYSTEM', actor_id: 'MTLEG_OUTBOX',
+      reason: 'ICC staff audience could not be resolved.',
+      payload: { error: staffError.message.slice(0, 180) },
     });
-    mailDispatched = mail.dispatched;
-    mailReason = mail.reason || null;
+  }
+
+  let queued = 0;
+  for (const member of iccStaff || []) {
+    if (!member.auth_user_id) continue;
+    const { data: authUser } = await admin.auth.admin.getUserById(String(member.auth_user_id));
+    const email = String(authUser?.user?.email || '').trim();
+    if (!email) continue;
+    const actionBase = String(process.env.MTLEG_ICC_WORKSPACE_URL || '').trim();
+    let actionUrl: string | null = null;
+    if (actionBase) {
+      try {
+        const url = new URL(actionBase);
+        if (url.protocol === 'https:') {
+          url.searchParams.set('mtleg_inventory', String(inventory.id));
+          actionUrl = url.toString();
+        }
+      } catch { /* fail closed: the notification remains useful without a link */ }
+    }
+    await enqueueMtlegNotification(admin, {
+      eventType: 'MTLEG_INVENTORY_SUBMITTED',
+      recipientType: 'ICC',
+      recipientUserId: String(member.auth_user_id),
+      recipientEmail: email,
+      title: 'MTLEG opportunity requires verification',
+      message: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival + '. It is not public until verification and commercial approval are complete.',
+      actionPath: '/empty-legs/' + inventory.id,
+      resourceType: 'MTLEG_INVENTORY',
+      resourceId: String(inventory.id),
+      dedupeKey: 'mtleg-inventory-submitted:' + inventory.id + ':icc:' + member.auth_user_id,
+      email: {
+        subject: '15D Wings™ | MTLEG submitted for ICC verification',
+        heading: 'A confirmed empty-leg opportunity requires ICC verification.',
+        summary: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
+          '. The opportunity is not public and cannot be requested until ICC verification and commercial approval are complete.',
+        reference: String(inventory.public_reference),
+        actionUrl,
+        actionLabel: 'OPEN ICC MTLEG REVIEW',
+      },
+    });
+    queued += 1;
+  }
+  let dispatch = { claimed: 0, sent: 0, retrying: 0 };
+  try {
+    dispatch = await dispatchMtlegNotificationOutbox(admin, 25);
+  } catch (error) {
+    console.error('[15D MTLEG] Immediate notification dispatch deferred.', {
+      inventoryId: inventory.id,
+      message: error instanceof Error ? error.message : String(error),
+    });
   }
   await admin.from('empty_leg_events').insert({
     inventory_id: inventory.id,
-    event_type: 'MTLEG_ICC_NOTIFICATION_ATTEMPTED',
+    event_type: 'MTLEG_ICC_NOTIFICATION_QUEUED',
     actor_type: 'SYSTEM',
-    actor_id: 'MTLEG_MAIL_ENGINE',
-    reason: mailDispatched ? 'ICC notification accepted by GAS mail relay.' : (mailReason || 'ICC recipient list is not configured.'),
-    payload: { recipient_count: iccRecipients.length, dispatched: mailDispatched },
+    actor_id: 'MTLEG_OUTBOX',
+    reason: 'ICC dashboard notifications and durable email delivery were queued.',
+    payload: { recipients_queued: queued, email_sent: dispatch.sent, email_retrying: dispatch.retrying },
   });
 
-  sendSuccess(res, 201, { inventory, icc_notification_dispatched: mailDispatched }, req.requestId);
+  sendSuccess(res, 201, { inventory, icc_notifications_queued: queued, emails_sent: dispatch.sent, emails_pending_retry: dispatch.retrying }, req.requestId);
 });
