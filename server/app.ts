@@ -11,6 +11,7 @@ import { schedulePersist } from './services/persistence.ts';
 import { missionIntelligenceRouter } from './routes/missionIntelligence.ts';
 import { verificationRouter } from './routes/verification.ts';
 import { iccComplianceRouter } from './routes/iccCompliance.ts';
+import { iccEmptyLegsRouter } from './routes/iccEmptyLegs.ts';
 
 export interface CreateOccAppOptions {
   onMutateSuccess?: () => void;
@@ -37,7 +38,7 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
   const onMutateSuccess = options.onMutateSuccess ?? (() => schedulePersist());
 
   // Persist every successful mutation across operator, admin, and document routes
-  app.use(['/v1/operator', '/v1/admin', '/v1/documents', '/v1/icc/compliance'], (req, res, next) => {
+  app.use(['/v1/operator', '/v1/admin', '/v1/documents', '/v1/icc/compliance', '/v1/icc/empty-legs'], (req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       res.on('finish', () => {
         if (res.statusCode < 400) {
@@ -60,6 +61,7 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
   // It is intentionally separate from OCC organisation membership and platform-admin credentials.
   app.use('/v1/icc/mission-integrity', requireIccStaffAuth, missionIntegrityRouter);
   app.use('/v1/icc/compliance', requireIccStaffAuth, iccComplianceRouter);
+  app.use('/v1/icc/empty-legs', requireIccStaffAuth, iccEmptyLegsRouter);
 
   // 15D Platform Control Desk API (for Access Codes, Approvals, Missions & Settlement)
   app.use('/v1/admin', adminRouter);
