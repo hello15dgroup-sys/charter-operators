@@ -18,6 +18,8 @@ export interface OccWorkerEnv {
   // Non-secret runtime variables declared under [vars] in wrangler.toml
   NODE_ENV?: string;
   APP_URL?: string;
+  /** HTTPS base URL for the public client MTLEG opportunity page. */
+  MTLEG_PUBLIC_URL?: string;
   SUPABASE_URL?: string;
   SUPABASE_STORAGE_BUCKET?: string;
   VITE_SUPABASE_URL?: string;
