@@ -224,6 +224,30 @@ begin
       where l.organisation_id=p_operator_id and l.operator_user_id=p_operator_user_id
         and l.personnel_id=p_actor_id and l.status='ACTIVE'
     ) or not exists(select 1 from public.organisation_memberships m where m.user_id=p_operator_user_id and m.organisation_id=p_operator_id and m.status='ACTIVE') then raise exception 'VERIFIED_DISPATCHER_PERSONNEL_LINK_REQUIRED'; end if;
+    select evidence_payload,assurance_status into v_crew,v_crew_status from public.mission_operator_assurance
+    where mission_id=p_mission_id and operator_id=p_operator_id and pillar='CREW'
+    order by version desc limit 1;
+    if v_crew is null or v_crew_status<>'VERIFIED' or v_crew->>'dispatcher_personnel_id' is distinct from p_actor_id then
+      raise exception 'DISPATCHER_NOT_ASSIGNED_TO_MISSION_CREW';
+    end if;
+  elsif p_pillar='AIRCRAFT' and p_assurance_status='VERIFIED' then
+    if nullif(v_mission.operator_aircraft,'') is null or p_actor_type not in ('OPERATOR','ICC_COMPLIANCE') then
+      raise exception 'ASSIGNED_AIRCRAFT_AND_REVIEWER_REQUIRED';
+    end if;
+    if not exists(select 1 from public.orm_aircraft_document_readiness r
+      where r.tail_number=v_mission.operator_aircraft and r.document_readiness='READY'
+        and r.mandatory_documents_required>0 and r.mandatory_documents_satisfied>=r.mandatory_documents_required) then
+      raise exception 'AIRCRAFT_ORM_DOCUMENT_READINESS_REQUIRED';
+    end if;
+  elsif p_pillar in ('PERMIT','SLOT','FUEL') and p_assurance_status in ('VERIFIED','NOT_APPLICABLE') then
+    if p_actor_type<>'ICC_COMPLIANCE' then raise exception 'ICC_OPERATIONAL_EVIDENCE_REVIEW_REQUIRED'; end if;
+    if p_pillar='PERMIT' and p_assurance_status='NOT_APPLICABLE' and v_mission.permit_required is true then
+      raise exception 'REQUIRED_PERMIT_CANNOT_BE_NOT_APPLICABLE';
+    end if;
+    if p_pillar='FUEL' and p_assurance_status='NOT_APPLICABLE'
+       and (nullif(v_mission.fuel_supplier,'') is not null or nullif(v_mission.fuel_release_number,'') is not null) then
+      raise exception 'DECLARED_FUEL_REQUIREMENT_CANNOT_BE_NOT_APPLICABLE';
+    end if;
   elsif p_pillar='CREW' then
     if p_actor_type not in ('OPERATOR','ICC_COMPLIANCE') then raise exception 'CREW_MANIFEST_REVIEW_AUTHORITY_REQUIRED'; end if;
     if jsonb_typeof(p_evidence_payload->'crew_personnel_ids')<>'array'
