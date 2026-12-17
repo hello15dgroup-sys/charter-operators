@@ -75,21 +75,40 @@ async function updatePendingCaseProvider(
   reference:string,
   actorId:string,
 ):Promise<ScreeningCase>{
-  const {data,error}=await admin.from('mission_aml_screening_cases')
+  let updateQuery=admin.from('mission_aml_screening_cases')
     .update({provider_id:providerId,provider_reference:reference,updated_at:new Date().toISOString()})
-    .eq('id',item.id).eq('status','PENDING')
+    .eq('id',item.id).eq('status','PENDING');
+  updateQuery=item.provider_id
+    ? updateQuery.eq('provider_id',item.provider_id)
+    : updateQuery.is('provider_id',null);
+  updateQuery=item.provider_reference
+    ? updateQuery.eq('provider_reference',item.provider_reference)
+    : updateQuery.is('provider_reference',null);
+  const {data,error}=await updateQuery
     .select('id,mission_id,subject_id,screening_type,status,risk_level,expires_at,screening_version,provider_reference,provider_id')
     .maybeSingle();
   if(error) throw error;
-  if(!data) throw new Error('AML_SCREENING_CASE_CHANGED_DURING_PROVIDER_ASSIGNMENT');
-  const {error:auditError}=await admin.from('mission_aml_audit_events').insert({
-    mission_id:data.mission_id,screening_case_id:data.id,event_type:'SCREENING_PROVIDER_ASSIGNED',
-    actor_type:'ICC_COMPLIANCE',actor_id:actorId,new_status:'PENDING',
-    reason_code:'AML_SCREENING_PROVIDER_ROUTED',
-    event_metadata:{provider_id:providerId,provider_reference:reference},
-  });
-  if(auditError) throw auditError;
-  return data as ScreeningCase;
+  if(data){
+    const {error:auditError}=await admin.from('mission_aml_audit_events').insert({
+      mission_id:data.mission_id,screening_case_id:data.id,event_type:'SCREENING_PROVIDER_ASSIGNED',
+      actor_type:'ICC_COMPLIANCE',actor_id:actorId,new_status:'PENDING',
+      reason_code:'AML_SCREENING_PROVIDER_ROUTED',
+      event_metadata:{provider_id:providerId,provider_reference:reference},
+    });
+    if(auditError) throw auditError;
+    return data as ScreeningCase;
+  }
+
+  // Another ICC run may have claimed this pending case first. Reuse its
+  // committed provider reference instead of racing a second external request.
+  const {data:current,error:readError}=await admin.from('mission_aml_screening_cases')
+    .select('id,mission_id,subject_id,screening_type,status,risk_level,expires_at,screening_version,provider_reference,provider_id')
+    .eq('id',item.id).maybeSingle();
+  if(readError) throw readError;
+  if(current&&current.status==='PENDING'&&current.provider_id===providerId&&current.provider_reference){
+    return current as ScreeningCase;
+  }
+  throw new Error('AML_SCREENING_CASE_CHANGED_DURING_PROVIDER_ASSIGNMENT');
 }
 
 async function recordDecision(
@@ -239,6 +258,7 @@ export async function runMissionAmlScreenings(
         if(current.provider_id!==activeProvider.id||current.provider_reference!==reference){
           current=await updatePendingCaseProvider(admin,current,activeProvider.id,reference,options.actorId);
         }
+        reference=current.provider_reference||reference;
         needsProviderRun.push(screeningType);
       }
       casesForSubject.set(screeningType,current);
