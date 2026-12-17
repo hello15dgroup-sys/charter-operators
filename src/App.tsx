@@ -461,7 +461,6 @@ export default function App() {
           setPersonas(personaRes.personas);
           if (
             !getAuthToken() &&
-            !verifyTokenParam &&
             !resetToken &&
             !invitedCode &&
             personaRes.personas.length > 0
