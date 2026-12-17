@@ -35,6 +35,7 @@ export interface OccWorkerEnv {
   VITE_SUPABASE_URL?: string;
   VITE_SUPABASE_PUBLISHABLE_KEY?: string;
   DOCUMENT_INTELLIGENCE?: CloudflareServiceBinding;
+  COMMS_SERVICE?: CloudflareServiceBinding;
   /** Local development compatibility only; production uses DOCUMENT_INTELLIGENCE. */
   DOC_INTELLIGENCE_WORKER_URL?: string;
   AIRFIELD_WORKER_URL?: string;
@@ -54,6 +55,7 @@ export interface OccWorkerEnv {
   GAS_URL?: string;
   GAS_MAIL_SECRET?: string;
   OCC_SESSION_SECRET?: string;
+  COMMS_ISSUER_SECRET?: string;
   OCC_MFA_ENCRYPTION_KEY?: string;
   OCC_FILE_SIGNING_SECRET?: string;
   OCC_ADMIN_API_KEY?: string;
