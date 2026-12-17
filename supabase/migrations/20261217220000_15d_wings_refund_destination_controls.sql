@@ -140,6 +140,8 @@ declare
   v_engagement public.mission_commercial_engagements%rowtype;
   v_destination public.mission_refund_destinations%rowtype;
   v_entitlement_id uuid;
+  v_previous_entitlement_id uuid;
+  v_version integer;
 begin
   if coalesce(auth.jwt()->>'role','')<>'service_role' and current_user<>'postgres' then raise exception 'SERVICE_ROLE_REQUIRED'; end if;
   if p_actor_type is null or p_actor_type not in ('STRATEGIC_LEAD','SYSTEM') then raise exception 'STRATEGIC_FINANCIAL_AUTHORITY_REQUIRED'; end if;
@@ -197,6 +199,14 @@ begin
     end if;
   end if;
 
+  perform pg_advisory_xact_lock(hashtextextended(p_mission_id,0));
+  select id into v_previous_entitlement_id from public.mission_refund_entitlements
+  where mission_id=p_mission_id and status='VERIFIED'
+    and (effective_until is null or effective_until>now())
+  order by version desc limit 1 for update;
+  select coalesce(max(version),0)+1 into v_version
+  from public.mission_refund_entitlements where mission_id=p_mission_id;
+
   if exists (
     select 1 from public.refund_records r
     join public.mission_refund_entitlements e on e.id=r.entitlement_id
@@ -213,11 +223,11 @@ begin
   insert into public.mission_refund_entitlements
     (mission_id,principal_subject_id,original_payer_subject_id,entitled_subject_id,basis_type,
      basis_evidence_id,basis_engagement_id,refund_destination_id,refund_route_type,status,verification_reason,
-     authority_evidence_reference,verified_by_auth_user_id,verified_at)
+     authority_evidence_reference,verified_by_auth_user_id,verified_at,version,supersedes_entitlement_id)
   values
     (p_mission_id,p_principal_subject_id,p_original_payer_subject_id,p_entitled_subject_id,p_basis_type,
      p_basis_evidence_id,p_basis_engagement_id,p_refund_destination_id,p_refund_route_type,'VERIFIED',p_verification_reason,
-     p_authority_evidence_reference,p_verified_by_auth_user_id,now())
+     p_authority_evidence_reference,p_verified_by_auth_user_id,now(),v_version,v_previous_entitlement_id)
   returning id into v_entitlement_id;
 
   return jsonb_build_object('success',true,'entitlement_id',v_entitlement_id,'status','VERIFIED');
