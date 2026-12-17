@@ -1234,6 +1234,7 @@ operatorRouter.get('/me', async (req: AuthenticatedRequest, res) => {
   let academyStatus: string | null = null;
   let academyScore: number | null = null;
   let academyCompletedAt: string | null = null;
+  let sleRequired = Boolean(auth.ormOperatorUuid);
   if (auth.ormOperatorUuid) {
     const academyClient = getSupabaseAdmin();
     if (!academyClient) {
@@ -1255,6 +1256,19 @@ operatorRouter.get('/me', async (req: AuthenticatedRequest, res) => {
     academyStatus = String(academyOperator.academic_status || 'NOT_STARTED');
     academyScore = academyOperator.academic_score === null ? null : Number(academyOperator.academic_score);
     academyCompletedAt = academyOperator.academic_completed_at ? String(academyOperator.academic_completed_at) : null;
+    const { data: activeSle, error: activeSleError } = await academyClient.from('operator_sle_versions')
+      .select('version').eq('status', 'ACTIVE').order('effective_at', { ascending: false }).limit(1).maybeSingle();
+    if (activeSleError || !activeSle) {
+      sendError(res, 503, 'SLE_STATUS_UNAVAILABLE', 'The active operator SLE version could not be loaded.', req.requestId);
+      return;
+    }
+    const { data: sleAcceptance, error: sleAcceptanceError } = await academyClient.from('operator_sle_acceptances')
+      .select('id').eq('operator_id', auth.ormOperatorUuid).eq('agreement_version', activeSle.version).eq('status', 'ACCEPTED').maybeSingle();
+    if (sleAcceptanceError) {
+      sendError(res, 503, 'SLE_STATUS_UNAVAILABLE', 'Operator SLE acceptance status could not be loaded.', req.requestId);
+      return;
+    }
+    sleRequired = !sleAcceptance;
   }
   const passwordConfigured = user.password_configured === true || (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
   let mfaEnabled = false;
@@ -1271,6 +1285,7 @@ operatorRouter.get('/me', async (req: AuthenticatedRequest, res) => {
     orm_operator_code: auth.ormOperatorCode || null,
     orm_identity_linked: Boolean(auth.ormOperatorUuid),
     academy_required: Boolean(auth.ormOperatorUuid && academyStatus !== 'PASSED'),
+    sle_required: sleRequired,
     academy_status: academyStatus,
     academic_score: academyScore,
     academy_completed_at: academyCompletedAt,
