@@ -57,6 +57,16 @@ describe('Dojah EasyOnboard result normalisation', () => {
     expect(result?.decision).toBe('REFER');
   });
 
+  test('ignores supporting metadata entries that do not contain a step status', () => {
+    expect(normalizeDojahKycPayload({
+      verification_status:'Completed',status:true,
+      data:{
+        identity_document:{status:true},
+        additional_document:{document_type:'supporting_evidence',url:'https://example.invalid/file'},
+      },
+    })?.status).toBe('VERIFIED');
+  });
+
   test('does not mistake an absent optional AML block for an AML failure', () => {
     expect(normalizeDojahKycPayload({
       verification_status:'Completed',status:true,
