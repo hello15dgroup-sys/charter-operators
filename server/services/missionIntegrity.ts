@@ -98,7 +98,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
       screeningOutcomes.push('PENDING');
     }
   }
-  const transactionByEvidence=new Map(amlTransactions.map(item=>[item.payment_evidence_id,item]));
+  const transactionByEvidence=new Map(amlTransactions.map(item=>[item.payment_evidence_id,item] as const));
   const latestReviewByEvidence=new Map<string,typeof amlTransactionReviews[number]>();
   for(const review of amlTransactionReviews){if(!latestReviewByEvidence.has(review.payment_evidence_id))latestReviewByEvidence.set(review.payment_evidence_id,review);}
   const transactionOutcomes:DomainStatus[]=allPaymentEvidence.map(evidence=>{
