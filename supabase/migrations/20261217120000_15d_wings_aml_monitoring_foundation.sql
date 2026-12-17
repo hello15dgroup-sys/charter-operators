@@ -160,6 +160,13 @@ begin
        case when p_status='CONFIRMED_MATCH' then 'CONFIRMED' else 'OPEN' end,
        coalesce(p_provider_decision_code,'SCREENING_REVIEW_REQUIRED'),p_provider_reference);
   end if;
+  if p_status='CLEAR' then
+    update public.mission_aml_alerts
+    set status='CLEARED',resolution_code='SCREENING_REVIEW_CLEARED',
+        resolution_note=left(coalesce(p_provider_decision_code,'Screening reviewed and cleared.'),500),
+        resolved_by=p_actor_id,resolved_at=now(),updated_at=now()
+    where screening_case_id=p_case_id and status in ('OPEN','UNDER_REVIEW','ESCALATED');
+  end if;
 
   return jsonb_build_object('success',true,'case_id',p_case_id,'status',p_status,'risk_level',p_risk_level);
 end;
