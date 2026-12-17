@@ -628,9 +628,14 @@ export const occApi = {
     request<{
       integrity_status: string;
       integrity_band: string;
-      score: number;
+      score: number | null;
       last_evaluated_at: string;
       factors: Record<string, string>;
+      academic_score?: number | null;
+      academic_status?: string;
+      academic_completed_at?: string | null;
+      academic_assessment_version?: string | null;
+      orm_eligible?: boolean;
       events: IntegrityEvent[];
       disputes: IntegrityDispute[];
     }>('/integrity'),
