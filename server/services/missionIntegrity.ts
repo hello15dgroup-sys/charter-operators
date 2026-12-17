@@ -11,7 +11,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   if (missionError) throw missionError;
   if (!mission || mission.broker_id !== brokerId) throw new Error('MISSION_NOT_FOUND');
 
-  const [partyQ, caseQ, engagementQ, declarationQ, entitlementQ, amlCaseQ, amlAlertQ, amlTransactionQ] = await Promise.all([
+  const [partyQ, caseQ, engagementQ, declarationQ, entitlementQ, amlCaseQ, amlAlertQ, amlTransactionQ, amlReviewQ] = await Promise.all([
     admin.from('mission_party_roles').select('id,party_role,verification_status,subject_id').eq('mission_id',missionId),
     admin.from('identity_verification_cases').select('id,status,decision,risk_level,expires_at,subject_id,created_at').eq('mission_id',missionId),
     admin.from('mission_commercial_engagements').select('id,status,principal_confirmation_status,signatory_authority_status,effective_from,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
@@ -19,9 +19,10 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     admin.from('mission_refund_entitlements').select('id,status,entitled_subject_id,original_payer_subject_id,basis_evidence_id,basis_engagement_id,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
     admin.from('mission_aml_screening_cases').select('id,subject_id,screening_type,status,risk_level,expires_at,screening_version').eq('mission_id',missionId).order('screening_version',{ascending:false}),
     admin.from('mission_aml_alerts').select('id,status,severity,reason_code').eq('mission_id',missionId).in('status',['OPEN','UNDER_REVIEW','CONFIRMED','ESCALATED']),
-    admin.from('mission_aml_transaction_observations').select('payment_evidence_id,status,risk_indicators').eq('mission_id',missionId),
+    admin.from('mission_aml_transaction_observations').select('payment_evidence_id,status').eq('mission_id',missionId),
+    admin.from('mission_aml_transaction_reviews').select('payment_evidence_id,status,risk_level,created_at').eq('mission_id',missionId).order('created_at',{ascending:false}),
   ]);
-  for (const q of [partyQ,caseQ,engagementQ,declarationQ,entitlementQ,amlCaseQ,amlAlertQ,amlTransactionQ]) if(q.error) throw q.error;
+  for (const q of [partyQ,caseQ,engagementQ,declarationQ,entitlementQ,amlCaseQ,amlAlertQ,amlTransactionQ,amlReviewQ]) if(q.error) throw q.error;
 
   const parties=rows(partyQ.data).filter(p=>p.party_role!=='OPERATOR_CONTACT');
   const cases=rows(caseQ.data);
@@ -81,6 +82,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const amlCases=rows(amlCaseQ.data);
   const amlAlerts=rows(amlAlertQ.data);
   const amlTransactions=rows(amlTransactionQ.data);
+  const amlTransactionReviews=rows(amlReviewQ.data);
   const requiredScreenings=['SANCTIONS','PEP','ADVERSE_MEDIA'];
   const screeningOutcomes:DomainStatus[]=[];
   for(const party of parties){
@@ -97,12 +99,15 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     }
   }
   const transactionByEvidence=new Map(amlTransactions.map(item=>[item.payment_evidence_id,item]));
+  const latestReviewByEvidence=new Map<string,typeof amlTransactionReviews[number]>();
+  for(const review of amlTransactionReviews){if(!latestReviewByEvidence.has(review.payment_evidence_id))latestReviewByEvidence.set(review.payment_evidence_id,review);}
   const transactionOutcomes:DomainStatus[]=allPaymentEvidence.map(evidence=>{
     const observation=transactionByEvidence.get(evidence.id);
-    if(!observation)return 'PENDING';
-    if(observation.status==='CONFIRMED_SUSPICIOUS')return 'REJECTED';
-    if(['REVIEW_REQUIRED','ESCALATED'].includes(observation.status))return 'EXCEPTION';
-    return observation.status==='CLEARED'?'VERIFIED':'PENDING';
+    const review=latestReviewByEvidence.get(evidence.id);
+    if(!observation||!review)return 'PENDING';
+    if(review.status==='CONFIRMED_SUSPICIOUS'||review.risk_level==='PROHIBITED')return 'REJECTED';
+    if(review.status==='ESCALATED'||review.status==='REVIEW_REQUIRED'||review.risk_level==='HIGH')return 'EXCEPTION';
+    return review.status==='CLEARED'?'VERIFIED':'PENDING';
   });
   let aml:DomainStatus='PENDING';
   if(!parties.length) aml='NOT_STARTED';
@@ -118,7 +123,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const flight:DomainStatus='PENDING';
   const domains:[string,DomainStatus][]=[['IDENTITY',identity],['COMMERCIAL',commercial],['PAYMENT',payment],['AML',aml],['MCF',mcf],['FLIGHT',flight]];
   const reasons=domains.filter(([,s])=>s!=='VERIFIED'&&s!=='NOT_APPLICABLE').map(([d,s])=>({code:d+'_'+s,domain:d,detail:d+' evidence is '+s.toLowerCase().replaceAll('_',' ')+'.'}));
-  const risks=[...cases,...amlCases].map(c=>String(c.risk_level||'UNASSESSED').toUpperCase());
+  const risks=[...cases,...amlCases,...amlTransactionReviews].map(c=>String(c.risk_level||'UNASSESSED').toUpperCase());
   const riskLevel=risks.includes('PROHIBITED')?'PROHIBITED':risks.includes('HIGH')?'HIGH':risks.includes('MEDIUM')?'MEDIUM':risks.length>0&&risks.every(value=>value==='LOW')?'LOW':'UNASSESSED';
   const rejected=domains.some(([,s])=>s==='REJECTED'||s==='RESTRICTED')||riskLevel==='PROHIBITED';
   const clear=domains.every(([,s])=>s==='VERIFIED'||s==='NOT_APPLICABLE');
