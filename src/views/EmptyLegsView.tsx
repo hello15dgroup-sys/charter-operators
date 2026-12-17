@@ -34,6 +34,7 @@ type Eligibility = {
   orm_ready: boolean;
   aircraft_authorizations: Authorization[];
   pricing_configuration_ready: boolean;
+  ngn_fx_configured: boolean;
   pricing_policy: { version: string; floor_usd: number; rate: number; crossover_usd: number };
 };
 
@@ -160,8 +161,8 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
 
       <section className="rounded-2xl border border-white/10 bg-[#10131B] p-5 sm:p-6">
         <div className="mb-5 flex items-center gap-2"><Plus className="h-4 w-4 text-sky-300" /><h3 className="text-sm text-white">Submit an opportunity</h3></div>
-        {eligibility && !eligibility.pricing_configuration_ready && (
-          <p className="mb-4 rounded-lg border border-amber-400/20 bg-amber-950/20 p-3 text-xs text-amber-100">Pricing configuration is incomplete. Finance/technical configuration must set the tax rate, bank-transfer processing rate and NGN/USD FX rate before submissions can be accepted.</p>
+        {eligibility && (!eligibility.pricing_configuration_ready || (form.currency_code === 'NGN' && !eligibility.ngn_fx_configured)) && (
+          <p className="mb-4 rounded-lg border border-amber-400/20 bg-amber-950/20 p-3 text-xs text-amber-100">Pricing configuration is incomplete for the selected currency. Finance/technical configuration must set the tax rate, bank-transfer processing rate and, for NGN offers, the NGN/USD FX rate before submission.</p>
         )}
         <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2">
