@@ -92,11 +92,11 @@ begin
   if coalesce(auth.jwt()->>'role','') <> 'service_role' and current_user <> 'postgres' then
     raise exception 'SERVICE_ROLE_REQUIRED';
   end if;
-  if p_action not in ('MISSION_ACTIVATION','PROVIDER_SETTLEMENT','REFUND_DISBURSEMENT','FLIGHT_EXECUTION','BENEFICIARY_CHANGE') then
+  if p_action is null or p_action not in ('MISSION_ACTIVATION','PROVIDER_SETTLEMENT','REFUND_DISBURSEMENT','FLIGHT_EXECUTION','BENEFICIARY_CHANGE') then
     raise exception 'UNSUPPORTED_PROTECTED_MISSION_ACTION';
   end if;
   if p_action='BENEFICIARY_CHANGE' then raise exception 'STRATEGIC_FINANCIAL_AUTHORITY_REQUIRED'; end if;
-  if p_max_age_seconds < 30 or p_max_age_seconds > 900 then raise exception 'INVALID_ASSESSMENT_FRESHNESS_WINDOW'; end if;
+  if p_max_age_seconds is null or p_max_age_seconds < 30 or p_max_age_seconds > 900 then raise exception 'INVALID_ASSESSMENT_FRESHNESS_WINDOW'; end if;
 
   select * into v_assessment from public.mission_integrity_assessments
   where mission_id=p_mission_id for share;
