@@ -6,10 +6,6 @@ import {
   KeyRound,
   Link2,
   Lock,
-  Maximize2,
-  Minimize2,
-  MousePointerClick,
-  Plane,
 } from 'lucide-react';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import { NeoCard, NeoInset } from '../components/NeumorphicPrimitives';
@@ -86,37 +82,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [resetToken, setResetToken] = useState(initialMode === 'reset' ? initialToken : '');
   const [newPassword, setNewPassword] = useState('');
   const [showResetPassword, setShowResetPassword] = useState(false);
-
-  // Interactive 3D Backdrop Behavioral Discovery & Feedback
-  const [sceneInteracted, setSceneInteracted] = useState(false);
-  const [exploreBackdrop, setExploreBackdrop] = useState(false);
-  const [backdropCursor, setBackdropCursor] = useState<{
-    x: number;
-    y: number;
-    visible: boolean;
-  }>({ x: 0, y: 0, visible: false });
-  const [clickRipple, setClickRipple] = useState<{
-    id: number;
-    x: number;
-    y: number;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!clickRipple) return;
-    const timer = window.setTimeout(() => setClickRipple(null), 600);
-    return () => window.clearTimeout(timer);
-  }, [clickRipple]);
-
-  useEffect(() => {
-    if (!exploreBackdrop) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setExploreBackdrop(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [exploreBackdrop]);
 
   useEffect(() => {
     if (initialMode === 'reset' && initialToken) {
@@ -462,61 +427,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   return (
     <div className="min-h-screen bg-[#09090D] text-[#F8FAFC] flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden">
-      <div
-        className="absolute inset-0 z-0 opacity-80 pointer-events-auto cursor-pointer [&>canvas]:w-full [&>canvas]:h-full [&>canvas]:object-cover"
-        onPointerMove={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect();
-          setBackdropCursor({
-            x: e.clientX - rect.left,
-            y: e.clientY - rect.top,
-            visible: true,
-          });
-        }}
-        onPointerLeave={() =>
-          setBackdropCursor((prev) => (prev.visible ? { ...prev, visible: false } : prev))
-        }
-        onPointerDown={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect();
-          setSceneInteracted(true);
-          setClickRipple({
-            id: Date.now(),
-            x: e.clientX - rect.left,
-            y: e.clientY - rect.top,
-          });
-        }}
-      >
-        <Spline
-          scene="https://prod.spline.design/SoQL7QRyfca0qCWp/scene.splinecode"
-          onLoad={(splineApp) => {
-            (window as any).__splineApp = splineApp;
-          }}
-        />
-      </div>
-
-      {/* Subtle hover reticle & click ripple confirming backdrop interactivity */}
-      {!sceneInteracted && backdropCursor.visible && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute z-[5] -translate-x-1/2 -translate-y-1/2 hidden sm:flex items-center gap-2 transition-opacity duration-150 motion-reduce:hidden"
-          style={{ left: backdropCursor.x, top: backdropCursor.y }}
-        >
-          <span className="w-7 h-7 rounded-full border border-sky-300/65 bg-sky-400/10 flex items-center justify-center shadow-[0_0_16px_rgba(56,189,248,0.28)]">
-            <span className="w-1.5 h-1.5 rounded-full bg-sky-200" />
-          </span>
-          <span className="text-[11px] font-medium text-sky-100 bg-[#0B0C12]/80 backdrop-blur-sm border border-white/10 rounded-lg px-2 py-0.5 whitespace-nowrap">
-            Click 3D scene
-          </span>
+      <div className="absolute inset-0 z-0 overflow-hidden pointer-events-auto">
+        <div className="absolute inset-[-24%] scale-[1.48] opacity-90 [&>canvas]:w-full [&>canvas]:h-full [&>canvas]:object-cover">
+          <Spline scene="https://prod.spline.design/SoQL7QRyfca0qCWp/scene.splinecode" />
         </div>
-      )}
-
-      {clickRipple && (
-        <span
-          key={clickRipple.id}
-          aria-hidden="true"
-          className="pointer-events-none absolute z-[5] w-12 h-12 rounded-full border border-sky-300/80 bg-sky-300/10 occ-scene-ripple"
-          style={{ left: clickRipple.x, top: clickRipple.y }}
-        />
-      )}
+      </div>
 
       {sessionError && onRetrySession && (
         <div className="w-full max-w-xl relative z-20 mb-4">
@@ -550,42 +465,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </NeoCard>
         </div>
       )}
-      <div
-        className={`w-full max-w-xl space-y-5 relative z-10 pointer-events-none transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          exploreBackdrop ? 'opacity-0 scale-95' : 'opacity-100 scale-100'
-        }`}
-      >
-        <div
-          onPointerEnter={() =>
-            setBackdropCursor((prev) => (prev.visible ? { ...prev, visible: false } : prev))
-          }
-          className={`flex items-center justify-between gap-4 ${
-            exploreBackdrop ? 'pointer-events-none' : 'pointer-events-auto'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <span className="w-5 h-1 rounded-full silver-beam-bar" />
-            <div>
-              <h1 className="font-display-syncopate text-base sm:text-lg text-white">
-                15D WINGS™
-              </h1>
-              <div className="text-[11px] text-[#9E9CB5] tracking-widest uppercase">
-                Operators Command Center
-              </div>
-            </div>
-          </div>
-          <div className="w-10 h-10 rounded-full neo-icon-btn flex items-center justify-center text-sky-300">
-            <Plane className="w-4 h-4" />
-          </div>
-        </div>
-
-        <div
-          onPointerEnter={() =>
-            setBackdropCursor((prev) => (prev.visible ? { ...prev, visible: false } : prev))
-          }
-          className={exploreBackdrop ? 'pointer-events-none' : 'pointer-events-auto'}
-        >
-          <NeoCard className="space-y-5">
+      <div className="w-full max-w-xl relative z-10 px-1">
+          <NeoCard className="space-y-5 bg-[#0B0C12]/90 backdrop-blur-xl border border-white/15 shadow-[0_28px_90px_rgba(0,0,0,0.65)]">
           {/* Primary Navigation Tabs (Hidden during Step 2 MFA Setup) */}
           {mode !== 'mfa-setup' && (
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1093,123 +974,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </NeoCard>
         </div>
 
-        <footer
-          onPointerEnter={() =>
-            setBackdropCursor((prev) => (prev.visible ? { ...prev, visible: false } : prev))
-          }
-          className={`rounded-2xl bg-[#0B0C12]/75 backdrop-blur-md border border-white/10 px-4 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 ${
-            exploreBackdrop ? 'pointer-events-none' : 'pointer-events-auto'
-          }`}
-        >
-          <p className="font-display-syncopate text-[10px] text-[#B4B2C8] text-center sm:text-left leading-relaxed">
-            <span className="text-white">15D Wings™</span> is a brand product of{' '}
-            <span className="text-[#E2E8F0]">Sky Party Limited</span>{' '}
-            <span className="text-[#9E9CB5]">(RC8997727)</span>
-          </p>
-
-          <div className="flex items-center gap-3 shrink-0">
-            {/* ICAO Emblem */}
-            <div
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/10 text-[#E2E8F0]"
-              title="International Civil Aviation Organization (ICAO)"
-            >
-              <svg
-                viewBox="0 0 44 24"
-                className="w-7 h-4 text-sky-300 shrink-0"
-                fill="none"
-                role="img"
-                aria-label="ICAO logo"
-              >
-                {/* Left & Right Aviation Wings */}
-                <path
-                  d="M2 8.5L13 11.5L14 13.5L4.5 11.5L2 8.5ZM3 12.5L13 14.2L13.6 15.8L6 14.5L3 12.5Z"
-                  fill="currentColor"
-                  fillOpacity="0.85"
-                />
-                <path
-                  d="M42 8.5L31 11.5L30 13.5L39.5 11.5L42 8.5ZM41 12.5L31 14.2L30.4 15.8L38 14.5L41 12.5Z"
-                  fill="currentColor"
-                  fillOpacity="0.85"
-                />
-                {/* Globe */}
-                <circle cx="22" cy="12" r="7.5" stroke="currentColor" strokeWidth="1.4" />
-                <ellipse cx="22" cy="12" rx="3.6" ry="7.5" stroke="currentColor" strokeWidth="1.1" />
-                <path d="M14.8 12H29.2M16 8.5H28M16 15.5H28" stroke="currentColor" strokeWidth="1" />
-              </svg>
-              <span className="font-display-syncopate text-[10px] tracking-wider text-white">
-                ICAO
-              </span>
-            </div>
-
-            {/* IATA Emblem */}
-            <div
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/10 text-[#E2E8F0]"
-              title="International Air Transport Association (IATA)"
-            >
-              <svg
-                viewBox="0 0 28 24"
-                className="w-5 h-4 text-sky-300 shrink-0"
-                fill="none"
-                role="img"
-                aria-label="IATA logo"
-              >
-                <circle cx="14" cy="12" r="8.2" stroke="currentColor" strokeWidth="1.4" />
-                <path
-                  d="M7 9.5H21M5.8 12H22.2M7 14.5H21"
-                  stroke="currentColor"
-                  strokeWidth="1.2"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M14 3.8C16.8 6.4 16.8 17.6 14 20.2C11.2 17.6 11.2 6.4 14 3.8Z"
-                  stroke="currentColor"
-                  strokeWidth="1.1"
-                />
-              </svg>
-              <span className="font-display-syncopate text-[10px] tracking-wider text-white">
-                IATA
-              </span>
-            </div>
-          </div>
-        </footer>
-      </div>
-
-      {/* Behavioral Discovery Cue & Full-Scene Interaction Toggle */}
-      <div
-        onPointerEnter={() =>
-          setBackdropCursor((prev) => (prev.visible ? { ...prev, visible: false } : prev))
-        }
-        className="mt-4 sm:mt-0 sm:fixed sm:bottom-5 sm:right-5 z-20 pointer-events-auto flex items-center gap-2.5 rounded-2xl bg-[#0B0C12]/85 backdrop-blur-md border border-sky-400/25 px-3.5 py-2 shadow-[0_12px_30px_rgba(0,0,0,0.6)]"
-      >
-        <MousePointerClick className="w-4 h-4 text-sky-300 shrink-0" />
-        <div className="text-[11px] text-[#E2E8F0] whitespace-nowrap">
-          {exploreBackdrop
-            ? 'Click or drag anywhere on the 3D scene'
-            : sceneInteracted
-              ? '3D backdrop active · Click or drag'
-              : 'Try clicking the 3D backdrop'}
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setSceneInteracted(true);
-            setExploreBackdrop((prev) => !prev);
-          }}
-          className="ml-1 inline-flex items-center gap-1.5 rounded-xl border border-sky-400/35 bg-sky-400/15 hover:bg-sky-400/25 text-sky-100 px-3 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 min-h-[36px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-        >
-          {exploreBackdrop ? (
-            <>
-              <Minimize2 className="w-3.5 h-3.5" />
-              <span>Back to Sign In</span>
-            </>
-          ) : (
-            <>
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span>Explore 3D</span>
-            </>
-          )}
-        </button>
-      </div>
+
+
     </div>
   );
 };
