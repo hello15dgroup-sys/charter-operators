@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { resolveAmlTransactionOutcome, resolveCoreIdentityOutcome, resolvePayerOwnershipOutcome, resolveAmlScreeningOutcome, resolveOverallRiskLevel, hasVerifiedRefundEntitlementBasis } from './missionIntegrity.ts';
+import { resolveAmlTransactionOutcome, resolveCoreIdentityOutcome, resolvePayerOwnershipOutcome, resolveAmlScreeningOutcome, resolveOverallRiskLevel, hasVerifiedRefundEntitlementBasis, resolveExpectedPaymentRecipientMatch } from './missionIntegrity.ts';
 
 describe('AML transaction integrity decision', () => {
   test('does not allow a cleared reviewer decision to override a suspicious raw observation', () => {
@@ -118,6 +118,19 @@ describe('core identity proof decision', () => {
     const passed=[{ capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS' }];
     expect(resolveCoreIdentityOutcome('PERSON', passed, Date.now(), 'PENDING')).toBe('PENDING');
     expect(resolveCoreIdentityOutcome('PERSON', passed, Date.now(), 'VERIFIED')).toBe('VERIFIED');
+  });
+});
+
+describe('payment recipient reconciliation', () => {
+  test('requires a declared recipient and at least one independently confirmed payment', () => {
+    expect(resolveExpectedPaymentRecipientMatch(null, ['15d-payee'])).toBe(false);
+    expect(resolveExpectedPaymentRecipientMatch('15d-payee', [])).toBe(false);
+  });
+
+  test('requires every independently confirmed payment to match the declared recipient', () => {
+    expect(resolveExpectedPaymentRecipientMatch('15d-payee', ['15d-payee'])).toBe(true);
+    expect(resolveExpectedPaymentRecipientMatch('15d-payee', ['15d-payee','other-payee'])).toBe(false);
+    expect(resolveExpectedPaymentRecipientMatch('15d-payee', [null])).toBe(false);
   });
 });
 
