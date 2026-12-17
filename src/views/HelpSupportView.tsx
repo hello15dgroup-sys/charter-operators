@@ -1,0 +1,227 @@
+import React, { useMemo, useState } from 'react';
+import { BookOpen, ChevronDown, ChevronUp, CircleHelp, Mail, Phone, Search, ShieldCheck } from 'lucide-react';
+
+type Article = { id: string; title: string; intro: string; sections: Array<{ heading: string; body: string[]; bullets?: string[] }> };
+
+const articles: Article[] = [
+  {
+    id: 'start',
+    title: 'Welcome to the 15D Wings™ Operator Academy',
+    intro: 'A practical guide to how funded missions, operator participation, readiness, evidence and financial releases work across the 15D Wings™ operator platform.',
+    sections: [
+      { heading: 'The operating principle', body: ['15D Wings™ is designed to bring qualified, funded demand to participating aircraft operators. Operators should not have to spend operational time chasing speculative enquiries or uncertain client payments.', 'Every flight mission invitation issued to an airline operator through the 15D Wings™ system is already funded. The applicable mission funding requirement is satisfied before the invitation is issued. This is the funded-mission principle: the operator is invited to consider a financially qualified mission, not to find a paying client.'], bullets: ['No speculative, unfunded flight invitations.', 'The mission funding foundation is established before operator invitation.', 'Funding does not mean that aircraft, crew, permits, fuel or operational readiness are automatically complete.'] },
+      { heading: '100% operator payout security', body: ['For every flight mission, the full agreed operator payout is intended to be secured and allocated to that mission. The operator portal distinguishes the agreed payout, secured allocation, amount currently withdrawable, amount already disbursed and remaining secured balance.', '100% secured does not mean 100% immediately withdrawable. Withdrawals and releases follow the applicable mission milestones, approved disbursement conditions and settlement process. A secured allocation is only described as legal escrow where the actual custody arrangement supports that description.'] },
+      { heading: 'Three facts that must not be confused', bullets: ['Mission funded: the mission has satisfied the applicable client-funding requirement.', 'Operator payout secured: the full agreed operator payout is allocated and protected for the mission under the applicable funding arrangement.', 'Withdrawable: the portion that has met the relevant release conditions and is available for withdrawal.'] },
+    ],
+  },
+  {
+    id: 'codes',
+    title: 'Mission references and flight classifications',
+    intro: 'Read the mission reference before you assess the opportunity. It identifies the operating category and the relevant workflow.',
+    sections: [
+      { heading: 'Standard flight — 15D-XXXX', body: ['A standard flight mission with a planning horizon of 72 hours or more before the requested departure. The standard mission workflow applies.'] },
+      { heading: 'Urgent flight — 15D-SUB72-XXXX', body: ['A mission requested inside 72 hours. It follows the same core workflow as a standard mission, but the available time is compressed. Assessments, coordination and evidence turnarounds happen faster; required readiness gates are not waived.', 'The operator and client remain responsible for arranging the required landing and other permits. If expedited processing or other special arrangements create additional costs, include those costs clearly in the quotation submitted through the dashboard. The mission is already funded for its sourcing; additional operator costs must still be transparently quoted and authorised.'] },
+      { heading: 'Empty leg — 15D-MTLEG-XXXX', body: ['An empty-leg opportunity relates to an aircraft movement without the usual passenger charter demand on that sector. Availability, route, timing, pricing and applicable authorisations are shown through the Empty Legs area. An empty leg is not the same product as a purely experiential flight.'] },
+      { heading: 'Pure experience flight — 15D-XPR-XXXXX', body: ['A mission created primarily for an experience rather than conventional point-to-point passenger transport. Examples include birthdays, wedding celebrations, special occasions, curated meetups and Sky Party social-networking experiences.', 'Sky Party is a name for a curated social experience in the air. It is not a permission for unruly conduct, unsafe behaviour, excessive alcohol use or disruption aboard an aircraft. All guests remain subject to operator rules, crew instructions and applicable aviation requirements.'] },
+      { heading: 'Experiential add-ons on ordinary flights', body: ['A standard or other conventional mission may include experiential customisation, VIP protocols or additional passenger services. These are not automatically classified as pure experience flights. Mission-specific additions and instructions will be communicated through the operator dashboard.'] },
+    ],
+  },
+  {
+    id: 'experience',
+    title: 'Experience flights and productive aircraft time',
+    intro: 'Experience missions create another commercial opportunity for participating operators by helping turn suitable idle aircraft time into structured, funded demand.',
+    sections: [
+      { heading: 'Two experience categories', bullets: ['Pure experience flights: the flight itself is the experience, such as a birthday, wedding, celebration, curated celebrity or guest meetup, or a Sky Party networking flight.', 'Experiential add-ons: enhancements attached to an ordinary flight, such as a customised welcome, celebration arrangement or VIP protocol.'] },
+      { heading: 'Operator participation', body: ['An experience opportunity is still a real aircraft operation. Operators assess aircraft availability, permitted use, passenger capacity, crew duty and readiness, airport arrangements, insurance and any other applicable requirements before confirming participation.', 'The experience description is not a substitute for the mission brief. Review the exact scope, timings, passenger profile and requested additions shown in the dashboard. Raise any operational or commercial concern before accepting.'] },
+      { heading: 'Sky Party means curated, not chaotic', body: ['Sky Party is a social-networking experience in a controlled aviation environment. It is not a nightclub in the sky. Passenger conduct, cabin safety, crew authority, aircraft limitations and operator policies remain in force throughout.'] },
+    ],
+  },
+  {
+    id: 'orm',
+    title: 'How the Operator Rotational Matrix works',
+    intro: 'ORM is the 15D Wings™ operator allocation and rotation system. Its detailed ranking and rotation logic is proprietary.',
+    sections: [
+      { heading: 'What operators need to know', body: ['ORM considers operator eligibility, documented readiness, aircraft suitability, mission requirements, coverage and execution discipline. The detailed internal ranking, scoring and rotation formula is not disclosed in the operator portal.', 'There is no permanent primary position. An operator may be primary for one mission, secondary for another and a shadow or reserve option for a third. The role is mission-specific and can change as demand and readiness change.'] },
+      { heading: 'Why positions rotate', body: ['Rotation supports continuity and redundancy. It helps ensure that a viable alternative can be considered if the first arrangement becomes unsuitable or unavailable. A primary assignment today does not create a permanent entitlement to future primary assignments.', 'Being listed in ORM or receiving an invitation does not guarantee selection. Mission-specific suitability and readiness remain separate gates.'] },
+      { heading: 'Response discipline matters', body: ['Respond promptly to mission invitations, even when the answer is that your organisation cannot accept. Keep availability, aircraft assignment and readiness information accurate. Repeatedly missing response windows, providing inaccurate information or accepting commitments that cannot be supported may affect future consideration under the applicable operator-performance rules.'] },
+    ],
+  },
+  {
+    id: 'readiness',
+    title: 'Mission readiness: what is checked',
+    intro: 'Readiness is assessed against the actual route, aircraft, timing and mission intelligence. Not every mission requires the same documents or the same checks.',
+    sections: [
+      { heading: 'Aircraft availability and setup', bullets: ['Confirm that the proposed aircraft is available for the required window.', 'Confirm the aircraft configuration, capacity and mission suitability.', 'Provide the MEL or the latest relevant technical document requested by Mission Intelligence for that mission.', 'Where a current aircraft-level document is already on file and remains valid and relevant, the system may reuse it. Upload a new version when it is outdated, superseded or specifically requested.'] },
+      { heading: 'Maintenance compatibility is a hard gate', body: ['Mission Intelligence analyses submitted aircraft and technical records against route-specific conditions. For example, a route into an icing environment may require confirmation that the aircraft has the required functioning ice-protection or de-icing capability.', 'If a mission-critical maintenance limitation or defect makes the aircraft unsuitable for the route, the aircraft cannot proceed on that mission. The mission must be held and the ORM process may pivot to a suitable alternative. Do not attempt to resolve a hard technical incompatibility by relying on a later permit or fuel arrangement.'] },
+      { heading: 'Crew readiness', body: ['The operator confirms that the proposed crew are available, appropriately rostered and ready for the assigned duty window. This check concerns operational availability and shift readiness in the operator’s organisation. The operator remains responsible for its own licensing, qualification, duty-time and regulatory obligations.'] },
+      { heading: 'Permits and fuel', body: ['Permits and fuel are important readiness items, but they may be capable of resolution during the mission workflow. Their status, lead time, jurisdiction, supplier availability and cost must be assessed honestly. For urgent missions, quote additional expedited permit or supplier charges clearly and early.', 'A permit or fuel item that is still pending is not the same as a known aircraft maintenance incompatibility. The system tracks the difference and applies the relevant deadline and pivot rules.'] },
+      { heading: 'Ground protocol', body: ['Ground protocol provides a practical cross-check of relevant mission information and submitted evidence. It helps confirm that the arrangements and records shown in the dashboard correspond with the situation on the ground. It is an additional coordination check, not a replacement for the operator’s own checks or the PIC’s authority.'] },
+    ],
+  },
+  {
+    id: 'same-day',
+    title: 'Same-day and Sub-72 missions',
+    intro: 'Urgency compresses the clock. It does not remove the requirements.',
+    sections: [
+      { heading: 'The accelerated workflow', body: ['The Sub-72 workflow follows the same core stages as a standard mission: mission review, operator response, aircraft and crew assessment, technical checks, permit and fuel coordination, ground protocol, evidence updates and readiness confirmation. The difference is that the available time is shorter and the stages run on an accelerated schedule.', 'Operators should respond quickly, state genuine availability and identify blockers immediately. Silence is not a readiness update.'] },
+      { heading: 'Quotes and expedited costs', body: ['The operator and client are responsible for obtaining the required landing permits and related clearances within the available time. If an expedited permit, special handling, positioning or supplier arrangement carries an additional charge, include the amount, currency, reason and supporting basis in the quotation submitted through the dashboard.', 'Do not assume that a funded mission automatically authorises every extra expense. Additional costs must be disclosed, reviewed and authorised under the mission’s commercial and disbursement rules.'] },
+      { heading: 'When the timeline is not viable', body: ['If a required technical, crew, permit, airport or supplier condition cannot be met within the available window, state that promptly. The mission may be delayed, held, reassigned or pivoted. Never represent a compressed timeline as permission to bypass a required check.'] },
+    ],
+  },
+  {
+    id: 'funds',
+    title: 'Payout security, expenses and disbursement',
+    intro: 'The platform separates mission funding, operator payout allocation, expense authorisation and actual withdrawal.',
+    sections: [
+      { heading: '100% payout security', body: ['The full agreed operator payout is secured and allocated for each flight mission under the applicable funding arrangement. The dashboard should show the agreed payout, secured allocation, currently withdrawable amount, disbursed amount and remaining secured amount as separate figures.', 'Milestone-based releases determine when amounts become withdrawable. The full payout being secured does not mean every amount is immediately released.'] },
+      { heading: 'Eligible mission expenses', body: ['Mission expenses must be necessary, directly attributable to the identified mission and supported by evidence. Examples may include aircraft positioning, landing and parking charges, navigation charges, ground handling, fuel, permits and flight-specific supplier mobilisation.', 'General overhead, unrelated expenses, duplicate charges, previously funded items and unsupported costs are not automatically eligible.'] },
+      { heading: 'Evidence and submission', bullets: ['Include the mission reference in every submission.', 'Identify the expense, supplier or beneficiary, amount, currency, reason and required payment date.', 'Attach the relevant invoice, quote, tariff, supplier instruction, receipt or other supporting evidence.', 'Disclose advances, deposits, credits, prior payments, refunds and other settlement arrangements.', 'An invoice is not proof that an expense has been paid. A receipt alone does not prove that the expense is eligible for mission funding.'] },
+      { heading: 'Cost-incurring and non-cost-incurring activity', body: ['A cost-incurring activity creates a genuine mission expense, such as permit processing, positioning, approved crew transport, fuel supplier payment or ground handling. It may qualify for an approved disbursement when the required evidence and conditions are met.', 'A non-cost-incurring activity, such as assigning an aircraft already in the fleet, allocating existing crew, internal scheduling, using an existing fuel credit or submitting an existing document, supports readiness but does not create an artificial reimbursement claim. Neither category changes the agreed contract value by itself.'] },
+      { heading: 'Reconciliation', body: ['Use advances only for the approved purpose. Retain supplier confirmations and receipts, confirm receipt of funds where requested, and disclose unused balances, excess funds, supplier refunds or changes in the underlying cost.'] },
+    ],
+  },
+  {
+    id: 'pivot',
+    title: 'Pivot protocol and common blockers',
+    intro: 'Pivot is a continuity mechanism. It protects mission viability when an operator, aircraft or supporting arrangement can no longer meet the mission requirements.',
+    sections: [
+      { heading: 'Absolute technical stop', body: ['A mission-critical maintenance incompatibility is a hard stop. If the aircraft’s current technical condition or equipment cannot satisfy a required mission condition—for example, required ice-protection capability for an icing route—the aircraft must not be treated as suitable for that mission. The system may need to pivot to another aircraft or operator.'] },
+      { heading: 'Items that may be resolved', body: ['Fuel availability and permits can sometimes be secured later in the workflow, depending on the airport, jurisdiction, supplier, timing and evidence. They must still be completed by the applicable deadline. A pending item is not automatically a failure, but an item that cannot be resolved in time can make the mission unviable.'] },
+      { heading: 'Crew and aircraft availability', body: ['If the proposed crew are not available for the required shift, or the aircraft is not actually available for the mission window, notify the platform immediately. Do not hold a mission with an assumed crew or aircraft. The operator’s own roster and availability confirmation are essential.'] },
+      { heading: 'Information integrity', body: ['If uploaded records, quoted costs, aircraft details or operational updates conflict, correct the information promptly and provide the supporting evidence. Repeatedly withholding information or providing contradictory updates can trigger additional review and affect operator performance standing.'] },
+    ],
+  },
+  {
+    id: 'scores',
+    title: 'OII, mission readiness and response discipline',
+    intro: 'These concepts are related, but they are not interchangeable.',
+    sections: [
+      { heading: 'Operator standing', body: ['OII is the Operator Integrity Index used by 15D Wings™ to assess operator performance and integrity over time. Existing platform records include response and execution-related factors, document accuracy and incident history. Operators should treat their displayed score and explanations as the authoritative summary available to them.'] },
+      { heading: 'Mission readiness', body: ['Mission readiness is specific to a particular mission, aircraft, crew, route and time window. A strong operator standing does not make an unsuitable aircraft suitable for a mission. A single mission blocker does not automatically describe the operator’s entire standing.'] },
+      { heading: 'Prompt responses', body: ['Respond within the deadline shown in the mission invitation. If you cannot accept, decline promptly and accurately. If you need clarification, ask early. Prompt, truthful communication helps the system rotate to another suitable option without wasting the mission window.'] },
+      { heading: 'Academy knowledge checks', body: ['The Academy includes learning checks to help operators understand the operating rules. Completion and results should be recorded by the platform and incorporated into OII only under a published, server-side scoring rule. The browser must never be treated as the authority for an official OII score.'] },
+    ],
+  },
+  {
+    id: 'charts',
+    title: 'Mission charts and mission communications',
+    intro: 'The dashboard is the authoritative place to follow mission information and coordination updates.',
+    sections: [
+      { heading: 'Mission charts', body: ['When a mission has reached the required level of solidity and viability, a mission chart is made available through the relevant mission view. It is intended to bring the key mission details and progress into one place. The mission-chart experience is being developed; its final layout and functions may evolve. Continue to rely on the current mission record and official dashboard notices until the chart is available.'] },
+      { heading: 'Mission updates', body: ['Review the mission reference, route, requested timing, aircraft requirements, operator response deadline, evidence requests and current status. Keep the dashboard updated when availability, aircraft assignment, crew readiness, cost or supporting evidence changes.'] },
+    ],
+  },
+  {
+    id: 'help',
+    title: 'Help, support and reaching the ICC',
+    intro: 'If something is unclear, contact the Internal Command Centre through the available support channels.',
+    sections: [
+      { heading: 'In-dashboard support', body: ['Use the Help & Support console to find guidance and, where enabled, start a conversation with the ICC. Keep the mission reference handy so the team can locate the correct record.'] },
+      { heading: 'Email and calls', body: ['You can contact the ICC by email or use the call function provided in the operator dashboard when it is available. Include the mission reference, a concise description of the issue and any relevant evidence. For urgent mission blockers, use the fastest available dashboard contact route and do not rely on an unattended email alone.'] },
+      { heading: 'What to include', bullets: ['Mission reference and organisation name.', 'The exact issue and when it arose.', 'The action already taken and the decision or clarification needed.', 'Relevant document, supplier or airport references.'] },
+    ],
+  },
+];
+
+const quiz = [
+  { q: 'What does a funded mission invitation mean?', options: ['The aircraft is already cleared to depart.', 'The applicable mission funding requirement has been satisfied before the operator invitation.', 'Every extra expense is automatically approved.'], correct: 1, explain: 'Funding establishes the commercial foundation. It does not replace readiness, permits or operational approval.' },
+  { q: 'Does 100% payout security mean the entire payout is immediately withdrawable?', options: ['Yes, always.', 'No. Release follows the applicable milestones and conditions.', 'Only if the operator is primary in ORM.'], correct: 1, explain: 'Secured allocation and withdrawable balance are separate financial states.' },
+  { q: 'What is the key difference between a Standard and Sub-72 mission?', options: ['Sub-72 removes technical checks.', 'Sub-72 uses the same core workflow with a compressed timeline.', 'Sub-72 is always an empty leg.'], correct: 1, explain: 'Urgency compresses the clock; it does not waive readiness gates.' },
+  { q: 'A mission-intelligence check identifies a mission-critical maintenance incompatibility. What should happen?', options: ['Proceed and upload a permit later.', 'Treat it as a hard stop for that aircraft and consider a suitable alternative.', 'Ignore it if the client has paid.'], correct: 1, explain: 'Funding cannot make an aircraft technically suitable.' },
+  { q: 'Can an operator be primary for one mission and secondary or shadow for another?', options: ['Yes. ORM roles are mission-specific and rotate.', 'No. Primary status is permanent.', 'Only after changing organisation.'], correct: 0, explain: 'There is no permanent primary position.' },
+  { q: 'What does Sky Party permit?', options: ['Unrestricted party behaviour.', 'A curated social-networking experience subject to aircraft, crew and safety rules.', 'An exemption from operator policies.'], correct: 1, explain: 'It is a name for a controlled social experience, not a safety exemption.' },
+];
+
+export const HelpSupportView: React.FC = () => {
+  const [activeArticle, setActiveArticle] = useState(articles[0].id);
+  const [query, setQuery] = useState('');
+  const [answers, setAnswers] = useState<Record<number, number>>({});
+  const [submitted, setSubmitted] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const filtered = useMemo(() => articles.filter((article) => {
+    const haystack = [article.title, article.intro, ...article.sections.flatMap((s) => [s.heading, ...s.body, ...(s.bullets || [])])].join(' ').toLowerCase();
+    return haystack.includes(query.trim().toLowerCase());
+  }), [query]);
+  const current = articles.find((article) => article.id === activeArticle) || articles[0];
+  const score = quiz.reduce((total, item, index) => total + (answers[index] === item.correct ? 1 : 0), 0);
+  const allAnswered = quiz.every((_, index) => answers[index] !== undefined);
+
+  return (
+    <div className="min-h-screen -m-4 sm:-m-6 lg:-m-8 bg-white text-slate-900 p-4 sm:p-6 lg:p-8" style={{ fontFamily: 'Lexend, sans-serif' }}>
+      <div className="max-w-6xl mx-auto space-y-7">
+        <section className="rounded-2xl bg-[#F7F9FC] border border-slate-200 p-6 sm:p-8">
+          <div className="text-[10px] tracking-[0.18em] text-[#1877F2] font-semibold mb-3">15D WINGS™ · OPERATOR EDUCATION</div>
+          <h2 className="font-display-syncopate text-xl sm:text-2xl leading-relaxed text-slate-950">OPERATOR ACADEMY & DOCTRINE CENTRE</h2>
+          <p className="text-sm text-slate-600 leading-7 mt-4 max-w-3xl">The practical guide to funded missions, operator rotation, readiness, evidence, payout security and mission execution. Read the relevant module before responding to a mission. It is shorter than learning the hard way.</p>
+          <div className="grid sm:grid-cols-3 gap-3 mt-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-4"><div className="text-xs text-slate-500">MISSION INVITATIONS</div><div className="font-semibold text-slate-900 mt-1">Already funded</div><p className="text-xs leading-5 text-slate-500 mt-1">No speculative, unfunded flight invitations.</p></div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4"><div className="text-xs text-slate-500">OPERATOR PAYOUT</div><div className="font-semibold text-slate-900 mt-1">100% secured</div><p className="text-xs leading-5 text-slate-500 mt-1">Release remains milestone-based.</p></div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4"><div className="text-xs text-slate-500">READINESS</div><div className="font-semibold text-slate-900 mt-1">Evidence-led</div><p className="text-xs leading-5 text-slate-500 mt-1">Funding does not replace operational checks.</p></div>
+          </div>
+        </section>
+
+        <div className="grid lg:grid-cols-[280px_minmax(0,1fr)] gap-6 items-start">
+          <aside className="border border-slate-200 rounded-2xl p-4 bg-white lg:sticky lg:top-24">
+            <label className="flex items-center gap-2 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-500"><Search size={15}/><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the Academy" className="w-full outline-none text-xs text-slate-800 placeholder:text-slate-400"/></label>
+            <div className="text-[10px] tracking-widest text-slate-400 font-semibold mt-5 mb-2">LEARNING MODULES</div>
+            <nav className="space-y-1 max-h-[65vh] overflow-auto">
+              {filtered.map((article) => <button key={article.id} onClick={() => setActiveArticle(article.id)} className={`w-full text-left px-3 py-2.5 rounded-lg text-xs leading-5 transition ${activeArticle === article.id ? 'bg-[#EAF2FF] text-[#145FC2] font-semibold' : 'text-slate-600 hover:bg-slate-50'}`}>{article.title}</button>)}
+              {filtered.length === 0 && <p className="text-xs text-slate-500 p-3">No module matches that search.</p>}
+            </nav>
+          </aside>
+
+          <section className="min-w-0 space-y-5">
+            <article className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-7">
+              <div className="text-[10px] tracking-widest text-[#1877F2] font-semibold">OPERATOR ACADEMY / {String(articles.findIndex((a) => a.id === current.id) + 1).padStart(2, '0')}</div>
+              <h3 className="font-display-syncopate text-base sm:text-lg text-slate-950 leading-relaxed mt-3">{current.title}</h3>
+              <p className="text-sm leading-7 text-slate-600 mt-3">{current.intro}</p>
+              <div className="space-y-5 mt-7">
+                {current.sections.map((section) => <section key={section.heading} className="border-t border-slate-100 pt-5">
+                  <h4 className="text-sm font-semibold text-slate-900">{section.heading}</h4>
+                  {section.body?.map((paragraph, i) => <p key={i} className="text-sm leading-7 text-slate-600 mt-3">{paragraph}</p>)}
+                  {section.bullets && <ul className="list-disc pl-5 mt-3 space-y-2 text-sm leading-6 text-slate-600">{section.bullets.map((item) => <li key={item}>{item}</li>)}</ul>}
+                </section>)}
+              </div>
+            </article>
+
+            <section className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-5 sm:p-7">
+              <div className="flex items-center gap-2 text-[#1877F2]"><ShieldCheck size={18}/><span className="text-[10px] tracking-widest font-semibold">KNOWLEDGE CHECK</span></div>
+              <h3 className="font-display-syncopate text-sm text-slate-950 mt-3">TEST YOUR UNDERSTANDING</h3>
+              <p className="text-xs text-slate-500 leading-6 mt-2">A short practice check covering the Academy’s core operating principles.</p>
+              <div className="space-y-5 mt-5">
+                {quiz.map((item, index) => <div key={item.q} className="bg-white rounded-xl border border-slate-200 p-4">
+                  <p className="text-sm font-medium text-slate-900">{index + 1}. {item.q}</p>
+                  <div className="grid gap-2 mt-3">
+                    {item.options.map((option, optionIndex) => <label key={option} className={`flex gap-2 items-start text-xs leading-5 rounded-lg border p-3 cursor-pointer ${answers[index] === optionIndex ? 'border-[#1877F2] bg-[#EFF6FF]' : 'border-slate-200 hover:bg-slate-50'}`}>
+                      <input type="radio" name={`academy-${index}`} checked={answers[index] === optionIndex} onChange={() => { setAnswers((prev) => ({ ...prev, [index]: optionIndex })); setSubmitted(false); }} className="mt-0.5 accent-[#1877F2]"/>
+                      <span className="text-slate-700">{option}</span>
+                    </label>)}
+                  </div>
+                  {submitted && <p className={`text-xs mt-3 leading-5 ${answers[index] === item.correct ? 'text-emerald-700' : 'text-amber-700'}`}>{answers[index] === item.correct ? 'Correct. ' : 'Not quite. '}{item.explain}</p>}
+                </div>)}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 mt-5">
+                <button disabled={!allAnswered} onClick={() => setSubmitted(true)} className="rounded-lg bg-[#1877F2] text-white px-4 py-2.5 text-xs font-medium disabled:opacity-40">Check answers</button>
+                <button onClick={() => { setAnswers({}); setSubmitted(false); }} className="rounded-lg border border-slate-300 text-slate-600 px-4 py-2.5 text-xs">Reset</button>
+                {submitted && <span className="text-xs font-semibold text-slate-700">Practice result: {score} / {quiz.length}</span>}
+              </div>
+              <p className="text-[11px] leading-5 text-slate-500 mt-4">This is a practice knowledge check only. It does not change your official OII or mission-readiness status. Official Academy scoring will be recorded by the authenticated server after the assessment and OII scoring integration is enabled.</p>
+            </section>
+
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-7">
+              <div className="flex items-center gap-2 text-[#1877F2]"><CircleHelp size={18}/><span className="text-[10px] tracking-widest font-semibold">ICC SUPPORT</span></div>
+              <h3 className="font-display-syncopate text-sm text-slate-950 mt-3">NEED A HUMAN RESPONSE?</h3>
+              <p className="text-sm text-slate-600 leading-7 mt-3">Use the in-dashboard chat, email or call options when available. Include your mission reference and the exact issue so the ICC can find the right record quickly.</p>
+              <div className="grid sm:grid-cols-3 gap-3 mt-5">
+                <div className="border border-slate-200 rounded-xl p-4"><BookOpen size={17} className="text-[#1877F2]"/><div className="text-xs font-semibold mt-2">Help articles</div><p className="text-[11px] text-slate-500 leading-5 mt-1">Start with the relevant module above.</p></div>
+                <div className="border border-slate-200 rounded-xl p-4"><Mail size={17} className="text-[#1877F2]"/><div className="text-xs font-semibold mt-2">Email ICC</div><p className="text-[11px] text-slate-500 leading-5 mt-1">Use the support email shown in your operator account or mission notice.</p></div>
+                <div className="border border-slate-200 rounded-xl p-4"><Phone size={17} className="text-[#1877F2]"/><div className="text-xs font-semibold mt-2">Call ICC</div><p className="text-[11px] text-slate-500 leading-5 mt-1">Use the dashboard call function when enabled.</p></div>
+              </div>
+            </section>
+            <p className="text-[11px] leading-5 text-slate-400 px-1">This Academy is operational guidance. Applicable contracts, mission-specific instructions, operator procedures and legal or regulatory requirements take precedence where relevant. The operator and its authorised personnel retain their statutory and operational responsibilities, including the PIC’s authority.</p>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+};
