@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { resolveAmlTransactionOutcome } from './missionIntegrity.ts';
+import { resolveAmlTransactionOutcome, resolveCoreIdentityOutcome } from './missionIntegrity.ts';
 
 describe('AML transaction integrity decision', () => {
   test('does not allow a cleared reviewer decision to override a suspicious raw observation', () => {
@@ -44,7 +44,6 @@ describe('AML transaction integrity decision', () => {
   });
 });
 
-import { resolveCoreIdentityOutcome } from './missionIntegrity.ts';
 
 describe('core identity proof decision', () => {
   test('does not treat liveness or face match alone as identity-document verification', () => {
