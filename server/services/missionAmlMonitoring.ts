@@ -16,6 +16,21 @@ type ScreeningCase={
 
 const AML_CATEGORIES:DojahAmlCategory[]=['SANCTIONS','PEP','ADVERSE_MEDIA'];
 
+export function deduplicateAmlScreeningParties(parties:PartyRow[],subjectId?:string):PartyRow[]{
+  const grouped=new Map<string,PartyRow[]>();
+  for(const party of parties){
+    if(party.party_role==='OPERATOR_CONTACT'||(subjectId&&party.subject_id!==subjectId)) continue;
+    const existing=grouped.get(party.subject_id)||[];
+    existing.push(party);
+    grouped.set(party.subject_id,existing);
+  }
+  return [...grouped.entries()].map(([id,roles])=>({
+    subject_id:id,
+    party_role:roles.map(item=>item.party_role).sort().join(','),
+    verification_status:roles.every(item=>item.verification_status==='VERIFIED')?'VERIFIED':'PENDING',
+  }));
+}
+
 function parseValidityDays(value:string|undefined):number|null{
   if(!value||!/^\d+$/.test(value.trim())) return null;
   const parsed=Number(value);
@@ -116,7 +131,7 @@ export async function runMissionAmlScreenings(
     .select('subject_id,party_role,verification_status').eq('mission_id',missionId)
     .neq('party_role','OPERATOR_CONTACT');
   if(partyError) throw partyError;
-  const selectedParties=(parties||[] as PartyRow[]).filter(item=>!options.subjectId||item.subject_id===options.subjectId) as PartyRow[];
+  const selectedParties=deduplicateAmlScreeningParties((parties||[]) as PartyRow[],options.subjectId);
   if(!selectedParties.length) return {success:false,error:'NO_SCREENABLE_MISSION_PARTIES'};
 
   const subjectIds=[...new Set(selectedParties.map(item=>item.subject_id))];
