@@ -39,6 +39,9 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'OCC_MFA_ENCRYPTION_KEY',
     'OCC_FILE_SIGNING_SECRET',
     'OCC_ADMIN_API_KEY',
+    'DOJAH_EASYONBOARD_URL_TEMPLATE',
+    'DOJAH_APP_ID',
+    'DOJAH_API_KEY',
   ];
 
   for (const key of keys) {

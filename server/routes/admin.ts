@@ -18,9 +18,12 @@ import { getSupabaseAdmin } from '../services/supabase.ts';
 import { listSupabaseOperatorAccessCodes } from '../services/operatorAccessCodes.ts';
 import { classifyRoute, resolveAirportByCode } from '../services/airfields.ts';
 import { computeReadinessAndEligibility } from '../stateEngine.ts';
+import { assessMissionIntegrity } from '../services/missionIntegrity.ts';
+import { requireIccMissionRead, requireIccPermission } from '../iccAuth.ts';
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 
 export const adminRouter = Router();
+export const missionIntegrityRouter = Router();
 
 // One-time first-run Platform Admin bootstrap (only active when 0 platform admins exist)
 adminRouter.post('/bootstrap', async (req, res) => {
@@ -1033,3 +1036,564 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
 
   sendError(res, 400, 'UNSUPPORTED_ADMIN_ACTION', `Unknown admin decision action: ${action}`, req.requestId);
 });
+
+
+// 15D Wings™ Mission Integrity: restricted ICC review and financial-authority workflows.
+missionIntegrityRouter.post('/commercial-engagements/:engagementId/review', requireIccPermission('COMMERCIAL_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const body = req.body || {};
+  const confirmationMethod = String(body.confirmation_method || '').toUpperCase();
+  const contactSource = String(body.contact_source || '').toUpperCase();
+  const confirmationResult = String(body.confirmation_result || '').toUpperCase();
+  const authorityResult = String(body.authority_result || 'PENDING').toUpperCase();
+  const evidenceReference = String(body.evidence_reference || '').trim();
+  const contactHash = String(body.contact_reference_hash || '').trim() || null;
+  if (!['INDEPENDENT_EMAIL','PHONE','SIGNED_BPEA','CORPORATE_CHANNEL','OTHER'].includes(confirmationMethod) ||
+      !['INDEPENDENTLY_SOURCED','PREVIOUSLY_VERIFIED','BROKER_SUPPLIED_ONLY'].includes(contactSource) ||
+      !['CONFIRMED','DISPUTED','UNREACHABLE','NOT_CONFIRMED'].includes(confirmationResult) ||
+      !['VERIFIED','EXCEPTION','PENDING','NOT_APPLICABLE'].includes(authorityResult) ||
+      !evidenceReference || (contactHash && !/^[a-f0-9]{64}$/i.test(contactHash))) {
+    return sendError(res,400,'COMMERCIAL_REVIEW_INPUT_INVALID','Provide a valid independent confirmation method, contact source, result, authority result and evidence reference.',req.requestId);
+  }
+  const { data, error } = await client.rpc('record_mission_commercial_engagement_review', {
+    p_engagement_id: req.params.engagementId,
+    p_confirmation_method: confirmationMethod,
+    p_contact_source: contactSource,
+    p_contact_reference_hash: contactHash,
+    p_confirmation_result: confirmationResult,
+    p_authority_result: authorityResult,
+    p_evidence_reference: evidenceReference,
+    p_actor_type: 'ICC_COMPLIANCE',
+    p_actor_id: req.auth!.userId,
+  });
+  if (error) {
+    const message = error.message || '';
+    const code = message.includes('INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED') ? 'INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED'
+      : message.includes('COMMERCIAL_ENGAGEMENT_NOT_FOUND') ? 'COMMERCIAL_ENGAGEMENT_NOT_FOUND'
+      : 'COMMERCIAL_ENGAGEMENT_REVIEW_FAILED';
+    return sendError(res,code.endsWith('NOT_FOUND') ? 404 : 409,code,
+      code === 'INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED' ? 'A broker-supplied contact alone cannot confirm the principal relationship.'
+        : code === 'COMMERCIAL_ENGAGEMENT_NOT_FOUND' ? 'Commercial engagement was not found.'
+        : 'Commercial engagement review could not be recorded.',req.requestId);
+  }
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+missionIntegrityRouter.post('/payment-declarations/:declarationId/confirm', requireIccPermission('PAYMENT_DECLARATION_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const body = req.body || {};
+  const confirmationMethod = String(body.confirmation_method || '').toUpperCase();
+  const contactSource = String(body.contact_source || '').toUpperCase();
+  const confirmationResult = String(body.confirmation_result || '').toUpperCase();
+  const evidenceReference = String(body.evidence_reference || '').trim();
+  const contactHash = String(body.contact_reference_hash || '').trim() || null;
+  if (!['INDEPENDENT_EMAIL','PHONE','SIGNED_BPEA','CORPORATE_CHANNEL','OTHER'].includes(confirmationMethod) ||
+      !['INDEPENDENTLY_SOURCED','PREVIOUSLY_VERIFIED','BROKER_SUPPLIED_ONLY'].includes(contactSource) ||
+      !['CONFIRMED','DISPUTED','UNREACHABLE','NOT_CONFIRMED'].includes(confirmationResult) ||
+      !evidenceReference || (contactHash && !/^[a-f0-9]{64}$/i.test(contactHash))) {
+    return sendError(res,400,'PAYMENT_CONFIRMATION_INPUT_INVALID','Provide a valid independent confirmation method, contact source, result and evidence reference.',req.requestId);
+  }
+  const { data, error } = await client.rpc('record_mission_payment_declaration_confirmation', {
+    p_declaration_id: req.params.declarationId,
+    p_confirmation_method: confirmationMethod,
+    p_contact_source: contactSource,
+    p_contact_reference_hash: contactHash,
+    p_confirmation_result: confirmationResult,
+    p_evidence_reference: evidenceReference,
+    p_actor_type: 'ICC_COMPLIANCE',
+    p_actor_id: req.auth!.userId,
+  });
+  if (error) {
+    const message = error.message || '';
+    const code = message.includes('INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED') ? 'INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED'
+      : message.includes('PAYMENT_DECLARATION_NOT_FOUND') ? 'PAYMENT_DECLARATION_NOT_FOUND'
+      : 'PAYMENT_DECLARATION_CONFIRMATION_FAILED';
+    return sendError(res,code.endsWith('NOT_FOUND') ? 404 : 409,code,
+      code === 'INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED' ? 'A broker-supplied contact alone cannot confirm payment instructions.'
+        : code === 'PAYMENT_DECLARATION_NOT_FOUND' ? 'Payment declaration was not found.'
+        : 'Payment declaration confirmation could not be recorded.',req.requestId);
+  }
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+missionIntegrityRouter.post('/refund-entitlements', requireIccPermission('REFUND_ENTITLEMENT_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const { data: authority, error: authorityError } = await client.from('mission_financial_authority_assignments')
+    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
+    .eq('is_active',true).is('revoked_at',null).maybeSingle();
+  if (authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
+  if (!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an explicitly assigned Strategic Lead may establish a refund entitlement.',req.requestId);
+
+  const body = req.body || {};
+  const required = ['mission_id','principal_subject_id','original_payer_subject_id','entitled_subject_id','basis_type','refund_route_type','verification_reason'];
+  if (required.some(key => !String(body[key] || '').trim())) {
+    return sendError(res,400,'REFUND_ENTITLEMENT_INPUT_INVALID','Mission, principal, original payer, entitled party, basis, route and reason are required.',req.requestId);
+  }
+  const { data, error } = await client.rpc('record_mission_refund_entitlement', {
+    p_mission_id: String(body.mission_id),
+    p_principal_subject_id: String(body.principal_subject_id),
+    p_original_payer_subject_id: String(body.original_payer_subject_id),
+    p_entitled_subject_id: String(body.entitled_subject_id),
+    p_basis_type: String(body.basis_type),
+    p_basis_evidence_id: body.basis_evidence_id || null,
+    p_basis_engagement_id: body.basis_engagement_id || null,
+    p_refund_destination_id: body.refund_destination_id || null,
+    p_refund_route_type: String(body.refund_route_type),
+    p_verification_reason: String(body.verification_reason).slice(0,1000),
+    p_authority_evidence_reference: String(body.authority_evidence_reference || '').slice(0,500) || null,
+    p_actor_type: 'STRATEGIC_LEAD',
+    p_actor_id: req.auth!.userId,
+    p_verified_by_auth_user_id: req.auth!.userId,
+  });
+  if (error) {
+    const message = error.message || '';
+    const code = message.includes('ORIGINAL_FUNDING_SOURCE_BENEFICIARY_MISMATCH') ? 'ORIGINAL_FUNDING_SOURCE_BENEFICIARY_MISMATCH'
+      : message.includes('VERIFIED_COMMERCIAL_ENGAGEMENT_REQUIRED') ? 'VERIFIED_COMMERCIAL_ENGAGEMENT_REQUIRED'
+      : message.includes('STRATEGIC_FINANCIAL_AUTHORITY_REQUIRED') ? 'STRATEGIC_FINANCIAL_AUTHORITY_REQUIRED'
+      : 'REFUND_ENTITLEMENT_CREATION_FAILED';
+    return sendError(res,409,code,'Refund entitlement could not be verified against the supplied financial or commercial evidence.',req.requestId);
+  }
+  return sendSuccess(res,201,data,req.requestId);
+});
+
+
+missionIntegrityRouter.post('/missions/:missionId/aml/screenings', requireIccPermission('AML_SCREENING_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'AML_SERVICE_UNAVAILABLE','AML monitoring database is unavailable.',req.requestId);
+  const missionId = String(req.params.missionId || '').trim();
+  const subjectId = String(req.body?.subject_id || '').trim();
+  const screeningType = String(req.body?.screening_type || '').toUpperCase();
+  if (!missionId || !subjectId || !['SANCTIONS','PEP','ADVERSE_MEDIA','BENEFICIAL_OWNERSHIP'].includes(screeningType)) {
+    return sendError(res,400,'AML_SCREENING_INPUT_INVALID','Mission, mission-party subject and screening type are required.',req.requestId);
+  }
+  const { data: party, error: partyError } = await client.from('mission_party_roles')
+    .select('id').eq('mission_id',missionId).eq('subject_id',subjectId).maybeSingle();
+  if (partyError) return sendError(res,503,'MISSION_PARTY_LOOKUP_FAILED','Mission party could not be verified.',req.requestId);
+  if (!party) return sendError(res,404,'MISSION_PARTY_NOT_FOUND','Subject is not a declared party to this mission.',req.requestId);
+
+  const { data: prior, error: priorError } = await client.from('mission_aml_screening_cases')
+    .select('id,status,risk_level,expires_at,screening_version').eq('mission_id',missionId)
+    .eq('subject_id',subjectId).eq('screening_type',screeningType)
+    .order('screening_version',{ascending:false}).limit(1).maybeSingle();
+  if (priorError) return sendError(res,503,'AML_SCREENING_LOOKUP_FAILED','Existing screening state could not be loaded.',req.requestId);
+  if (prior && prior.status==='PENDING') {
+    return sendSuccess(res,200,{screening_case:prior,replayed:true,provider_adapter_ready:false,next_action:'WAIT_FOR_CONFIGURED_SCREENING_PROVIDER'},req.requestId);
+  }
+  if (prior && prior.status==='CLEAR' && prior.expires_at && new Date(prior.expires_at).getTime()>Date.now()) {
+    return sendSuccess(res,200,{screening_case:prior,replayed:true,provider_adapter_ready:false,next_action:'NO_RESCREEN_REQUIRED'},req.requestId);
+  }
+  const screeningVersion = Number(prior?.screening_version || 0)+1;
+  const { data: screeningCase, error } = await client.from('mission_aml_screening_cases').insert({
+    mission_id:missionId,subject_id:subjectId,screening_type:screeningType,
+    status:'PENDING',risk_level:'UNASSESSED',screening_version:screeningVersion,
+  }).select('id,mission_id,subject_id,screening_type,status,risk_level,screening_version,created_at').single();
+  if (error) return sendError(res,503,'AML_SCREENING_CASE_CREATE_FAILED','AML screening case could not be created.',req.requestId);
+  return sendSuccess(res,202,{screening_case:screeningCase,provider_adapter_ready:false,next_action:'CONFIGURE_AND_CONNECT_VERIFIED_AML_PROVIDER'},req.requestId);
+});
+
+missionIntegrityRouter.post('/aml/screenings/:caseId/decision', requireIccPermission('AML_SCREENING_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'AML_SERVICE_UNAVAILABLE','AML monitoring database is unavailable.',req.requestId);
+  const status = String(req.body?.status || '').toUpperCase();
+  const riskLevel = String(req.body?.risk_level || 'UNASSESSED').toUpperCase();
+  const reasonCode = String(req.body?.reason_code || '').trim();
+  const evidenceReference = String(req.body?.evidence_reference || '').trim();
+  const expiresAt = String(req.body?.expires_at || '').trim();
+  if (!['CLEAR','REVIEW_REQUIRED','CONFIRMED_MATCH','ERROR','EXPIRED'].includes(status) ||
+      !['UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED'].includes(riskLevel) ||
+      !reasonCode || !evidenceReference || (status==='CLEAR' && (!expiresAt || !Number.isFinite(new Date(expiresAt).getTime()) || new Date(expiresAt).getTime()<=Date.now()))) {
+    return sendError(res,400,'AML_DECISION_INPUT_INVALID','Status, risk level, reason code and evidence reference are required.',req.requestId);
+  }
+  const { data, error } = await client.rpc('record_mission_aml_screening_decision',{
+    p_case_id:req.params.caseId,p_status:status,p_risk_level:riskLevel,
+    p_provider_decision_code:reasonCode,p_provider_reference:evidenceReference,
+    p_normalized_result:{reviewed_by:'ICC_COMPLIANCE',review_basis:reasonCode},
+    p_result_hash:null,p_expires_at:expiresAt?new Date(expiresAt).toISOString():null,p_signature_verified:false,p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'AML_SCREENING_DECISION_FAILED','AML screening decision could not be recorded.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+missionIntegrityRouter.post('/payment-evidence/:evidenceId/aml-review', requireIccPermission('AML_TRANSACTION_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'AML_SERVICE_UNAVAILABLE','AML monitoring database is unavailable.',req.requestId);
+  const status = String(req.body?.status || '').toUpperCase();
+  const riskLevel = String(req.body?.risk_level || 'UNASSESSED').toUpperCase();
+  const reasonCode = String(req.body?.reason_code || '').trim();
+  const evidenceReference = String(req.body?.evidence_reference || '').trim();
+  const indicators = Array.isArray(req.body?.risk_indicators) ? req.body.risk_indicators.slice(0,30) : [];
+  if (!['CLEARED','REVIEW_REQUIRED','ESCALATED','CONFIRMED_SUSPICIOUS'].includes(status) ||
+      !['UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED'].includes(riskLevel) ||
+      !reasonCode || !evidenceReference) {
+    return sendError(res,400,'AML_TRANSACTION_REVIEW_INPUT_INVALID','Status, risk level, reason code and evidence reference are required.',req.requestId);
+  }
+  const { data, error } = await client.rpc('record_mission_aml_transaction_review',{
+    p_payment_evidence_id:req.params.evidenceId,p_status:status,p_risk_level:riskLevel,
+    p_risk_indicators:indicators,p_reason_code:reasonCode,p_evidence_reference:evidenceReference,
+    p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'AML_TRANSACTION_REVIEW_FAILED','AML transaction review could not be recorded.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+
+missionIntegrityRouter.post('/source-of-funds-evidence/:evidenceId/review', requireIccPermission('SOURCE_OF_FUNDS_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'PAYMENT_EVIDENCE_UNAVAILABLE','Payment evidence database is unavailable.',req.requestId);
+  const status=String(req.body?.status||'').toUpperCase();
+  const reasonCode=String(req.body?.reason_code||'').trim();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  if(!['VERIFIED','EXCEPTION','REJECTED'].includes(status)||!reasonCode||!evidenceReference){
+    return sendError(res,400,'SOURCE_OF_FUNDS_REVIEW_INPUT_INVALID','Status, reason code and independent review evidence reference are required.',req.requestId);
+  }
+  const {data,error}=await client.rpc('record_mission_source_of_funds_evidence_review',{
+    p_source_evidence_id:req.params.evidenceId,p_status:status,p_reason_code:reasonCode,
+    p_evidence_reference:evidenceReference,p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'SOURCE_OF_FUNDS_REVIEW_FAILED','Source-of-funds evidence could not be independently reviewed.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+missionIntegrityRouter.post('/payment-evidence/:evidenceId/payer-ownership-review', requireIccPermission('PAYER_OWNERSHIP_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'PAYMENT_EVIDENCE_UNAVAILABLE','Payment evidence database is unavailable.',req.requestId);
+  const status=String(req.body?.status||'').toUpperCase();
+  const method=String(req.body?.verification_method||'').toUpperCase();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  const evidenceHash=String(req.body?.evidence_hash||'').trim()||null;
+  if(!['VERIFIED','EXCEPTION','REJECTED'].includes(status)||
+     !['BANK_ACCOUNT_OWNERSHIP_DOCUMENT','PROVIDER_ACCOUNT_OWNERSHIP','INDEPENDENT_BANK_CONFIRMATION'].includes(method)||
+     !evidenceReference||evidenceReference.length>240||
+     (evidenceHash&&!/^[a-f0-9]{64}$/i.test(evidenceHash))){
+    return sendError(res,400,'PAYER_OWNERSHIP_REVIEW_INPUT_INVALID','Provide a review outcome, independent ownership-verification method and evidence reference.',req.requestId);
+  }
+  const {data:evidence,error:evidenceError}=await client.from('mission_payment_evidence')
+    .select('id,mission_id,evidence_leg,payer_subject_id,declaration_id').eq('id',req.params.evidenceId).maybeSingle();
+  if(evidenceError) return sendError(res,503,'PAYMENT_EVIDENCE_LOOKUP_FAILED','Payment evidence could not be loaded.',req.requestId);
+  if(!evidence||evidence.evidence_leg!=='PAYMENT_TO_15D') return sendError(res,404,'PAYMENT_EVIDENCE_NOT_FOUND','Payment-to-15D evidence was not found.',req.requestId);
+  const {data:declaration,error:declarationError}=await client.from('mission_payment_declarations')
+    .select('expected_payer_subject_id,expected_remitter_subject_id').eq('id',evidence.declaration_id).maybeSingle();
+  if(declarationError||!declaration) return sendError(res,503,'PAYMENT_DECLARATION_LOOKUP_FAILED','Payment declaration could not be loaded.',req.requestId);
+  const expectedPayer=declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id;
+  if(evidence.payer_subject_id!==expectedPayer) return sendError(res,409,'DECLARED_REMITTER_MISMATCH','The payment evidence does not identify the declared remitter.',req.requestId);
+  const {data,error}=await client.rpc('record_mission_payment_payer_ownership_review',{
+    p_payment_evidence_id:evidence.id,p_status:status,p_verification_method:method,
+    p_evidence_reference:evidenceReference,p_evidence_hash:evidenceHash,
+    p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'PAYER_OWNERSHIP_REVIEW_FAILED','Payer-account ownership review could not be recorded.',req.requestId);
+  return sendSuccess(res,201,data,req.requestId);
+});
+
+missionIntegrityRouter.post('/payment-evidence/:evidenceId/verify-bank-evidence', requireIccPermission('BANK_EVIDENCE_VERIFY'), async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'PAYMENT_EVIDENCE_UNAVAILABLE','Payment evidence database is unavailable.',req.requestId);
+  const bankEvidenceId=String(req.body?.bank_transaction_evidence_id||'').trim();
+  if(!bankEvidenceId) return sendError(res,400,'BANK_TRANSACTION_EVIDENCE_REQUIRED','A trusted bank transaction evidence reference is required.',req.requestId);
+  const {data:evidence,error:evidenceError}=await client.from('mission_payment_evidence')
+    .select('id,mission_id,declaration_id,evidence_leg,external_transaction_reference,amount,currency_code')
+    .eq('id',req.params.evidenceId).maybeSingle();
+  if(evidenceError) return sendError(res,503,'PAYMENT_EVIDENCE_LOOKUP_FAILED','Payment evidence could not be loaded.',req.requestId);
+  if(!evidence||evidence.evidence_leg!=='PAYMENT_TO_15D') return sendError(res,404,'PAYMENT_EVIDENCE_NOT_FOUND','Payment-to-15D evidence was not found.',req.requestId);
+  const {data:declaration,error:declarationError}=await client.from('mission_payment_declarations')
+    .select('expected_payer_subject_id,expected_remitter_subject_id,expected_recipient_subject_id')
+    .eq('id',evidence.declaration_id).maybeSingle();
+  if(declarationError||!declaration) return sendError(res,503,'PAYMENT_DECLARATION_LOOKUP_FAILED','Payment declaration could not be loaded.',req.requestId);
+  const remitterSubjectId=declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id;
+  const {data:subject,error:subjectError}=await client.from('identity_subjects')
+    .select('canonical_name').eq('id',remitterSubjectId).maybeSingle();
+  if(subjectError||!subject?.canonical_name) return sendError(res,409,'VERIFIED_REMITTER_IDENTITY_REQUIRED','The declared remitter identity is not sufficiently resolved.',req.requestId);
+  const {data:ownershipReview,error:ownershipReviewError}=await client.from('mission_payment_payer_ownership_reviews')
+    .select('id,status,payer_subject_id,evidence_reference,verification_method,review_version')
+    .eq('payment_evidence_id',evidence.id).order('review_version',{ascending:false}).limit(1).maybeSingle();
+  if(ownershipReviewError) return sendError(res,503,'PAYER_OWNERSHIP_REVIEW_LOOKUP_FAILED','Payer-account ownership review could not be loaded.',req.requestId);
+  if(!ownershipReview||ownershipReview.status!=='VERIFIED'||ownershipReview.payer_subject_id!==remitterSubjectId) {
+    return sendError(res,409,'PAYER_ACCOUNT_OWNERSHIP_REVIEW_REQUIRED','A separate ICC review of independent payer-account ownership evidence is required. A matching account name alone is insufficient.',req.requestId);
+  }
+  const {data:bank,error:bankError}=await client.from('bank_transaction_evidence')
+    .select('id,session_id,provider_code,provider_reference,bank_reference,external_transaction_id,source_account_name,destination_payment_account_id,amount,currency,transaction_status')
+    .eq('id',bankEvidenceId).maybeSingle();
+  if(bankError) return sendError(res,503,'BANK_EVIDENCE_LOOKUP_FAILED','Trusted bank evidence could not be loaded.',req.requestId);
+  if(!bank) return sendError(res,404,'BANK_EVIDENCE_NOT_FOUND','Trusted bank evidence was not found.',req.requestId);
+  const normalizeName=(value:string)=>value.toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim().replace(/\s+/g,' ');
+  const nameMatches=normalizeName(String(bank.source_account_name||''))===normalizeName(subject.canonical_name);
+  const referenceMatches=[bank.provider_reference,bank.bank_reference,bank.external_transaction_id]
+    .some(value=>String(value||'').trim()===evidence.external_transaction_reference);
+  if(!nameMatches||!referenceMatches||(bank.session_id&&bank.session_id!==evidence.mission_id)||!bank.destination_payment_account_id||
+      !['SETTLED','SUCCESS','COMPLETED'].includes(String(bank.transaction_status||'').toUpperCase())||
+      Math.abs(Number(bank.amount)-Number(evidence.amount))>0.01||
+      String(bank.currency||'').toUpperCase()!==String(evidence.currency_code).toUpperCase()){
+    return sendError(res,409,'BANK_EVIDENCE_RECONCILIATION_FAILED','The bank record does not reconcile with the declared remitter, transaction reference, destination account, amount and currency.',req.requestId);
+  }
+  const {data,error}=await client.rpc('record_mission_payment_evidence_verification',{
+    p_evidence_id:evidence.id,p_verification_status:'VERIFIED',p_transaction_status:'SETTLED',
+    p_verified_payer_subject_id:remitterSubjectId,p_funding_source_subject_id:declaration.expected_payer_subject_id,
+    p_recipient_subject_id:declaration.expected_recipient_subject_id||null,
+    p_bank_transaction_evidence_id:bank.id,p_collection_transaction_id:null,p_payment_transaction_id:null,
+    p_provider_code:bank.provider_code,p_provider_reference:bank.provider_reference||bank.bank_reference||bank.external_transaction_id,
+    p_provider_signature_verified:false,p_payer_ownership_verified:ownershipReview.status==='VERIFIED',
+    p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'PAYMENT_EVIDENCE_VERIFICATION_FAILED','Payment evidence could not be verified against the trusted bank record.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+
+missionIntegrityRouter.post('/refund-destinations', requireIccPermission('REFUND_DESTINATION_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
+    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
+    .eq('is_active',true).is('revoked_at',null).maybeSingle();
+  if(authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
+  if(!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an assigned Strategic Lead may register a refund destination.',req.requestId);
+
+  const body=req.body||{};
+  const missionId=String(body.mission_id||'').trim();
+  const beneficiarySubjectId=String(body.beneficiary_subject_id||'').trim();
+  const destinationType=String(body.destination_type||'').toUpperCase();
+  const assetCode=String(body.asset_code||'').toUpperCase();
+  const beneficiaryName=String(body.beneficiary_name||'').trim();
+  if(!missionId||!beneficiarySubjectId||!beneficiaryName||
+      !['BANK_ACCOUNT','PROVIDER_WALLET','OTHER_APPROVED_ROUTE'].includes(destinationType)||
+      !['USD','NGN','USDC','USDT'].includes(assetCode)){
+    return sendError(res,400,'REFUND_DESTINATION_INPUT_INVALID','Mission, beneficiary, destination type, asset and beneficiary name are required.',req.requestId);
+  }
+  if(destinationType==='BANK_ACCOUNT'&&(!String(body.bank_code||'').trim()||!String(body.masked_account_reference||'').trim())){
+    return sendError(res,400,'MASKED_BANK_DESTINATION_REQUIRED','Bank code and masked account reference are required; do not submit a raw account number.',req.requestId);
+  }
+  if(destinationType!=='BANK_ACCOUNT'&&(!String(body.provider_code||'').trim()||!String(body.provider_destination_reference||'').trim())){
+    return sendError(res,400,'PROVIDER_DESTINATION_REFERENCE_REQUIRED','A provider code and provider-issued destination reference are required.',req.requestId);
+  }
+  const {data:party,error:partyError}=await client.from('mission_party_roles')
+    .select('id,verification_status').eq('mission_id',missionId).eq('subject_id',beneficiarySubjectId).eq('verification_status','VERIFIED').limit(1).maybeSingle();
+  if(partyError) return sendError(res,503,'MISSION_PARTY_LOOKUP_FAILED','Refund beneficiary identity could not be loaded.',req.requestId);
+  if(!party||party.verification_status!=='VERIFIED') return sendError(res,409,'VERIFIED_REFUND_BENEFICIARY_REQUIRED','Refund destination beneficiary must be a verified mission party.',req.requestId);
+
+  const {data:destination,error}=await client.from('mission_refund_destinations').insert({
+    mission_id:missionId,beneficiary_subject_id:beneficiarySubjectId,destination_type:destinationType,
+    asset_code:assetCode,provider_code:String(body.provider_code||'').trim()||null,
+    provider_destination_reference:String(body.provider_destination_reference||'').trim()||null,
+    masked_account_reference:String(body.masked_account_reference||'').trim()||null,
+    beneficiary_name:beneficiaryName.slice(0,180),bank_code:String(body.bank_code||'').trim()||null,status:'PENDING',
+    created_by_actor_type:'STRATEGIC_LEAD',created_by_actor_id:req.auth!.userId,
+  }).select('id,mission_id,beneficiary_subject_id,destination_type,asset_code,provider_code,masked_account_reference,beneficiary_name,status,created_at').single();
+  if(error) return sendError(res,503,'REFUND_DESTINATION_CREATE_FAILED','Refund destination could not be registered.',req.requestId);
+  return sendSuccess(res,201,{destination,next_action:'INDEPENDENT_DESTINATION_VERIFICATION_REQUIRED'},req.requestId);
+});
+
+missionIntegrityRouter.post('/refund-destinations/:destinationId/verify', requireIccPermission('REFUND_DESTINATION_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
+    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
+    .eq('is_active',true).is('revoked_at',null).maybeSingle();
+  if(authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
+  if(!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an assigned Strategic Lead may verify an alternate refund destination.',req.requestId);
+  const status=String(req.body?.status||'').toUpperCase();
+  const method=String(req.body?.verification_method||'').toUpperCase();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  if(!['VERIFIED','REJECTED','REVOKED'].includes(status)||!method||!evidenceReference){
+    return sendError(res,400,'REFUND_DESTINATION_REVIEW_INPUT_INVALID','Status, verification method and evidence reference are required.',req.requestId);
+  }
+  const {data,error}=await client.rpc('record_mission_refund_destination_verification',{
+    p_destination_id:req.params.destinationId,p_status:status,p_verification_method:method,
+    p_evidence_reference:evidenceReference,p_actor_type:'STRATEGIC_LEAD',p_actor_id:req.auth!.userId,
+    p_provider_signature_verified:false,
+  });
+  if(error) return sendError(res,409,'REFUND_DESTINATION_VERIFICATION_FAILED','Refund destination could not be verified.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+missionIntegrityRouter.post('/refund-records/:refundId/assign-entitlement', requireIccPermission('REFUND_ASSIGN'), async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
+    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
+    .eq('is_active',true).is('revoked_at',null).maybeSingle();
+  if(authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
+  if(!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an assigned Strategic Lead may assign a refund entitlement.',req.requestId);
+
+  const entitlementId=String(req.body?.entitlement_id||'').trim();
+  if(!entitlementId) return sendError(res,400,'REFUND_ENTITLEMENT_REQUIRED','A verified refund entitlement is required.',req.requestId);
+  const {data:refund,error:refundError}=await client.from('refund_records')
+    .select('id,mission_id,status,entitlement_id,currency').eq('id',req.params.refundId).maybeSingle();
+  if(refundError) return sendError(res,503,'REFUND_RECORD_LOOKUP_FAILED','Refund request could not be loaded.',req.requestId);
+  if(!refund) return sendError(res,404,'REFUND_RECORD_NOT_FOUND','Refund request was not found.',req.requestId);
+  if(refund.entitlement_id) return sendError(res,409,'REFUND_ENTITLEMENT_ALREADY_ASSIGNED','A refund entitlement is already assigned; beneficiary rewrites are not permitted.',req.requestId);
+  if(!['REQUESTED','PENDING'].includes(String(refund.status).toUpperCase())) return sendError(res,409,'REFUND_RECORD_NOT_ASSIGNABLE','Only a pending refund request can receive its initial entitlement.',req.requestId);
+
+  const {data:entitlement,error:entitlementError}=await client.from('mission_refund_entitlements')
+    .select('id,mission_id,entitled_subject_id,refund_destination_id,refund_route_type,status')
+    .eq('id',entitlementId).eq('mission_id',refund.mission_id).maybeSingle();
+  if(entitlementError) return sendError(res,503,'REFUND_ENTITLEMENT_LOOKUP_FAILED','Refund entitlement could not be loaded.',req.requestId);
+  if(!entitlement||entitlement.status!=='VERIFIED') return sendError(res,409,'VERIFIED_REFUND_ENTITLEMENT_REQUIRED','The entitlement must be verified for this mission.',req.requestId);
+  const {data:subject,error:subjectError}=await client.from('identity_subjects')
+    .select('canonical_name').eq('id',entitlement.entitled_subject_id).maybeSingle();
+  if(subjectError||!subject?.canonical_name) return sendError(res,409,'REFUND_BENEFICIARY_IDENTITY_REQUIRED','Refund beneficiary identity is unresolved.',req.requestId);
+
+  let payoutSnapshot:Record<string,unknown>={refund_route_type:entitlement.refund_route_type,beneficiary_subject_id:entitlement.entitled_subject_id,beneficiary_name:subject.canonical_name};
+  if(entitlement.refund_destination_id){
+    const {data:destination,error:destinationError}=await client.from('mission_refund_destinations')
+      .select('id,destination_type,asset_code,provider_code,provider_destination_reference,masked_account_reference,bank_code,status,beneficiary_name')
+      .eq('id',entitlement.refund_destination_id).eq('mission_id',refund.mission_id)
+      .eq('beneficiary_subject_id',entitlement.entitled_subject_id).maybeSingle();
+    if(destinationError||!destination||destination.status!=='VERIFIED') return sendError(res,409,'VERIFIED_REFUND_DESTINATION_REQUIRED','The alternate payout destination is not verified.',req.requestId);
+    if(String(destination.asset_code).toUpperCase()!==String(refund.currency).trim().toUpperCase()) return sendError(res,409,'REFUND_DESTINATION_CURRENCY_MISMATCH','The verified destination asset must match the refund currency; conversion is not enabled in this flow.',req.requestId);
+    payoutSnapshot={refund_route_type:entitlement.refund_route_type,destination_type:destination.destination_type,
+      asset_code:destination.asset_code,provider_code:destination.provider_code,
+      provider_destination_reference:destination.provider_destination_reference,
+      masked_account_reference:destination.masked_account_reference,bank_code:destination.bank_code,
+      beneficiary_subject_id:entitlement.entitled_subject_id,beneficiary_name:destination.beneficiary_name};
+  }
+  const {data:updated,error:updateError}=await client.from('refund_records').update({
+    entitlement_id:entitlement.id,beneficiary_subject_id:entitlement.entitled_subject_id,
+    refund_destination_id:entitlement.refund_destination_id,beneficiary_name:subject.canonical_name,
+    payout_bank_snapshot:payoutSnapshot,updated_at:new Date().toISOString(),
+  }).eq('id',refund.id).is('entitlement_id',null)
+    .select('id,mission_id,status,entitlement_id,beneficiary_subject_id,refund_destination_id').maybeSingle();
+  if(updateError||!updated) return sendError(res,409,'REFUND_ENTITLEMENT_ASSIGNMENT_FAILED','Refund entitlement could not be attached to the request.',req.requestId);
+  return sendSuccess(res,200,updated,req.requestId);
+});
+
+
+missionIntegrityRouter.post('/identity-cases/:caseId/decision', requireIccPermission('IDENTITY_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'IDENTITY_VERIFICATION_UNAVAILABLE','Identity verification database is unavailable.',req.requestId);
+  const status=String(req.body?.status||'').toUpperCase();
+  const decision=String(req.body?.decision||'').toUpperCase();
+  const riskLevel=String(req.body?.risk_level||'UNASSESSED').toUpperCase();
+  const reasonCode=String(req.body?.reason_code||'').trim();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  const expiresAt=String(req.body?.expires_at||'').trim();
+  const allowed=(
+    (status==='VERIFIED'&&decision==='PASS')||
+    (status==='REJECTED'&&decision==='FAIL')||
+    (status==='PENDING_REVIEW'&&['REFER','INCONCLUSIVE'].includes(decision))
+  );
+  if(!allowed||!['UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED'].includes(riskLevel)||
+      !reasonCode||!evidenceReference||
+      (expiresAt&&(!Number.isFinite(new Date(expiresAt).getTime())||new Date(expiresAt).getTime()<=Date.now()))){
+    return sendError(res,400,'IDENTITY_DECISION_INPUT_INVALID','Provide a valid status, decision, risk level, reason, evidence reference and optional future expiry.',req.requestId);
+  }
+  const {data,error}=await client.rpc('record_identity_verification_decision',{
+    p_case_id:req.params.caseId,p_new_status:status,p_decision:decision,p_risk_level:riskLevel,
+    p_provider_decision_code:reasonCode,p_provider_reference:evidenceReference,
+    p_expires_at:expiresAt?new Date(expiresAt).toISOString():null,
+    p_normalized_result:{review_method:'ICC_MANUAL_REVIEW',reason_code:reasonCode},
+    p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'IDENTITY_DECISION_FAILED','Identity verification decision could not be recorded.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+
+missionIntegrityRouter.post('/missions/:missionId/flight-assurance/:pillar/review', requireIccPermission('FLIGHT_ASSURANCE_REVIEW'), requireIccMissionRead, async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'FLIGHT_ASSURANCE_UNAVAILABLE','Flight assurance database is unavailable.',req.requestId);
+  const missionId=String(req.params.missionId||'').trim();
+  const pillar=String(req.params.pillar||'').toUpperCase();
+  const status=String(req.body?.assurance_status||'').toUpperCase();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  const reasonCode=String(req.body?.reason_code||'').trim();
+  if(!missionId||!['AIRCRAFT','PERMIT','SLOT','FUEL','LICENSED_DISPATCHER_ACKNOWLEDGEMENT'].includes(pillar)||
+      !['VERIFIED','FAILED','NOT_APPLICABLE','AT_RISK','OVERDUE','DISPUTED','RECEIVED','PENDING'].includes(status)||
+      !evidenceReference||!reasonCode){
+    return sendError(res,400,'FLIGHT_ASSURANCE_REVIEW_INPUT_INVALID','Provide a supported assurance pillar, status, reason and evidence reference.',req.requestId);
+  }
+  const {data:mission,error:missionError}=await client.from('missions').select('id,operator_id').eq('id',missionId).maybeSingle();
+  if(missionError||!mission?.operator_id) return sendError(res,404,'ASSIGNED_OPERATOR_REQUIRED','Mission must have an assigned operator before flight assurance review.',req.requestId);
+  const {data,error}=await client.rpc('record_mission_flight_assurance',{
+    p_mission_id:missionId,p_operator_id:mission.operator_id,p_pillar:pillar,
+    p_assurance_status:status,p_evidence_type:String(req.body?.evidence_type||'ICC_OPERATIONAL_REVIEW').slice(0,80),
+    p_evidence_reference:evidenceReference,
+    p_evidence_payload:{reason_code:reasonCode,notes:String(req.body?.notes||'').slice(0,1000)},
+    p_source_channel:'ICC',p_source_identity:req.auth!.userId,
+    p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,p_operator_user_id:null,p_valid_until:null,
+  });
+  if(error) return sendError(res,409,'FLIGHT_ASSURANCE_REVIEW_FAILED','Flight assurance review could not be recorded.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+missionIntegrityRouter.get('/missions/:missionId/assessment', requireIccMissionRead, async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const missionId = String(req.params.missionId || '').trim();
+  const { data: mission, error: missionError } = await client.from('missions')
+    .select('id,broker_id').eq('id',missionId).maybeSingle();
+  if (missionError) return sendError(res,503,'MISSION_LOOKUP_FAILED','Mission could not be loaded.',req.requestId);
+  if (!mission) return sendError(res,404,'MISSION_NOT_FOUND','Mission was not found.',req.requestId);
+  const { data: assessment, error: assessmentError } = await client.from('mission_integrity_assessments')
+    .select('mission_id,identity_status,commercial_status,payment_status,aml_status,mcf_status,flight_status,overall_status,decision_code,decision_summary,risk_level,blocked_actions,decision_reasons,ruleset_version,state_version,last_evaluated_at,assessment_dirty')
+    .eq('mission_id',missionId).maybeSingle();
+  if (assessmentError) return sendError(res,503,'MISSION_INTEGRITY_LOOKUP_FAILED','Mission Integrity assessment could not be loaded.',req.requestId);
+  if (!assessment) return sendSuccess(res,200,{mission_id:missionId,assessment:null,assessment_required:true},req.requestId);
+  const financialOnly = Boolean(req.iccStaff?.permissions.includes('MISSION_INTEGRITY_READ_FINANCIAL')) &&
+    !Boolean(req.iccStaff?.permissions.includes('MISSION_INTEGRITY_READ_ALL'));
+  const assignedOnly = Boolean(req.iccStaff?.permissions.includes('MISSION_INTEGRITY_READ_ASSIGNED'));
+  const safeAssessment = financialOnly
+    ? { mission_id:assessment.mission_id,payment_status:assessment.payment_status,mcf_status:assessment.mcf_status,overall_status:assessment.overall_status,decision_code:assessment.decision_code,decision_summary:assessment.decision_summary,risk_level:assessment.risk_level,blocked_actions:assessment.blocked_actions.filter((action:string)=>['PROVIDER_SETTLEMENT','REFUND_DISBURSEMENT','BENEFICIARY_CHANGE'].includes(action)),ruleset_version:assessment.ruleset_version,state_version:assessment.state_version,last_evaluated_at:assessment.last_evaluated_at,assessment_dirty:assessment.assessment_dirty }
+    : assignedOnly
+      ? { mission_id:assessment.mission_id,identity_status:assessment.identity_status,commercial_status:assessment.commercial_status,payment_status:assessment.payment_status,flight_status:assessment.flight_status,overall_status:assessment.overall_status,decision_code:assessment.decision_code,decision_summary:assessment.decision_summary,blocked_actions:assessment.blocked_actions,ruleset_version:assessment.ruleset_version,state_version:assessment.state_version,last_evaluated_at:assessment.last_evaluated_at,assessment_dirty:assessment.assessment_dirty }
+      : assessment;
+  return sendSuccess(res,200,{mission_id:missionId,assessment:safeAssessment},req.requestId);
+});
+
+missionIntegrityRouter.get('/missions/:missionId/events', requireIccMissionRead, async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const missionId = String(req.params.missionId || '').trim();
+  const { data: mission, error: missionError } = await client.from('missions')
+    .select('id').eq('id',missionId).maybeSingle();
+  if (missionError) return sendError(res,503,'MISSION_LOOKUP_FAILED','Mission could not be loaded.',req.requestId);
+  if (!mission) return sendError(res,404,'MISSION_NOT_FOUND','Mission was not found.',req.requestId);
+  const { data: events, error } = await client.from('mission_integrity_events')
+    .select('id,domain,event_type,previous_status,new_status,actor_type,reason_code,created_at,event_payload')
+    .eq('mission_id',missionId).order('created_at',{ascending:false}).limit(200);
+  if (error) return sendError(res,503,'MISSION_INTEGRITY_EVENTS_LOOKUP_FAILED','Mission Integrity history could not be loaded.',req.requestId);
+  const staff = req.iccStaff;
+  const financialOnly = Boolean(staff?.permissions.includes('MISSION_INTEGRITY_READ_FINANCIAL')) &&
+    !Boolean(staff?.permissions.includes('MISSION_INTEGRITY_READ_ALL'));
+  const assignedOnly = Boolean(staff?.permissions.includes('MISSION_INTEGRITY_READ_ASSIGNED'));
+  const visibleEvents = (events || []).filter((event:any) => {
+    if (financialOnly) return ['PAYMENT','MCF'].includes(String(event.domain));
+    if (assignedOnly) return ['COMMERCIAL','FLIGHT'].includes(String(event.domain));
+    return true;
+  }).map((event:any) => ({
+    id:event.id,domain:event.domain,event_type:event.event_type,
+    previous_status:event.previous_status,new_status:event.new_status,
+    actor_type:event.actor_type,reason_code:event.reason_code,created_at:event.created_at,
+  }));
+  return sendSuccess(res,200,{mission_id:missionId,items:visibleEvents},req.requestId);
+});
+
+missionIntegrityRouter.post('/missions/:missionId/assess', requireIccPermission('MISSION_INTEGRITY_ASSESS'), async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const missionId = String(req.params.missionId || '').trim();
+  const { data: mission, error } = await client.from('missions')
+    .select('id,broker_id').eq('id',missionId).maybeSingle();
+  if (error) return sendError(res,503,'MISSION_LOOKUP_FAILED','Mission could not be loaded.',req.requestId);
+  if (!mission) return sendError(res,404,'MISSION_NOT_FOUND','Mission was not found.',req.requestId);
+  try {
+    const assessment = await assessMissionIntegrity({
+      admin:client,
+      missionId,
+      brokerId:String(mission.broker_id || ''),
+      actorId:req.auth!.userId,
+    });
+    return sendSuccess(res,200,assessment,req.requestId);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    return sendError(res,message==='MISSION_NOT_FOUND'?404:409,
+      message==='MISSION_NOT_FOUND'?'MISSION_NOT_FOUND':'MISSION_INTEGRITY_ASSESSMENT_FAILED',
+      message==='MISSION_NOT_FOUND'?'Mission was not found.':'Mission Integrity assessment could not be completed.',req.requestId);
+  }
+});
+
+
+// The legacy Platform Control Desk path remains platform-admin protected by adminRouter middleware.
+adminRouter.use('/mission-integrity', missionIntegrityRouter);
