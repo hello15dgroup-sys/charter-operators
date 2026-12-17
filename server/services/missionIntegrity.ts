@@ -15,7 +15,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     admin.from('mission_party_roles').select('id,party_role,verification_status,subject_id').eq('mission_id',missionId),
     admin.from('identity_verification_cases').select('id,status,decision,risk_level,expires_at,subject_id,created_at').eq('mission_id',missionId),
     admin.from('mission_commercial_engagements').select('id,status,principal_confirmation_status,signatory_authority_status,effective_from,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
-    admin.from('mission_payment_declarations').select('id,declaration_status,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
+    admin.from('mission_payment_declarations').select('id,declaration_status,expected_payer_subject_id,expected_recipient_subject_id,expected_amount,currency_code,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
     admin.from('mission_refund_entitlements').select('id,status,entitled_subject_id,original_payer_subject_id,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
   ]);
   for (const q of [partyQ,caseQ,engagementQ,declarationQ,entitlementQ]) if(q.error) throw q.error;
@@ -47,13 +47,19 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const declaration=rows(declarationQ.data)[0];
   let payment:DomainStatus='NOT_STARTED';
   if(declaration){
-    const {data:evidence,error}=await admin.from('mission_payment_evidence').select('source_type,transaction_status,verification_status,verification_metadata').eq('mission_id',missionId).eq('declaration_id',declaration.id);
+    const {data:evidence,error}=await admin.from('mission_payment_evidence').select('source_type,transaction_status,verification_status,verification_metadata,payer_subject_id,recipient_subject_id,amount,currency_code').eq('mission_id',missionId).eq('declaration_id',declaration.id);
     if(error) throw error;
     const items=rows(evidence);
     const independentlyConfirmed=items.filter(e=>['PROVIDER_CONFIRMED','BANK_EVIDENCE','VIRTUAL_ACCOUNT_COLLECTION','THIRD_PARTY_PROVIDER'].includes(e.source_type)||(e.source_type==='MANUAL_REVIEW'&&e.verification_metadata?.independent_confirmation===true));
+    const payerMatches=independentlyConfirmed.every(e=>e.payer_subject_id===declaration.expected_payer_subject_id);
+    const recipientMatches=!declaration.expected_recipient_subject_id||independentlyConfirmed.every(e=>e.recipient_subject_id===declaration.expected_recipient_subject_id);
+    const currencyMatches=independentlyConfirmed.every(e=>String(e.currency_code||'').toUpperCase()===String(declaration.currency_code||'').toUpperCase());
+    const settledTotal=independentlyConfirmed.filter(e=>e.verification_status==='VERIFIED'&&e.transaction_status==='SETTLED').reduce((sum,e)=>sum+Number(e.amount||0),0);
+    const amountMatches=declaration.expected_amount==null||Math.abs(settledTotal-Number(declaration.expected_amount))<=0.01;
     if(declaration.declaration_status==='REVOKED'||items.some(e=>['REJECTED','REVERSED'].includes(e.verification_status)||e.transaction_status==='REVERSED')) payment='REJECTED';
     else if(declaration.declaration_status==='EXCEPTION'||items.some(e=>e.verification_status==='EXCEPTION'||e.transaction_status==='DISPUTED')) payment='EXCEPTION';
-    else if(declaration.declaration_status==='CONFIRMED'&&independentlyConfirmed.length>0&&independentlyConfirmed.every(e=>e.verification_status==='VERIFIED'&&e.transaction_status==='SETTLED')) payment='VERIFIED';
+    else if(declaration.declaration_status==='CONFIRMED'&&independentlyConfirmed.length>0&&independentlyConfirmed.every(e=>e.verification_status==='VERIFIED'&&e.transaction_status==='SETTLED')&&payerMatches&&recipientMatches&&currencyMatches&&amountMatches) payment='VERIFIED';
+    else if(independentlyConfirmed.length>0&&(!payerMatches||!recipientMatches||!currencyMatches||!amountMatches)) payment='EXCEPTION';
     else payment='PENDING';
   }
 
