@@ -5,6 +5,7 @@ create table if not exists public.mission_aml_transaction_reviews (
   mission_id text not null references public.missions(id),
   payment_evidence_id uuid not null references public.mission_payment_evidence(id),
   status text not null check (status in ('CLEARED','REVIEW_REQUIRED','ESCALATED','CONFIRMED_SUSPICIOUS')),
+  risk_level text not null default 'UNASSESSED' check (risk_level in ('UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED')),
   risk_indicators jsonb not null default '[]'::jsonb,
   reason_code text not null,
   evidence_reference text not null,
@@ -90,6 +91,7 @@ for each row execute function private.record_mission_aml_integrity_event();
 create or replace function public.record_mission_aml_transaction_review(
   p_payment_evidence_id uuid,
   p_status text,
+  p_risk_level text,
   p_risk_indicators jsonb,
   p_reason_code text,
   p_evidence_reference text,
@@ -108,6 +110,9 @@ begin
   if p_status is null or p_status not in ('CLEARED','REVIEW_REQUIRED','ESCALATED','CONFIRMED_SUSPICIOUS') then
     raise exception 'INVALID_AML_TRANSACTION_REVIEW_STATUS';
   end if;
+  if p_risk_level is null or p_risk_level not in ('UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED') then
+    raise exception 'INVALID_AML_TRANSACTION_RISK_LEVEL';
+  end if;
   if nullif(btrim(p_evidence_reference),'') is null or nullif(btrim(p_reason_code),'') is null then
     raise exception 'AML_REVIEW_EVIDENCE_AND_REASON_REQUIRED';
   end if;
@@ -117,9 +122,9 @@ begin
   end if;
 
   insert into public.mission_aml_transaction_reviews
-    (mission_id,payment_evidence_id,status,risk_indicators,reason_code,evidence_reference,reviewed_by_actor_type,reviewed_by_actor_id)
+    (mission_id,payment_evidence_id,status,risk_level,risk_indicators,reason_code,evidence_reference,reviewed_by_actor_type,reviewed_by_actor_id)
   values
-    (v_evidence.mission_id,p_payment_evidence_id,p_status,coalesce(p_risk_indicators,'[]'::jsonb),
+    (v_evidence.mission_id,p_payment_evidence_id,p_status,p_risk_level,coalesce(p_risk_indicators,'[]'::jsonb),
      p_reason_code,p_evidence_reference,p_actor_type,p_actor_id)
   returning id into v_review_id;
 
@@ -141,5 +146,5 @@ begin
   return jsonb_build_object('success',true,'review_id',v_review_id,'status',p_status);
 end;
 $function$;
-revoke all on function public.record_mission_aml_transaction_review(uuid,text,jsonb,text,text,text,text) from public,anon,authenticated;
+revoke all on function public.record_mission_aml_transaction_review(uuid,text,text,jsonb,text,text,text,text) from public,anon,authenticated;
 grant execute on function public.record_mission_aml_transaction_review(uuid,text,jsonb,text,text,text,text) to service_role;
