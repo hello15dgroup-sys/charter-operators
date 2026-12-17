@@ -18,6 +18,7 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
   const keys: Array<keyof OccWorkerEnv> = [
     'NODE_ENV',
     'APP_URL',
+    'MTLEG_PUBLIC_URL',
     'SUPABASE_URL',
     'SUPABASE_STORAGE_BUCKET',
     'VITE_SUPABASE_URL',
