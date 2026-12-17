@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { resolveAmlTransactionOutcome, resolveCoreIdentityOutcome, resolvePayerOwnershipOutcome, resolveAmlScreeningOutcome, resolveOverallRiskLevel } from './missionIntegrity.ts';
+import { resolveAmlTransactionOutcome, resolveCoreIdentityOutcome, resolvePayerOwnershipOutcome, resolveAmlScreeningOutcome, resolveOverallRiskLevel, hasVerifiedRefundEntitlementBasis } from './missionIntegrity.ts';
 
 describe('AML transaction integrity decision', () => {
   test('does not allow a cleared reviewer decision to override a suspicious raw observation', () => {
@@ -157,5 +157,46 @@ describe('AML screening and aggregate risk decision', () => {
     expect(resolveOverallRiskLevel(['UNASSESSED'])).toBe('UNASSESSED');
     expect(resolveOverallRiskLevel(['LOW', 'MEDIUM'])).toBe('MEDIUM');
     expect(resolveOverallRiskLevel(['LOW', 'PROHIBITED'])).toBe('PROHIBITED');
+  });
+});
+
+
+describe('MCF refund entitlement basis decision', () => {
+  test('requires original funding evidence for original-source entitlement', () => {
+    expect(hasVerifiedRefundEntitlementBasis({
+      basis_type: 'ORIGINAL_FUNDING_SOURCE',
+      basis_evidence_id: 'payment-evidence-1',
+    })).toBe(true);
+    expect(hasVerifiedRefundEntitlementBasis({
+      basis_type: 'ORIGINAL_FUNDING_SOURCE',
+      authority_evidence_reference: 'authority-ref',
+    })).toBe(false);
+  });
+
+  test('requires a verified engagement for commercial-agreement entitlement', () => {
+    expect(hasVerifiedRefundEntitlementBasis({
+      basis_type: 'COMMERCIAL_AGREEMENT',
+      basis_engagement_id: 'engagement-1',
+    })).toBe(true);
+    expect(hasVerifiedRefundEntitlementBasis({
+      basis_type: 'COMMERCIAL_AGREEMENT',
+      authority_evidence_reference: 'authority-ref',
+    })).toBe(false);
+  });
+
+  test('accepts documented principal, third-party and strategic authority bases', () => {
+    for (const basis_type of ['PRINCIPAL_INSTRUCTION','THIRD_PARTY_AUTHORITY','STRATEGIC_AUTHORITY_DECISION']) {
+      expect(hasVerifiedRefundEntitlementBasis({
+        basis_type,
+        authority_evidence_reference: 'independently-verified-authority-reference',
+      })).toBe(true);
+    }
+  });
+
+  test('does not accept an authority basis without its evidence reference', () => {
+    expect(hasVerifiedRefundEntitlementBasis({
+      basis_type: 'THIRD_PARTY_AUTHORITY',
+      authority_evidence_reference: ' ',
+    })).toBe(false);
   });
 });
