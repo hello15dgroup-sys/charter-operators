@@ -52,6 +52,14 @@ begin
      nullif(left(p_provider_reference,160),''),coalesce(p_normalized_result,'{}'::jsonb),v_version)
   returning id into v_case_id;
 
+  insert into public.mission_aml_audit_events
+    (mission_id,screening_case_id,event_type,actor_type,actor_id,new_status,reason_code,event_metadata)
+  values
+    (p_mission_id,v_case_id,'SCREENING_CASE_CREATED','ICC_COMPLIANCE',p_actor_id,p_initial_status,
+     'MISSION_AML_SCREENING_CASE_CREATED',
+     jsonb_build_object('subject_id',p_subject_id,'screening_type',p_screening_type,
+       'screening_version',v_version,'provider_id',p_provider_id,'provider_reference',p_provider_reference));
+
   return jsonb_build_object('success',true,'case_id',v_case_id,'screening_version',v_version,
     'screening_type',p_screening_type,'status',p_initial_status);
 end;
