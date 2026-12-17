@@ -1230,6 +1230,31 @@ operatorRouter.get('/me', async (req: AuthenticatedRequest, res) => {
     return;
   }
   const org = store.organisations.find((o) => o.id === auth.organisationId);
+  let academyStatus: string | null = null;
+  let academyScore: number | null = null;
+  let academyCompletedAt: string | null = null;
+  if (auth.ormOperatorUuid) {
+    const academyClient = getSupabaseAdmin();
+    if (!academyClient) {
+      sendError(res, 503, 'ACADEMY_STATUS_UNAVAILABLE', 'Operator Academy verification status is unavailable. Please retry.', req.requestId);
+      return;
+    }
+    const [{ data: academyOrg, error: academyOrgError }, { data: academyOperator, error: academyOperatorError }] = await Promise.all([
+      academyClient.from('organisations').select('orm_operator_id').eq('id', auth.organisationId).maybeSingle(),
+      academyClient.from('operators').select('academic_status,academic_score,academic_completed_at').eq('id', auth.ormOperatorUuid).maybeSingle(),
+    ]);
+    if (academyOrgError || academyOperatorError) {
+      sendError(res, 503, 'ACADEMY_STATUS_UNAVAILABLE', 'Operator Academy verification status could not be loaded.', req.requestId);
+      return;
+    }
+    if (!academyOrg || academyOrg.orm_operator_id !== auth.ormOperatorUuid || !academyOperator) {
+      sendError(res, 409, 'ORM_IDENTITY_LINK_MISMATCH', 'The organisation is not securely linked to its permanent ORM operator identity. Contact 15D Operations.', req.requestId);
+      return;
+    }
+    academyStatus = String(academyOperator.academic_status || 'NOT_STARTED');
+    academyScore = academyOperator.academic_score === null ? null : Number(academyOperator.academic_score);
+    academyCompletedAt = academyOperator.academic_completed_at ? String(academyOperator.academic_completed_at) : null;
+  }
   const passwordConfigured = user.password_configured === true || (user.password_configured !== false && user.auth_source !== 'ACCESS_CODE');
   let mfaEnabled = false;
   try {
@@ -1244,6 +1269,10 @@ operatorRouter.get('/me', async (req: AuthenticatedRequest, res) => {
     orm_operator_uuid: auth.ormOperatorUuid || null,
     orm_operator_code: auth.ormOperatorCode || null,
     orm_identity_linked: Boolean(auth.ormOperatorUuid),
+    academy_required: Boolean(auth.ormOperatorUuid && academyStatus !== 'PASSED'),
+    academy_status: academyStatus,
+    academic_score: academyScore,
+    academy_completed_at: academyCompletedAt,
     organisation_name: org?.legal_name || '15D Wings™ Operations Control',
     email: user.email, onboarding_email: user.onboarding_email || null,
     password_configured: passwordConfigured, full_name: user.full_name,
@@ -2079,6 +2108,131 @@ operatorRouter.post('/personnel', (req: AuthenticatedRequest, res) => {
   };
   store.personnel.push(person);
   sendSuccess(res, 201, { ...person, ...computeCrewCredentialState(person) }, req.requestId);
+});
+
+// ============================================================================
+// 4.1 OPERATOR ACADEMY — SERVER-GRADED, ORM-LINKED ASSESSMENT
+// ============================================================================
+const OPERATOR_ACADEMY_ASSESSMENT_VERSION = '15D-OPERATOR-ACADEMY-2026.1';
+const OPERATOR_ACADEMY_PASS_SCORE = 80;
+const OPERATOR_ACADEMY_QUESTIONS = [
+  { id: 'funded-invitation', q: 'What does a funded mission invitation mean?', options: ['The aircraft is already cleared to depart.', 'The applicable mission funding requirement has been satisfied before the operator invitation.', 'Every extra expense is automatically approved.'], correct: 1, explain: 'Funding establishes the commercial foundation. It does not replace readiness, permits or operational approval.' },
+  { id: 'payout-security', q: 'Does 100% payout security mean the entire payout is immediately withdrawable?', options: ['Yes, always.', 'No. Release follows the applicable milestones and conditions.', 'Only if the operator is primary in ORM.'], correct: 1, explain: 'Secured allocation and withdrawable balance are separate financial states.' },
+  { id: 'sub72-workflow', q: 'What is the key difference between a Standard and Sub-72 mission?', options: ['Sub-72 removes technical checks.', 'Sub-72 uses the same core workflow with a compressed timeline.', 'Sub-72 is always an empty leg.'], correct: 1, explain: 'Urgency compresses the clock; it does not waive readiness gates.' },
+  { id: 'technical-hard-stop', q: 'A mission-intelligence check identifies a mission-critical maintenance incompatibility. What should happen?', options: ['Proceed and upload a permit later.', 'Treat it as a hard stop for that aircraft and consider a suitable alternative.', 'Ignore it if the client has paid.'], correct: 1, explain: 'Funding cannot make an aircraft technically suitable.' },
+  { id: 'orm-rotation', q: 'Can an operator be primary for one mission and secondary or shadow for another?', options: ['Yes. ORM roles are mission-specific and rotate.', 'No. Primary status is permanent.', 'Only after changing organisation.'], correct: 0, explain: 'There is no permanent primary position.' },
+  { id: 'sky-party', q: 'What does Sky Party permit?', options: ['Unrestricted party behaviour.', 'A curated social-networking experience subject to aircraft, crew and safety rules.', 'An exemption from operator policies.'], correct: 1, explain: 'It is a name for a controlled social experience, not a safety exemption.' },
+] as const;
+
+operatorRouter.get('/academy/assessment', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!auth.ormOperatorUuid) {
+    sendError(res, 409, 'ORM_OPERATOR_LINK_REQUIRED', 'A permanent ORM operator identity must be linked before Academy verification can be completed.', req.requestId);
+    return;
+  }
+  const client = getSupabaseAdmin();
+  if (!client) {
+    sendError(res, 503, 'ACADEMY_UNAVAILABLE', 'Operator Academy service is unavailable. Please retry.', req.requestId);
+    return;
+  }
+  const [{ data: org, error: orgError }, { data: operator, error: operatorError }, { data: attempts, error: attemptsError }] = await Promise.all([
+    client.from('organisations').select('orm_operator_id').eq('id', auth.organisationId).maybeSingle(),
+    client.from('operators').select('academic_status,academic_score,academic_completed_at,academic_assessment_version,integrity_index,score_band').eq('id', auth.ormOperatorUuid).maybeSingle(),
+    client.from('operator_academy_assessment_attempts').select('attempt_number,score,passed,created_at').eq('operator_id', auth.ormOperatorUuid).eq('assessment_version', OPERATOR_ACADEMY_ASSESSMENT_VERSION).order('attempt_number', { ascending: false }).limit(1),
+  ]);
+  if (orgError || operatorError || attemptsError) {
+    sendError(res, 503, 'ACADEMY_UNAVAILABLE', 'Operator Academy status could not be loaded.', req.requestId);
+    return;
+  }
+  if (!org || org.orm_operator_id !== auth.ormOperatorUuid || !operator) {
+    sendError(res, 409, 'ORM_IDENTITY_LINK_MISMATCH', 'The organisation is not securely linked to its permanent ORM operator identity.', req.requestId);
+    return;
+  }
+  const latestAttempt = attempts?.[0] || null;
+  sendSuccess(res, 200, {
+    assessment_version: OPERATOR_ACADEMY_ASSESSMENT_VERSION,
+    pass_score: OPERATOR_ACADEMY_PASS_SCORE,
+    required: operator.academic_status !== 'PASSED',
+    status: operator.academic_status || 'NOT_STARTED',
+    academic_score: operator.academic_score,
+    completed_at: operator.academic_completed_at,
+    oii_score: operator.integrity_index,
+    oii_band: operator.score_band,
+    latest_attempt: latestAttempt,
+    questions: OPERATOR_ACADEMY_QUESTIONS.map(({ id, q, options }) => ({ id, question: q, options })),
+  }, req.requestId);
+});
+
+operatorRouter.post('/academy/assessment/submit', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!auth.ormOperatorUuid) {
+    sendError(res, 409, 'ORM_OPERATOR_LINK_REQUIRED', 'A permanent ORM operator identity must be linked before Academy verification can be completed.', req.requestId);
+    return;
+  }
+  const client = getSupabaseAdmin();
+  if (!client) {
+    sendError(res, 503, 'ACADEMY_UNAVAILABLE', 'Operator Academy service is unavailable. Please retry.', req.requestId);
+    return;
+  }
+  const answers = req.body?.answers;
+  const idempotencyKey = String(req.headers['idempotency-key'] || req.body?.idempotency_key || '').trim();
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers) || idempotencyKey.length < 12 || idempotencyKey.length > 128) {
+    sendError(res, 400, 'INVALID_ACADEMY_SUBMISSION', 'Submit one answer for every question with a valid idempotency key.', req.requestId);
+    return;
+  }
+  const answerIds = Object.keys(answers);
+  const expectedIds = OPERATOR_ACADEMY_QUESTIONS.map((question) => question.id);
+  if (answerIds.length !== expectedIds.length || expectedIds.some((id) => !Object.prototype.hasOwnProperty.call(answers, id))) {
+    sendError(res, 422, 'ACADEMY_ANSWERS_INCOMPLETE', 'Answer every Academy assessment question before submitting.', req.requestId);
+    return;
+  }
+  const submittedAnswers: Array<{ question_id: string; selected_option_index: number }> = [];
+  let correctCount = 0;
+  for (const question of OPERATOR_ACADEMY_QUESTIONS) {
+    const selected = answers[question.id];
+    if (!Number.isInteger(selected) || selected < 0 || selected >= question.options.length) {
+      sendError(res, 422, 'ACADEMY_ANSWER_INVALID', 'One or more selected answers are invalid.', req.requestId);
+      return;
+    }
+    submittedAnswers.push({ question_id: question.id, selected_option_index: selected });
+    if (selected === question.correct) correctCount += 1;
+  }
+  const questionCount = OPERATOR_ACADEMY_QUESTIONS.length;
+  const score = Math.round((correctCount * 100) / questionCount);
+  const passed = score >= OPERATOR_ACADEMY_PASS_SCORE;
+  const { data, error } = await client.rpc('record_operator_academy_assessment_attempt', {
+    p_operator_id: auth.ormOperatorUuid,
+    p_organisation_id: auth.organisationId,
+    p_user_id: auth.userId,
+    p_assessment_version: OPERATOR_ACADEMY_ASSESSMENT_VERSION,
+    p_question_count: questionCount,
+    p_correct_answers: correctCount,
+    p_score: score,
+    p_passed: passed,
+    p_answers: submittedAnswers,
+    p_idempotency_key: idempotencyKey,
+  });
+  if (error) {
+    console.error('[15D OCC] Academy assessment submission failed.', { code: error.code, message: error.message.slice(0, 200) });
+    sendError(res, 503, 'ACADEMY_SUBMISSION_FAILED', 'Your assessment could not be recorded. No completion has been assumed. Please retry.', req.requestId);
+    return;
+  }
+  const result = data as Record<string, unknown>;
+  const alreadyPassed = result.status === 'ALREADY_PASSED';
+  sendSuccess(res, 200, {
+    ...result,
+    passed: alreadyPassed || Boolean(result.passed),
+    feedback: OPERATOR_ACADEMY_QUESTIONS.map((question) => {
+      const selected = answers[question.id] as number;
+      return {
+        question_id: question.id,
+        selected_option_index: selected,
+        correct_option_index: question.correct,
+        correct: selected === question.correct,
+        explanation: question.explain,
+      };
+    }),
+  }, req.requestId);
 });
 
 // ============================================================================
