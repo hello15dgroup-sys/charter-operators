@@ -183,8 +183,6 @@ export const HelpSupportView: React.FC<{
     return haystack.includes(query.trim().toLowerCase());
   }), [query]);
   const current = articles.find((article) => article.id === activeArticle) || articles[0];
-  const score = quiz.reduce((total, item, index) => total + (answers[index] === item.correct ? 1 : 0), 0);
-  const allAnswered = quiz.every((_, index) => answers[index] !== undefined);
 
   return (
     <div className="min-h-screen -m-4 sm:-m-6 lg:-m-8 bg-white text-slate-900 p-4 sm:p-6 lg:p-8" style={{ fontFamily: 'Lexend, sans-serif' }}>
