@@ -163,6 +163,7 @@ declare
   v_version integer;
   v_assurance_id uuid;
   v_crew jsonb;
+  v_crew_status text;
   v_person_id text;
 begin
   if coalesce(auth.jwt()->>'role','')<>'service_role' and current_user<>'postgres' then raise exception 'SERVICE_ROLE_REQUIRED'; end if;
@@ -203,10 +204,10 @@ begin
       where l.organisation_id=p_operator_id and l.operator_user_id=p_operator_user_id
         and l.personnel_id=p_actor_id and l.status='ACTIVE'
     ) or not exists(select 1 from public.organisation_memberships m where m.user_id=p_operator_user_id and m.organisation_id=p_operator_id and m.status='ACTIVE') then raise exception 'PIC_AUTHENTICATED_PERSONNEL_LINK_REQUIRED'; end if;
-    select evidence_payload,assurance_status into v_crew,v_person.status from public.mission_operator_assurance
+    select evidence_payload,assurance_status into v_crew,v_crew_status from public.mission_operator_assurance
     where mission_id=p_mission_id and operator_id=p_operator_id and pillar='CREW'
     order by version desc limit 1;
-    if v_crew is null or v_person.status<>'VERIFIED' or v_crew->>'pic_personnel_id' is distinct from p_actor_id then
+    if v_crew is null or v_crew_status<>'VERIFIED' or v_crew->>'pic_personnel_id' is distinct from p_actor_id then
       raise exception 'PIC_NOT_ASSIGNED_TO_MISSION_CREW';
     end if;
     if p_pillar='PIC_ACKNOWLEDGEMENT' and p_assurance_status<>'VERIFIED' then raise exception 'PIC_ACKNOWLEDGEMENT_MUST_BE_VERIFIED'; end if;
@@ -222,7 +223,7 @@ begin
       select 1 from public.operator_personnel_auth_links l
       where l.organisation_id=p_operator_id and l.operator_user_id=p_operator_user_id
         and l.personnel_id=p_actor_id and l.status='ACTIVE'
-    ) then raise exception 'VERIFIED_DISPATCHER_PERSONNEL_LINK_REQUIRED'; end if;
+    ) or not exists(select 1 from public.organisation_memberships m where m.user_id=p_operator_user_id and m.organisation_id=p_operator_id and m.status='ACTIVE') then raise exception 'VERIFIED_DISPATCHER_PERSONNEL_LINK_REQUIRED'; end if;
   elsif p_pillar='CREW' then
     if p_actor_type not in ('OPERATOR','ICC_COMPLIANCE') then raise exception 'CREW_MANIFEST_REVIEW_AUTHORITY_REQUIRED'; end if;
     if jsonb_typeof(p_evidence_payload->'crew_personnel_ids')<>'array'
