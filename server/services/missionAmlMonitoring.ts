@@ -58,8 +58,7 @@ async function updatePendingCaseProvider(
   item:ScreeningCase,
   providerId:string,
   reference:string,
-  actorId:string,
-):Promise<ScreeningCase>{
+ ):Promise<ScreeningCase>{
   const {data,error}=await admin.from('mission_aml_screening_cases')
     .update({provider_id:providerId,provider_reference:reference,updated_at:new Date().toISOString()})
     .eq('id',item.id).eq('status','PENDING')
@@ -173,13 +172,15 @@ export async function runMissionAmlScreenings(
       }
 
       if(screeningType==='BENEFICIAL_OWNERSHIP'){
-        if(!current||current.status!=='PENDING'){
-          current=await createCase(admin,{
-            missionId,subjectId:subject.id,screeningType,providerId:null,providerReference:null,
-            initialStatus:'REVIEW_REQUIRED',
-            normalizedResult:{reason_code:'BENEFICIAL_OWNER_DISCLOSURE_AND_VERIFICATION_REQUIRED',manual_review_required:true},
-            actorId:options.actorId,
-          });
+        if(!current||!['REVIEW_REQUIRED','CONFIRMED_MATCH'].includes(current.status)){
+          if(!current||current.status!=='PENDING'){
+            current=await createCase(admin,{
+              missionId,subjectId:subject.id,screeningType,providerId:null,providerReference:null,
+              initialStatus:'REVIEW_REQUIRED',
+              normalizedResult:{reason_code:'BENEFICIAL_OWNER_DISCLOSURE_AND_VERIFICATION_REQUIRED',manual_review_required:true},
+              actorId:options.actorId,
+            });
+          }
           await recordDecision(admin,{
             caseId:current.id,status:'REVIEW_REQUIRED',riskLevel:'UNASSESSED',
             decisionCode:'BENEFICIAL_OWNER_DISCLOSURE_AND_VERIFICATION_REQUIRED',providerReference:null,
@@ -205,7 +206,7 @@ export async function runMissionAmlScreenings(
       if(capabilityReady&&party.verification_status==='VERIFIED'){
         reference=reference||current.provider_reference||providerReference();
         if(current.provider_id!==provider.id||current.provider_reference!==reference){
-          current=await updatePendingCaseProvider(admin,current,provider.id,reference,options.actorId);
+          current=await updatePendingCaseProvider(admin,current,provider.id,reference);
         }
         needsProviderRun.push(screeningType);
       }
@@ -260,15 +261,21 @@ export async function runMissionAmlScreenings(
     } else {
       outcomes.push({
         subject_id:subject.id,
-        status:party.verification_status==='VERIFIED'?(eligibleForProvider?'NO_SCREENING_REQUIRED':'PROVIDER_CONFIGURATION_REQUIRED'):'IDENTITY_VERIFICATION_REQUIRED',
+        status:party.verification_status!=='VERIFIED'?'IDENTITY_VERIFICATION_REQUIRED':
+          !eligibleForProvider?'PROVIDER_CONFIGURATION_REQUIRED':'SCREENINGS_ALREADY_CURRENT_OR_AWAITING_REVIEW',
         screening_types:requiredTypes,
+        cases:[...casesForSubject.entries()].map(([screening_type,item])=>({screening_type,case_id:item.id,status:item.status,screening_version:item.screening_version})),
       });
     }
   }
 
+  const providerReadyForAnyParty=selectedParties.some(party=>{
+    const subject=subjectById.get(party.subject_id);
+    return Boolean(subject&&provider&&provider.provider_status==='ACTIVE'&&provider.environment===environment&&
+      capabilityIsActive(providerCapabilityRows,subject.country_code,now)&&endpoint&&appId&&apiKey);
+  });
   return {
-    success:true,mission_id:missionId,provider:'DOJAH',provider_ready:Boolean(provider&&provider.provider_status==='ACTIVE'&&
-      capabilityIsActive(providerCapabilityRows,'NG',now)&&endpoint&&appId&&apiKey),
+    success:true,mission_id:missionId,provider:'DOJAH',provider_ready:providerReadyForAnyParty,
     screening_validity_days:validityDays,subjects:outcomes,
   };
 }
