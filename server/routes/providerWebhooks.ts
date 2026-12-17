@@ -12,6 +12,8 @@ providerWebhookRouter.post('/dojah/kyc',express.raw({type:'application/json',lim
   const rawBody=Buffer.isBuffer(req.body)?req.body:Buffer.alloc(0);
   if(rawBody.length===0) return reply(res,400,{success:false,error:'WEBHOOK_BODY_REQUIRED'});
 
+  const runtimeEnvironment=String(process.env.DOJAH_ENVIRONMENT||'').trim().toUpperCase();
+  if(!['SANDBOX','PRODUCTION'].includes(runtimeEnvironment)) return reply(res,503,{success:false,error:'DOJAH_ENVIRONMENT_NOT_CONFIGURED'});
   const secret=String(process.env.DOJAH_KYC_WEBHOOK_SECRET||'').trim();
   if(!secret) return reply(res,503,{success:false,error:'DOJAH_KYC_WEBHOOK_NOT_CONFIGURED'});
   const signature=String(req.headers['x-dojah-signature']||'');
@@ -44,10 +46,13 @@ providerWebhookRouter.post('/dojah/kyc',express.raw({type:'application/json',lim
 
   try {
     const {data:provider,error:providerError}=await admin.from('verification_providers')
-      .select('id,provider_status,environment').eq('provider_code','DOJAH').maybeSingle();
+      .select('id,provider_status,environment,adapter_key').eq('provider_code','DOJAH').maybeSingle();
     if(providerError) throw providerError;
-    if(!provider||provider.provider_status!=='ACTIVE') {
+    if(!provider||provider.provider_status!=='ACTIVE'||provider.adapter_key!=='DOJAH_EASYONBOARD') {
       return reply(res,503,{success:false,error:'DOJAH_PROVIDER_NOT_ACTIVE'});
+    }
+    if(String(provider.environment||'').toUpperCase()!==runtimeEnvironment) {
+      return reply(res,503,{success:false,error:'DOJAH_ENVIRONMENT_MISMATCH'});
     }
 
     const {data:existing,error:existingError}=await admin.from('identity_verification_provider_events')
