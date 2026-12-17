@@ -393,7 +393,7 @@ export default function App() {
         return;
       }
       setMe(meRes);
-      setActiveTab(meRes.academy_required ? 'help' : 'overview');
+      setActiveTab(meRes.sle_required ? 'compliance' : meRes.academy_required ? 'help' : 'overview');
       await loadAllOperatorData(meRes);
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Unable to initialize your session.';
@@ -489,6 +489,7 @@ export default function App() {
               return;
             }
             setMe(meRes);
+            setActiveTab(meRes.sle_required ? 'compliance' : meRes.academy_required ? 'help' : 'overview');
             await loadAllOperatorData(meRes);
             return;
           } catch (err) {
@@ -802,6 +803,16 @@ export default function App() {
           </div>
         </header>
 
+        {me.sle_required && (
+          <div className="mx-6 mt-5 rounded-xl border border-amber-300/25 bg-[#17150F] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-[10px] font-semibold tracking-widest text-amber-200">COMPLIANCE ACTION REQUIRED</div>
+              <p className="text-xs text-[#D0C8B4] mt-1">Your organisation must review and sign the current Operator Service Level Engagement before ORM eligibility can be confirmed.</p>
+            </div>
+            <button type="button" onClick={() => setActiveTab('compliance')} className="rounded-lg border border-amber-200/30 px-3 py-2 text-xs text-amber-100 hover:bg-amber-200/10">Review and sign SLE</button>
+          </div>
+        )}
+
         <main className="p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto flex-1">
           {me.academy_required && (
             <section className="mb-6 rounded-xl border border-amber-300/40 bg-amber-400/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4" role="status" aria-live="polite">
@@ -940,6 +951,10 @@ export default function App() {
               organisationName={organisation.legal_name || organisation.trading_name}
               signerName={me.full_name}
               signerEmail={me.email}
+              onSleAccepted={() => {
+                setMe((previous) => previous ? { ...previous, sle_required: false } : previous);
+                showToast('SLE Signed', 'The signed Operator SLE has been recorded against your operator identity.', 'emerald');
+              }}
               onboarding={onboarding}
               requirements={requirements}
               documents={documents}
