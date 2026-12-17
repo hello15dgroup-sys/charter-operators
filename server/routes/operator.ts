@@ -442,7 +442,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
       String(existingIdentity.account_status || '') === 'EMAIL_VERIFICATION_PENDING';
     if (!canResumeSamePendingClaim) {
       if (!existingIdentity.email_verified && String(existingIdentity.account_status || '') === 'EMAIL_VERIFICATION_PENDING') {
-        sendError(res, 409, 'EMAIL_VERIFICATION_PENDING', 'Your account is already created and waiting for email verification. Enter your verification code or request a new email.');
+        sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'Your access-code registration is already complete. Sign in with your password or use Forgot Password.');
         return;
       }
       sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'An account already exists for this email. Please use Password Sign In or Forgot Password.');
