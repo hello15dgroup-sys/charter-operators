@@ -19,6 +19,7 @@ import { listSupabaseOperatorAccessCodes } from '../services/operatorAccessCodes
 import { classifyRoute, resolveAirportByCode } from '../services/airfields.ts';
 import { computeReadinessAndEligibility } from '../stateEngine.ts';
 import { assessMissionIntegrity } from '../services/missionIntegrity.ts';
+import { isTreasuryMcfAuthority } from '../services/mcfAuthority.ts';
 import { requireIccMissionRead, requireIccPermission } from '../iccAuth.ts';
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 
@@ -1121,7 +1122,7 @@ missionIntegrityRouter.post('/payment-declarations/:declarationId/confirm', requ
 missionIntegrityRouter.post('/refund-entitlements', requireIccPermission('REFUND_ENTITLEMENT_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
   if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
-  if (req.iccStaff?.role !== 'treasury') return sendError(res,403,'TREASURY_ROLE_REQUIRED','Refund entitlement management is restricted to the ICC Treasury role.',req.requestId);
+  if (!isTreasuryMcfAuthority(req.iccStaff?.role)) return sendError(res,403,'TREASURY_ROLE_REQUIRED','Refund entitlement management is restricted to the ICC Treasury role.',req.requestId);
 
   const body = req.body || {};
   const required = ['mission_id','principal_subject_id','original_payer_subject_id','entitled_subject_id','basis_type','refund_route_type','verification_reason'];
@@ -1341,7 +1342,7 @@ missionIntegrityRouter.post('/payment-evidence/:evidenceId/verify-bank-evidence'
 missionIntegrityRouter.post('/refund-destinations', requireIccPermission('REFUND_DESTINATION_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
-  if(req.iccStaff?.role!=='treasury') return sendError(res,403,'TREASURY_ROLE_REQUIRED','Refund destination management is restricted to the ICC Treasury role.',req.requestId);
+  if(!isTreasuryMcfAuthority(req.iccStaff?.role)) return sendError(res,403,'TREASURY_ROLE_REQUIRED','Refund destination management is restricted to the ICC Treasury role.',req.requestId);
 
   const body=req.body||{};
   const missionId=String(body.mission_id||'').trim();
