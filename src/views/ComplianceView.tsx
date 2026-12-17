@@ -360,6 +360,12 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
 
                     <div className="flex flex-wrap items-center gap-3 shrink-0">
                       <AuthoritativeStateText status={env.status} />
+                      {doc.latest_intelligence?.extraction_status === 'FAILED' &&
+                        doc.latest_intelligence.persistence_status === 'PERSISTED' && (
+                          <span className="text-[10px] text-amber-200 border border-amber-400/25 rounded-full px-2 py-1">
+                            ICC manual review
+                          </span>
+                        )}
                       <LiquidGlassButton
                         statusContext={env.status}
                         disabled={!allowReplace}
