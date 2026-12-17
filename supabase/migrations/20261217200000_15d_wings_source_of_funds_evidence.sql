@@ -49,6 +49,9 @@ begin
   if p_status is null or p_status not in ('VERIFIED','EXCEPTION','REJECTED') then
     raise exception 'INVALID_SOURCE_OF_FUNDS_REVIEW_STATUS';
   end if;
+  if p_actor_type is null or p_actor_type not in ('ICC_COMPLIANCE','SYSTEM') then
+    raise exception 'SOURCE_OF_FUNDS_REVIEW_AUTHORITY_REQUIRED';
+  end if;
   if nullif(btrim(p_reason_code),'') is null or nullif(btrim(p_evidence_reference),'') is null then
     raise exception 'SOURCE_OF_FUNDS_REVIEW_EVIDENCE_REQUIRED';
   end if;
@@ -67,6 +70,8 @@ begin
 
   if v_source.payer_subject_id is distinct from v_declaration.expected_payer_subject_id
      or v_source.recipient_subject_id is distinct from coalesce(v_declaration.expected_remitter_subject_id,v_declaration.expected_payer_subject_id)
+     or not exists(select 1 from public.mission_party_roles where mission_id=v_source.mission_id and subject_id=v_source.payer_subject_id and verification_status='VERIFIED')
+     or not exists(select 1 from public.mission_party_roles where mission_id=v_source.mission_id and subject_id=v_source.recipient_subject_id and verification_status='VERIFIED')
      or abs(v_source.amount-v_payment.amount)>0.01
      or upper(v_source.currency_code)<>upper(v_payment.currency_code) then
     raise exception 'SOURCE_OF_FUNDS_PARTY_OR_AMOUNT_MISMATCH';
