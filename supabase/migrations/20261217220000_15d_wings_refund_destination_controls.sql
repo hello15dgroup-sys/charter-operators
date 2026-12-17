@@ -15,6 +15,8 @@ create table if not exists public.mission_refund_destinations (
   verification_evidence_reference text,
   verified_by_actor_type text,
   verified_by_actor_id text,
+  created_by_actor_type text,
+  created_by_actor_id text,
   verified_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -57,7 +59,7 @@ begin
   values
     (new.mission_id,new.id,'REFUND_DESTINATION_'||lower(tg_op),
      case when tg_op='UPDATE' then old.status else null end,new.status,
-     coalesce(new.verified_by_actor_type,'SYSTEM'),new.verified_by_actor_id,
+     coalesce(new.verified_by_actor_type,new.created_by_actor_type,'SYSTEM'),coalesce(new.verified_by_actor_id,new.created_by_actor_id),
      coalesce(new.verification_method,'DESTINATION_CREATED'),new.verification_evidence_reference);
   insert into public.mission_integrity_events
     (mission_id,domain,event_type,previous_status,new_status,actor_type,actor_id,reason_code,event_payload)
@@ -204,3 +206,11 @@ end;
 $function$;
 revoke all on function public.record_mission_refund_entitlement(text,uuid,uuid,uuid,text,uuid,uuid,uuid,text,text,text,text,text,uuid) from public,anon,authenticated;
 grant execute on function public.record_mission_refund_entitlement(text,uuid,uuid,uuid,text,uuid,uuid,uuid,text,text,text,text,text,uuid) to service_role;
+
+create or replace function private.reject_refund_destination_audit_mutation()
+returns trigger language plpgsql set search_path=pg_catalog
+as $function$ begin raise exception 'REFUND_DESTINATION_AUDIT_APPEND_ONLY'; end; $function$;
+drop trigger if exists trg_refund_destination_audit_immutable on public.mission_refund_destination_audit_events;
+create trigger trg_refund_destination_audit_immutable
+before update or delete on public.mission_refund_destination_audit_events
+for each row execute function private.reject_refund_destination_audit_mutation();
