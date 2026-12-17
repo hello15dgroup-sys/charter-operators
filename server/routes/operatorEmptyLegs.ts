@@ -67,7 +67,7 @@ operatorEmptyLegsRouter.get('/eligibility', async (req: AuthenticatedRequest, re
     const { org, operator } = await getOrmReadyContext(auth, admin);
     const { data: authorizations, error } = await admin.from('operator_aircraft_authorizations')
       .select('id,aircraft_id,authority_type,authority_reference,verification_status,valid_from,valid_until')
-      .eq('operator_id', auth.organisationId)
+      .eq('operator_id', String(operator.id))
       .eq('verification_status', 'VERIFIED')
       .lte('valid_from', new Date().toISOString());
     if (error) throw error;
@@ -158,7 +158,7 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
   const { data: authorization, error: authorizationError } = await admin.from('operator_aircraft_authorizations')
     .select('id,aircraft_id,verification_status,valid_from,valid_until')
     .eq('id', aircraftAuthorizationId)
-    .eq('operator_id', auth.organisationId)
+    .eq('operator_id', String(context.operator.id))
     .eq('verification_status', 'VERIFIED')
     .maybeSingle();
   if (authorizationError || !authorization ||
