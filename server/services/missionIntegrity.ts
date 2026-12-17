@@ -62,6 +62,15 @@ export function resolveOverallRiskLevel(riskLevels: Array<string | null | undefi
   return 'UNASSESSED';
 }
 
+export function resolveExpectedPaymentRecipientMatch(
+  expectedRecipientSubjectId: string | null | undefined,
+  independentlyConfirmedRecipientSubjectIds: Array<string | null | undefined>,
+): boolean {
+  return Boolean(expectedRecipientSubjectId) &&
+    independentlyConfirmedRecipientSubjectIds.length > 0 &&
+    independentlyConfirmedRecipientSubjectIds.every(value => value === expectedRecipientSubjectId);
+}
+
 export function resolvePayerOwnershipOutcome(
   expectedPayerSubjectId: string | null | undefined,
   review: { status?: string | null; payer_subject_id?: string | null } | null | undefined,
@@ -175,7 +184,10 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     const independentlyConfirmed=items.filter(e=>['PROVIDER_CONFIRMED','BANK_EVIDENCE','VIRTUAL_ACCOUNT_COLLECTION','THIRD_PARTY_PROVIDER'].includes(e.source_type)||(e.source_type==='MANUAL_REVIEW'&&e.verification_metadata?.independent_confirmation===true));
     const payerMatches=independentlyConfirmed.every(e=>e.payer_subject_id===(declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id));
     const sourceMatches=independentlyConfirmed.every(e=>e.funding_source_subject_id===declaration.expected_payer_subject_id);
-    const recipientMatches=!declaration.expected_recipient_subject_id||independentlyConfirmed.every(e=>e.recipient_subject_id===declaration.expected_recipient_subject_id);
+    const recipientMatches=resolveExpectedPaymentRecipientMatch(
+      declaration.expected_recipient_subject_id,
+      independentlyConfirmed.map(e=>e.recipient_subject_id),
+    );
     const currencyMatches=independentlyConfirmed.every(e=>String(e.currency_code||'').toUpperCase()===String(declaration.currency_code||'').toUpperCase());
     const settledTotal=independentlyConfirmed.filter(e=>e.verification_status==='VERIFIED'&&e.transaction_status==='SETTLED').reduce((sum,e)=>sum+Number(e.amount||0),0);
     const amountWithinExpected=declaration.expected_amount==null||settledTotal<=Number(declaration.expected_amount)+0.01;
