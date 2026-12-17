@@ -60,7 +60,7 @@ export interface OccWorkerEnv {
   DOJAH_EASYONBOARD_URL_TEMPLATE?: string;
   DOJAH_APP_ID?: string;
   DOJAH_API_KEY?: string;
-  DOJAH_ENVIRONMENT?: string;
+  DOJAH_AML_ENVIRONMENT?: string;
   DOJAH_AML_SCREENING_URL?: string;
   DOJAH_AML_SCREENING_VALIDITY_DAYS?: string;
 
