@@ -6,6 +6,7 @@ import { initPersistence, persistStoreNow } from '../server/services/persistence
 import { store } from '../server/store.ts';
 import { getSupabaseAdmin } from '../server/services/supabase.ts';
 import { assessMissionIntelligence } from '../server/services/missionIntelligence.ts';
+import { runMissionAmlScreenings } from '../server/services/missionAmlMonitoring.ts';
 import { dispatchMtlegNotificationOutbox } from '../server/services/mtlegOutbox.ts';
 import type { CloudflareExecutionContext, OccWorkerEnv } from './types.ts';
 
@@ -128,6 +129,39 @@ export default {
       await ensurePersistenceReady();
       const client = getSupabaseAdmin();
       if (!client) throw new Error('Supabase service-role client is unavailable to the Mission Intelligence scheduler.');
+
+      // Rescreen only the latest AML clearances that have expired, plus provider
+      // requests left pending beyond their lease window. The DB RPC excludes
+      // terminal missions and duplicate historical screening versions.
+      try {
+        const {data: dueAmlMissions, error: dueAmlError} = await client.rpc(
+          'list_due_mission_aml_rescreen_missions',
+          {p_limit: 40},
+        );
+        if (dueAmlError) throw dueAmlError;
+        let processedAmlMissions = 0;
+        for (const item of dueAmlMissions || []) {
+          try {
+            await runMissionAmlScreenings(client, item.mission_id, {
+              actorId: 'SYSTEM_AML_RESCREEN_SCHEDULER',
+            });
+            processedAmlMissions += 1;
+          } catch (error) {
+            console.error('[15D OCC] Scheduled AML rescreen failed for a mission.', {
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        if (processedAmlMissions > 0) {
+          console.info('[15D OCC] Scheduled AML rescreen pass completed.', {
+            missions_processed: processedAmlMissions,
+          });
+        }
+      } catch (error) {
+        console.error('[15D OCC] Scheduled AML rescreen discovery failed; due cases remain held.', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
 
       try {
         const mtlegMail = await dispatchMtlegNotificationOutbox(client, 40);
