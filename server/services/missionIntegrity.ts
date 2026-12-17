@@ -29,6 +29,18 @@ export function resolveCoreIdentityOutcome(
   return 'PENDING';
 }
 
+export function resolvePayerOwnershipOutcome(
+  expectedPayerSubjectId: string | null | undefined,
+  review: { status?: string | null; payer_subject_id?: string | null } | null | undefined,
+): DomainStatus {
+  if (!review) return 'PENDING';
+  if (review.status === 'REJECTED') return 'REJECTED';
+  if (review.status === 'EXCEPTION') return 'EXCEPTION';
+  if (review.status === 'VERIFIED' && expectedPayerSubjectId &&
+      review.payer_subject_id === expectedPayerSubjectId) return 'VERIFIED';
+  return 'PENDING';
+}
+
 export function resolveAmlTransactionOutcome(
   observation: { status?: string | null } | null | undefined,
   review: { status?: string | null; risk_level?: string | null } | null | undefined,
@@ -56,7 +68,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     .select('id,operator_id,operator_aircraft,permit_required,fuel_supplier,fuel_release_number,fuel_status')
     .eq('id',missionId).maybeSingle();
   if(missionRecordError) throw missionRecordError;
-  const [partyQ, caseQ, engagementQ, declarationQ, entitlementQ, amlCaseQ, amlAlertQ, amlTransactionQ, amlReviewQ,
+  const [partyQ, caseQ, engagementQ, declarationQ, entitlementQ, amlCaseQ, amlAlertQ, amlTransactionQ, amlReviewQ, payerOwnershipQ,
     operatorAssuranceQ,missionDocsQ,operatorDocsQ,aircraftDocsQ,operatorEngagementQ] = await Promise.all([
     admin.from('mission_party_roles').select('id,party_role,verification_status,subject_id').eq('mission_id',missionId),
     admin.from('identity_verification_cases').select('id,status,decision,risk_level,expires_at,subject_id,capability_code,created_at').eq('mission_id',missionId),
@@ -67,13 +79,14 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     admin.from('mission_aml_alerts').select('id,status,severity,reason_code').eq('mission_id',missionId).in('status',['OPEN','UNDER_REVIEW','CONFIRMED','ESCALATED']),
     admin.from('mission_aml_transaction_observations').select('payment_evidence_id,status').eq('mission_id',missionId),
     admin.from('mission_aml_transaction_reviews').select('payment_evidence_id,status,risk_level,created_at').eq('mission_id',missionId).order('created_at',{ascending:false}),
+    admin.from('mission_payment_payer_ownership_reviews').select('payment_evidence_id,payer_subject_id,review_version,status').eq('mission_id',missionId).order('review_version',{ascending:false}),
     admin.from('mission_operator_assurance').select('operator_id,pillar,assurance_status,version,due_at,evidence_payload').eq('mission_id',missionId).order('version',{ascending:false}),
     admin.from('orm_mission_document_readiness').select('mission_document_readiness,mandatory_documents_required,mandatory_documents_satisfied').eq('mission_id',missionId).maybeSingle(),
     missionRecord?.operator_id ? admin.from('orm_operator_document_readiness').select('document_readiness,mandatory_documents_required,mandatory_documents_satisfied').eq('operator_id',missionRecord.operator_id).maybeSingle() : Promise.resolve({data:null,error:null}),
     missionRecord?.operator_aircraft ? admin.from('orm_aircraft_document_readiness').select('document_readiness,mandatory_documents_required,mandatory_documents_satisfied').eq('tail_number',missionRecord.operator_aircraft).maybeSingle() : Promise.resolve({data:null,error:null}),
     missionRecord?.operator_id ? admin.from('operator_mission_engagements').select('status').eq('mission_reference',missionId).eq('organisation_id',missionRecord.operator_id).order('updated_at',{ascending:false}).limit(1).maybeSingle() : Promise.resolve({data:null,error:null}),
   ]);
-  for (const q of [partyQ,caseQ,engagementQ,declarationQ,entitlementQ,amlCaseQ,amlAlertQ,amlTransactionQ,amlReviewQ,operatorAssuranceQ,missionDocsQ,operatorDocsQ,aircraftDocsQ,operatorEngagementQ]) if(q.error) throw q.error;
+  for (const q of [partyQ,caseQ,engagementQ,declarationQ,entitlementQ,amlCaseQ,amlAlertQ,amlTransactionQ,amlReviewQ,payerOwnershipQ,operatorAssuranceQ,missionDocsQ,operatorDocsQ,aircraftDocsQ,operatorEngagementQ]) if(q.error) throw q.error;
 
   const parties=rows(partyQ.data).filter(p=>p.party_role!=='OPERATOR_CONTACT');
   const partySubjectIds=parties.map(p=>p.subject_id);
@@ -116,13 +129,24 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     const settledTotal=independentlyConfirmed.filter(e=>e.verification_status==='VERIFIED'&&e.transaction_status==='SETTLED').reduce((sum,e)=>sum+Number(e.amount||0),0);
     const amountWithinExpected=declaration.expected_amount==null||settledTotal<=Number(declaration.expected_amount)+0.01;
     const amountComplete=declaration.expected_amount==null||Math.abs(settledTotal-Number(declaration.expected_amount))<=0.01;
+    const payerOwnershipReviews=rows(payerOwnershipQ.data);
+    const latestPayerOwnershipByEvidence=new Map<string,typeof payerOwnershipReviews[number]>();
+    for(const review of payerOwnershipReviews){
+      if(!latestPayerOwnershipByEvidence.has(review.payment_evidence_id)) latestPayerOwnershipByEvidence.set(review.payment_evidence_id,review);
+    }
+    const expectedRemitter=declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id;
+    const payerOwnershipOutcomes=independentlyConfirmed.map(evidence=>
+      resolvePayerOwnershipOutcome(expectedRemitter,latestPayerOwnershipByEvidence.get(evidence.id)));
+    const payerOwnershipRejected=payerOwnershipOutcomes.includes('REJECTED');
+    const payerOwnershipException=payerOwnershipOutcomes.includes('EXCEPTION');
+    const payerOwnershipVerified=payerOwnershipOutcomes.length>0&&payerOwnershipOutcomes.every(status=>status==='VERIFIED');
     const sourceOfFundsMatches=declaration.expected_payer_subject_id===(declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id)||items.every(paymentItem=>{
       const source=sourceItems.find(item=>item.related_payment_evidence_id===paymentItem.id);
       return Boolean(source&&source.verification_status==='VERIFIED'&&source.transaction_status==='SETTLED'&&source.source_type==='MANUAL_REVIEW'&&source.verification_metadata?.independent_confirmation===true&&source.payer_subject_id===declaration.expected_payer_subject_id&&source.recipient_subject_id===(declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id)&&Math.abs(Number(source.amount)-Number(paymentItem.amount))<=0.01&&String(source.currency_code).toUpperCase()===String(paymentItem.currency_code).toUpperCase());
     });
-    if(declaration.declaration_status==='REVOKED'||items.some(e=>['REJECTED','REVERSED'].includes(e.verification_status)||e.transaction_status==='REVERSED')||sourceItems.some(e=>['REJECTED','REVERSED'].includes(e.verification_status)||e.transaction_status==='REVERSED')) payment='REJECTED';
-    else if(declaration.declaration_status==='EXCEPTION'||items.some(e=>e.verification_status==='EXCEPTION'||e.transaction_status==='DISPUTED')||sourceItems.some(e=>e.verification_status==='EXCEPTION'||e.transaction_status==='DISPUTED')) payment='EXCEPTION';
-    else if(declaration.declaration_status==='CONFIRMED'&&independentlyConfirmed.length>0&&independentlyConfirmed.every(e=>e.verification_status==='VERIFIED'&&e.transaction_status==='SETTLED')&&payerMatches&&sourceMatches&&recipientMatches&&currencyMatches&&amountComplete&&sourceOfFundsMatches) payment='VERIFIED';
+    if(declaration.declaration_status==='REVOKED'||payerOwnershipRejected||items.some(e=>['REJECTED','REVERSED'].includes(e.verification_status)||e.transaction_status==='REVERSED')||sourceItems.some(e=>['REJECTED','REVERSED'].includes(e.verification_status)||e.transaction_status==='REVERSED')) payment='REJECTED';
+    else if(declaration.declaration_status==='EXCEPTION'||payerOwnershipException||items.some(e=>e.verification_status==='EXCEPTION'||e.transaction_status==='DISPUTED')||sourceItems.some(e=>e.verification_status==='EXCEPTION'||e.transaction_status==='DISPUTED')) payment='EXCEPTION';
+    else if(declaration.declaration_status==='CONFIRMED'&&independentlyConfirmed.length>0&&independentlyConfirmed.every(e=>e.verification_status==='VERIFIED'&&e.transaction_status==='SETTLED')&&payerMatches&&sourceMatches&&recipientMatches&&currencyMatches&&amountComplete&&sourceOfFundsMatches&&payerOwnershipVerified) payment='VERIFIED';
     else if(independentlyConfirmed.length>0&&(!payerMatches||!sourceMatches||!recipientMatches||!currencyMatches||!amountWithinExpected||sourceItems.some(item=>item.verification_status==='EXCEPTION'||item.verification_status==='REJECTED'))) payment='EXCEPTION';
     else payment='PENDING';
   }
