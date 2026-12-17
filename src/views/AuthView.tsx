@@ -6,7 +6,6 @@ import {
   KeyRound,
   Link2,
   Lock,
-  MailCheck,
   Maximize2,
   Minimize2,
   MousePointerClick,
@@ -185,7 +184,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         setLoginEmail(pairedEmail.trim());
         setMode('login');
         setNotice(
-          `An operator workspace already exists for ${pairedEmail.trim()}. Sign in with your password below (or use Verify Email if you still need to confirm your 6-digit code).`,
+          `An operator workspace already exists for ${pairedEmail.trim()}. Sign in with your password below. If email confirmation is still required, you will be prompted to complete it.`,
         );
         return;
       }
@@ -618,18 +617,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   <span>Password Sign In</span>
                 </LiquidGlassButton>
 
-                <LiquidGlassButton
-                  mode={mode === 'verify' ? 'blue' : 'locked'}
-                  size="xs"
-                  onClick={() => {
-                    setError(null);
-                    setNotice(null);
-                    setMode('verify');
-                  }}
-                >
-                  <MailCheck className="w-3.5 h-3.5" />
-                  <span>Verify Email</span>
-                </LiquidGlassButton>
+
               </div>
             </div>
           )}
@@ -1004,18 +992,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   >
                     Forgot password?
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      setNotice(null);
-                      setVerifyEmail(loginEmail);
-                      setMode('verify');
-                    }}
-                    className="text-xs text-[#B4B2C8] hover:text-white hover:underline"
-                  >
-                    Verify email
-                  </button>
+
                 </div>
                 <LiquidGlassButton mode="blue" type="submit" disabled={busy}>
                   <span>{busy ? 'Signing in...' : 'Sign In'}</span>

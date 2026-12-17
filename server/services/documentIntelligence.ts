@@ -873,9 +873,8 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
     submittedMetadata: params.submittedMetadata,
   });
   const validation: DeterministicValidationOutput =
-    persistenceStatus === 'PERSISTED'
-      ? deterministicValidation
-      : {
+    persistenceStatus !== 'PERSISTED'
+      ? {
           ...deterministicValidation,
           documentStatus: 'PROCESSING_FAILED',
           validationDecision: 'NOT_REQUESTED',
@@ -883,7 +882,18 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
             ...deterministicValidation.reasons,
             'PRIVATE_EVIDENCE_NOT_DURABLY_STORED: the document was not accepted because its evidence file could not be persisted to private storage.',
           ],
-        };
+        }
+      : !extraction.succeeded
+      ? {
+          ...deterministicValidation,
+          documentStatus: 'UNDER_REVIEW',
+          validationDecision: 'REVIEW_REQUIRED',
+          reasons: [
+            ...deterministicValidation.reasons,
+            'AUTOMATED_REVIEW_UNAVAILABLE: evidence is securely stored and has been routed to ICC for manual review. No automated approval has been issued.',
+          ],
+        }
+      : deterministicValidation;
 
   const event: DocumentIntelligenceEvent = {
     event_id: eventId,

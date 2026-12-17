@@ -397,6 +397,12 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
                       <div>
                         <span className="text-white font-medium">{doc.title}</span>{' '}
+                        {doc.latest_intelligence?.extraction_status === 'FAILED' &&
+                          doc.latest_intelligence.persistence_status === 'PERSISTED' && (
+                            <span className="ml-2 inline-flex rounded-full border border-amber-400/30 px-2 py-0.5 text-[10px] text-amber-200">
+                              AI unavailable · manual review
+                            </span>
+                          )}
                         <span className="text-[#9E9CB5] font-mono-tabular">
                           ({doc.scope}) · {doc.document_number} · Exp {doc.expires_at}
                         </span>

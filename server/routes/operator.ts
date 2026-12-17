@@ -442,7 +442,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
       String(existingIdentity.account_status || '') === 'EMAIL_VERIFICATION_PENDING';
     if (!canResumeSamePendingClaim) {
       if (!existingIdentity.email_verified && String(existingIdentity.account_status || '') === 'EMAIL_VERIFICATION_PENDING') {
-        sendError(res, 409, 'EMAIL_VERIFICATION_PENDING', 'Your account is already created and waiting for email verification. Enter your verification code or request a new email.');
+        sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'Your account is already created and waiting for email verification. Enter your verification code or request a new email.');
         return;
       }
       sendError(res, 409, 'EMAIL_ALREADY_REGISTERED', 'An account already exists for this email. Please use Password Sign In or Forgot Password.');
@@ -606,6 +606,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     p_email: email,
   });
   if (registrationError) throw new Error('Atomic operator registration failed: ' + registrationError.message);
+
   registrationStage = 'retire_invitation';
   const invitationRetired = await registrationStep('retire_invitation', () => finalizeOperatorAccessCode(userId, email));
   if (!invitationRetired) {
@@ -3481,14 +3482,14 @@ operatorRouter.post('/webhooks/simulate', (req: AuthenticatedRequest, res) => {
     }
     const prev = doc.status;
     doc.status = 'VERIFIED';
-    doc.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+    doc.authenticity_status = 'MANUALLY_REVIEWED';
     doc.rejection_reason = null;
     doc.updated_at = now;
     const latest = doc.versions[doc.versions.length - 1];
     if (latest) {
       latest.status = 'VERIFIED';
-      latest.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
-      latest.reviewer_decision_reason = 'Verified by 15D Aviation Compliance Team.';
+      latest.authenticity_status = 'MANUALLY_REVIEWED';
+      latest.reviewer_decision_reason = 'Manually reviewed and approved by the 15D ICC Compliance Desk.';
       latest.reviewed_at = now;
     }
     if (doc.aircraft_id) {
@@ -3525,13 +3526,13 @@ operatorRouter.post('/webhooks/simulate', (req: AuthenticatedRequest, res) => {
     }
     const prev = cdoc.status;
     cdoc.status = 'ACCEPTED';
-    cdoc.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+    cdoc.authenticity_status = 'MANUALLY_REVIEWED';
     cdoc.rejection_reason = null;
     cdoc.updated_at = now;
     const latest = cdoc.versions[cdoc.versions.length - 1];
     if (latest) {
       latest.status = 'ACCEPTED';
-      latest.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+      latest.authenticity_status = 'MANUALLY_REVIEWED';
       latest.reviewer_decision_reason = 'Crew credential approved by 15D Compliance Team.';
       latest.reviewed_at = now;
     }

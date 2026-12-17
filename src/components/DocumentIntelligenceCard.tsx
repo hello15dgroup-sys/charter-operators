@@ -18,7 +18,11 @@ export const DocumentIntelligenceCard: React.FC<DocumentIntelligenceCardProps> =
   if (!intelligence) return null;
 
   const extracted = intelligence.structured_extraction;
-  const feedback = humanizeValidationFeedback(intelligence.validation_decision);
+  const manualReviewQueued =
+    intelligence.extraction_status === 'FAILED' && intelligence.persistence_status === 'PERSISTED';
+  const feedback = manualReviewQueued
+    ? 'Automated review unavailable — routed to ICC manual review'
+    : humanizeValidationFeedback(intelligence.validation_decision);
   const isConsistent = intelligence.validation_decision === 'CONSISTENT_WITH_SUBMITTED_DETAILS';
   const isFlagged =
     intelligence.validation_decision === 'MISMATCH_FOUND' ||
@@ -86,6 +90,12 @@ export const DocumentIntelligenceCard: React.FC<DocumentIntelligenceCardProps> =
         </div>
       )}
 
+      {manualReviewQueued && (
+        <div className="rounded-lg border border-amber-400/20 bg-amber-400/5 px-3 py-2 text-[11px] text-amber-100">
+          Your file has been securely retained and placed in the ICC manual-review queue. No automated approval has been made. You do not need to upload it again.
+        </div>
+      )}
+
       {intelligence.validation_reasons && intelligence.validation_reasons.length > 0 && isFlagged && (
         <div className="text-[11px] text-amber-200/90">
           {intelligence.validation_reasons[0]}
@@ -94,7 +104,9 @@ export const DocumentIntelligenceCard: React.FC<DocumentIntelligenceCardProps> =
 
       <div className="text-[11px] text-[#9E9CB5]">
         {intelligence.authenticity_status === 'REGULATORY_AUTHORITY_VERIFIED'
-          ? 'Verified by aviation compliance review.'
+          ? 'Verified against the issuing regulatory authority.'
+          : intelligence.authenticity_status === 'MANUALLY_REVIEWED'
+          ? 'Reviewed and approved by an authorised ICC compliance reviewer.'
           : 'Document check complete — final compliance approval is handled by the review team.'}
       </div>
     </div>

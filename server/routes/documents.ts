@@ -202,6 +202,7 @@ function findRequirement(
 
 function mapDocStatusToEvidenceStatus(status: DocumentStatus): EvidenceStatus {
   if (status === 'VALIDATION_PASSED') return 'VALIDATION_PASSED';
+  if (status === 'UNDER_REVIEW') return 'UNDER_REVIEW';
   if (status === 'REVIEW_REQUIRED') return 'REVIEW_REQUIRED';
   if (status === 'PROCESSING_FAILED') return 'PROCESSING_FAILED';
   if (status === 'REJECTED' || status === 'EXPIRED') return 'REJECTED';

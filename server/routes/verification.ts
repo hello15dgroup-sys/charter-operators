@@ -6,7 +6,7 @@ import { getSupabaseBucket, uploadPrivateObject } from '../services/supabase.ts'
 import { getSupabaseAdmin } from '../services/supabase.ts';
 import { assessMissionIntegrity } from '../services/missionIntegrity.ts';
 import {
-  createDojahEasyOnboardUrl,
+  launchVerificationProvider,
   makeVerificationReference,
   selectVerificationProvider,
 } from '../services/verificationProviders.ts';
@@ -259,30 +259,31 @@ verificationRouter.post('/cases', async (req: VerificationRequest, res: Response
       .single();
     if (caseError) throw caseError;
 
-    let launchUrl: string | null = null;
-    let providerReference: string | null = null;
-    let providerConfigurationReady = false;
+    const providerLaunch = provider
+      ? launchVerificationProvider(provider, {
+          referenceId: makeVerificationReference(),
+          dojahWidgetUrlTemplate: process.env.DOJAH_EASYONBOARD_URL_TEMPLATE,
+        })
+      : null;
+    const launchUrl = providerLaunch?.launchUrl || null;
+    const providerReference = providerLaunch?.providerReference || null;
+    const providerConfigurationReady = providerLaunch?.ready === true;
 
-    if (provider?.provider_code === 'DOJAH' && provider.adapter_key === 'DOJAH_EASYONBOARD') {
-      providerReference = makeVerificationReference();
-      launchUrl = createDojahEasyOnboardUrl(process.env.DOJAH_EASYONBOARD_URL_TEMPLATE, providerReference);
-      providerConfigurationReady = Boolean(launchUrl);
-      if (launchUrl) {
-        const { error: updateError } = await admin.rpc('record_identity_verification_decision', {
-          p_case_id: verificationCase.id,
-          p_new_status: 'READY',
-          p_decision: null,
-          p_risk_level: 'UNASSESSED',
-          p_provider_reference: providerReference,
-          p_actor_type: 'SYSTEM',
-          p_actor_id: 'VERIFICATION_ROUTER',
-        });
-        if (updateError) throw updateError;
-        const { error: sessionUpdateError } = await admin.from('identity_verification_cases')
-          .update({ provider_session_reference: 'DOJAH_EASYONBOARD' })
-          .eq('id', verificationCase.id);
-        if (sessionUpdateError) throw sessionUpdateError;
-      }
+    if (providerConfigurationReady && providerLaunch) {
+      const { error: updateError } = await admin.rpc('record_identity_verification_decision', {
+        p_case_id: verificationCase.id,
+        p_new_status: 'READY',
+        p_decision: null,
+        p_risk_level: 'UNASSESSED',
+        p_provider_reference: providerReference,
+        p_actor_type: 'SYSTEM',
+        p_actor_id: 'VERIFICATION_ROUTER',
+      });
+      if (updateError) throw updateError;
+      const { error: sessionUpdateError } = await admin.from('identity_verification_cases')
+        .update({ provider_session_reference: providerLaunch.sessionReference })
+        .eq('id', verificationCase.id);
+      if (sessionUpdateError) throw sessionUpdateError;
     }
 
     const { error: auditError } = await admin.from('identity_verification_audit_events').insert({
