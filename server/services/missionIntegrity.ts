@@ -7,6 +7,7 @@ const rows = <T,>(value: T[] | null | undefined): T[] => Array.isArray(value) ? 
 export function resolveCoreIdentityOutcome(
   subjectKind: string | undefined,
   verificationCases: Array<{
+    id?: string | null;
     capability_code?: string | null;
     status?: string | null;
     decision?: string | null;
@@ -16,6 +17,7 @@ export function resolveCoreIdentityOutcome(
   nowMs = Date.now(),
   partyStatus?: string | null,
 ): DomainStatus {
+  if (subjectKind !== 'PERSON' && subjectKind !== 'LEGAL_ENTITY') return 'PENDING';
   if (partyStatus === 'REVOKED' || partyStatus === 'REJECTED') return 'REJECTED';
   if (partyStatus === 'EXCEPTION') return 'EXCEPTION';
   if (partyStatus !== undefined && partyStatus !== 'VERIFIED') return 'PENDING';
@@ -24,7 +26,8 @@ export function resolveCoreIdentityOutcome(
     : 'IDENTITY_DOCUMENT_VERIFICATION';
   const latest=verificationCases
     .filter(item=>item.capability_code===requiredCapability)
-    .sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime())[0];
+    .sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime()||
+      String(b.id||'').localeCompare(String(a.id||'')))[0];
   if(!latest)return 'PENDING';
   if(latest.status==='REJECTED'||latest.status==='REVOKED'||latest.decision==='FAIL')return 'REJECTED';
   if(latest.status==='PENDING_REVIEW'||latest.decision==='REFER'||latest.decision==='INCONCLUSIVE')return 'EXCEPTION';
