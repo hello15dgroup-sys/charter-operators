@@ -6,6 +6,7 @@ import { initPersistence, persistStoreNow } from '../server/services/persistence
 import { store } from '../server/store.ts';
 import { getSupabaseAdmin } from '../server/services/supabase.ts';
 import { assessMissionIntelligence } from '../server/services/missionIntelligence.ts';
+import { dispatchMtlegNotificationOutbox } from '../server/services/mtlegOutbox.ts';
 import type { CloudflareExecutionContext, OccWorkerEnv } from './types.ts';
 
 const WORKER_LOGICAL_PORT = 3000;
@@ -119,6 +120,17 @@ export default {
       await ensurePersistenceReady();
       const client = getSupabaseAdmin();
       if (!client) throw new Error('Supabase service-role client is unavailable to the Mission Intelligence scheduler.');
+
+      try {
+        const mtlegMail = await dispatchMtlegNotificationOutbox(client, 40);
+        if (mtlegMail.claimed > 0) {
+          console.info('[15D MTLEG] Scheduled notification outbox processed.', mtlegMail);
+        }
+      } catch (error) {
+        console.error('[15D MTLEG] Scheduled notification outbox failed; queued messages remain retryable.', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
 
       const now = controller.scheduledTime || Date.now();
       const dueMissions = store.missions
