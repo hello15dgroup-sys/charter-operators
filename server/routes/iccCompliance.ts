@@ -3,6 +3,7 @@ import type { AuthenticatedRequest } from '../auth.ts';
 import { sendError, sendSuccess } from '../auth.ts';
 import { requireIccPermission } from '../iccAuth.ts';
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
+import { toPublicIntelligenceSummary } from '../services/documentIntelligence.ts';
 
 export const iccComplianceRouter = Router();
 
@@ -46,7 +47,40 @@ iccComplianceRouter.get(
         latest_version: doc.versions[doc.versions.length - 1] || null,
       }));
 
-    const queue = [...documents, ...crewDocuments].sort((a, b) =>
+    const missionEvidence = store.missions.flatMap((mission) =>
+      mission.evidence
+        .filter((item) => isManualReviewStatus(item.status))
+        .map((item) => {
+          const intelligenceEvent = store.documentIntelligenceEvents.find(
+            (event) => event.event_id === item.document_intelligence_event_id,
+          );
+          return {
+            resource_type: 'mission_evidence' as const,
+            resource_id: item.id,
+            organisation_id: mission.organisation_id,
+            mission_id: mission.id,
+            mission_reference: mission.mission_reference,
+            title: item.evidence_type.replace(/_/g, ' '),
+            document_type: item.evidence_type,
+            scope: 'mission' as const,
+            status: item.status,
+            submitted_at: item.captured_at,
+            submitted_by: item.submitted_by,
+            latest_intelligence: item.latest_intelligence ||
+              (intelligenceEvent ? toPublicIntelligenceSummary(intelligenceEvent) : null),
+            latest_version: {
+              file_reference: item.file_reference,
+              file_name: item.file_name,
+              submitted_at: item.captured_at,
+              submitted_by: item.submitted_by,
+              status: item.status,
+              reviewer_decision_reason: item.reviewer_note,
+            },
+          };
+        }),
+    );
+
+    const queue = [...documents, ...crewDocuments, ...missionEvidence].sort((a, b) =>
       a.submitted_at.localeCompare(b.submitted_at),
     );
 
@@ -70,8 +104,8 @@ iccComplianceRouter.post(
     const decision = String(req.body?.decision || '').trim().toUpperCase();
     const note = String(req.body?.note || '').trim();
 
-    if (!['operator_document', 'crew_document'].includes(resourceType)) {
-      sendError(res, 400, 'MANUAL_REVIEW_RESOURCE_INVALID', 'Only operator and crew compliance documents can be reviewed through this endpoint.', req.requestId);
+    if (!['operator_document', 'crew_document', 'mission_evidence'].includes(resourceType)) {
+      sendError(res, 400, 'MANUAL_REVIEW_RESOURCE_INVALID', 'Unsupported compliance evidence resource type.', req.requestId);
       return;
     }
     if (!resourceId || !['APPROVE', 'REJECT'].includes(decision) || note.length < 8) {
@@ -132,6 +166,56 @@ iccComplianceRouter.post(
         resource_type: resourceType,
         resource_id: doc.id,
         status: doc.status,
+        reviewer_note: note,
+        reviewed_at: now,
+      }, req.requestId);
+      return;
+    }
+
+    if (resourceType === 'mission_evidence') {
+      const mission = store.missions.find((item) =>
+        item.organisation_id && item.evidence.some((evidence) => evidence.id === resourceId),
+      );
+      const evidence = mission?.evidence.find((item) => item.id === resourceId);
+      if (!mission || !evidence) {
+        sendError(res, 404, 'MANUAL_REVIEW_MISSION_EVIDENCE_NOT_FOUND', 'Mission evidence was not found.', req.requestId);
+        return;
+      }
+      if (!isManualReviewStatus(evidence.status)) {
+        sendError(res, 409, 'MANUAL_REVIEW_ALREADY_DECIDED', 'This mission evidence is no longer awaiting manual review.', req.requestId);
+        return;
+      }
+      const previous = evidence.status;
+      const approved = decision === 'APPROVE';
+      evidence.status = approved ? 'ACCEPTED' : 'REJECTED';
+      evidence.reviewer_note = note;
+      if (evidence.latest_intelligence && approved) {
+        evidence.latest_intelligence.authenticity_status = 'MANUALLY_REVIEWED';
+      }
+      mission.activity_log.unshift({
+        id: `act_${crypto.randomUUID().slice(0, 6)}`,
+        timestamp: now,
+        event: `ICC manually ${approved ? 'approved' : 'rejected'} mission evidence ${evidence.evidence_type}.`,
+        actor: reviewer.fullName,
+      });
+      mission.updated_at = now;
+      createAuditEvent({
+        request_id: req.requestId!,
+        correlation_id: `ICC-MANUAL-MISSION-EVIDENCE-${evidence.id}`,
+        actor_id: reviewer.userId,
+        actor_role: reviewer.role,
+        organisation_id: mission.organisation_id,
+        resource_id: evidence.id,
+        event_type: approved ? 'ICC_MANUAL_MISSION_EVIDENCE_APPROVED' : 'ICC_MANUAL_MISSION_EVIDENCE_REJECTED',
+        previous_state: previous,
+        resulting_state: evidence.status,
+        outcome: 'SUCCESS',
+        failure_reason: null,
+      });
+      sendSuccess(res, 200, {
+        resource_type: resourceType,
+        resource_id: evidence.id,
+        status: evidence.status,
         reviewer_note: note,
         reviewed_at: now,
       }, req.requestId);
