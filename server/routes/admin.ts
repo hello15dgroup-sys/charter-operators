@@ -1491,7 +1491,7 @@ missionIntegrityRouter.post('/identity-cases/:caseId/decision', requireIccPermis
 });
 
 
-missionIntegrityRouter.post('/missions/:missionId/flight-assurance/:pillar/review', requireIccPermission('FLIGHT_ASSURANCE_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/missions/:missionId/flight-assurance/:pillar/review', requireIccPermission('FLIGHT_ASSURANCE_REVIEW'), requireIccMissionRead, async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'FLIGHT_ASSURANCE_UNAVAILABLE','Flight assurance database is unavailable.',req.requestId);
   const missionId=String(req.params.missionId||'').trim();
