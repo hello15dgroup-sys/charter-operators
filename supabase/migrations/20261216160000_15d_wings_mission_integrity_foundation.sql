@@ -556,7 +556,7 @@ begin
     raise exception 'SERVICE_ROLE_REQUIRED';
   end if;
 
-  if p_new_status not in ('IN_PROGRESS','PENDING_PROVIDER','PENDING_REVIEW','VERIFIED','REJECTED','FAILED','EXPIRED','CANCELLED','REVOKED') then
+  if p_new_status not in ('DRAFT','PENDING_CONSENT','READY','SUBMITTED','IN_PROGRESS','PENDING_PROVIDER','PENDING_REVIEW','VERIFIED','REJECTED','FAILED','EXPIRED','CANCELLED','REVOKED') then
     raise exception 'INVALID_IDENTITY_VERIFICATION_STATUS';
   end if;
   if p_decision is not null and p_decision not in ('PASS','FAIL','REFER','INCONCLUSIVE') then
