@@ -236,30 +236,6 @@ export default {
       });
     }
 
-    // Private communications proxy. OCC sessions are validated by the existing OCC
-    // auth middleware, then exchanged for a short-lived, ORM-scoped assertion.
-    if (url.pathname.startsWith('/v1/comms/')) {
-      if (!env.COMMS_SERVICE) return new Response(JSON.stringify({ success: false, error: { code: 'COMMS_SERVICE_UNAVAILABLE', message: 'Communications service is not configured.' } }), { status: 503, headers: { 'content-type': 'application/json; charset=utf-8' } });
-      const commsPath = url.pathname.replace(/^\/v1\/comms/, '/v1');
-      const target = new URL(commsPath + url.search, 'https://comms.internal');
-      if (url.pathname.endsWith('/socket') && request.headers.get('Upgrade') === 'websocket') {
-        return env.COMMS_SERVICE.fetch(new Request(target.toString(), request));
-      }
-      const assertionRequest = new Request(new URL('/v1/icc/comms/assertion', url.origin), {
-        method: 'POST',
-        headers: { Authorization: request.headers.get('Authorization') || '' },
-      });
-      const assertionResponse = await invokeNodeBridge(assertionRequest, env, ctx);
-      if (!assertionResponse.ok) return assertionResponse;
-      const assertion = await assertionResponse.json() as { token?: string };
-      if (!assertion.token) return new Response(JSON.stringify({ success: false, error: { code: 'COMMS_ASSERTION_MISSING', message: 'OCC identity assertion could not be issued.' } }), { status: 502, headers: { 'content-type': 'application/json; charset=utf-8' } });
-      const headers = new Headers(request.headers);
-      headers.set('Authorization', `Bearer ${assertion.token}`);
-      const init: RequestInit = { method: request.method, headers };
-      if (request.method !== 'GET' && request.method !== 'HEAD') init.body = request.body;
-      return env.COMMS_SERVICE.fetch(new Request(target.toString(), init));
-    }
-
     try {
       await ensurePersistenceReady();
     } catch (err) {
@@ -286,6 +262,30 @@ export default {
     }
     // Private communications proxy. Authenticate the OCC session through the
     // existing OCC middleware, then exchange it for a short-lived ORM-scoped assertion.
+    if (url.pathname.startsWith('/v1/comms/')) {
+      if (!env.COMMS_SERVICE) return new Response(JSON.stringify({ success: false, error: { code: 'COMMS_SERVICE_UNAVAILABLE', message: 'Communications service is not configured.' } }), { status: 503, headers: { 'content-type': 'application/json; charset=utf-8' } });
+      const commsPath = url.pathname.replace(/^\/v1\/comms/, '/v1');
+      const target = new URL(commsPath + url.search, 'https://comms.internal');
+      if (url.pathname.endsWith('/socket') && request.headers.get('Upgrade') === 'websocket') {
+        return env.COMMS_SERVICE.fetch(new Request(target.toString(), request));
+      }
+      const assertionRequest = new Request(new URL('/v1/icc/comms/assertion', url.origin), {
+        method: 'POST',
+        headers: { Authorization: request.headers.get('Authorization') || '' },
+      });
+      const assertionResponse = await requestContextStorage.run(ctx, () => invokeNodeBridge(assertionRequest, env, ctx));
+      if (!assertionResponse.ok) return assertionResponse;
+      const assertion = await assertionResponse.json() as { token?: string };
+      if (!assertion.token) return new Response(JSON.stringify({ success: false, error: { code: 'COMMS_ASSERTION_MISSING', message: 'OCC identity assertion could not be issued.' } }), { status: 502, headers: { 'content-type': 'application/json; charset=utf-8' } });
+      const headers = new Headers(request.headers);
+      headers.set('Authorization', `Bearer ${assertion.token}`);
+      const init: RequestInit = { method: request.method, headers };
+      if (request.method !== 'GET' && request.method !== 'HEAD') init.body = request.body;
+      return env.COMMS_SERVICE.fetch(new Request(target.toString(), init));
+    }
+
+    // Private communications proxy. OCC sessions are validated by the existing OCC
+    // auth middleware, then exchanged for a short-lived, ORM-scoped assertion.
     if (url.pathname.startsWith('/v1/comms/')) {
       if (!env.COMMS_SERVICE) return new Response(JSON.stringify({ success: false, error: { code: 'COMMS_SERVICE_UNAVAILABLE', message: 'Communications service is not configured.' } }), { status: 503, headers: { 'content-type': 'application/json; charset=utf-8' } });
       const commsPath = url.pathname.replace(/^\/v1\/comms/, '/v1');
