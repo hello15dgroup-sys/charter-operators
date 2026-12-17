@@ -117,7 +117,7 @@ export async function issueSessionToken(userId: string, organisationId: string, 
       .select('id,email_verified,is_platform_admin,account_status')
       .eq('id', userId).maybeSingle();
     if (userError || !durableUser || durableUser.account_status !== 'ACTIVE') {
-      throw new Error('Cannot issue a session for an unverified, inactive, or unknown OCC user.');
+      throw new Error('Cannot issue a session for an inactive or unknown OCC user.');
     }
     if (organisationId === '__PLATFORM__') {
       if (!durableUser.is_platform_admin) throw new Error('Platform administrator authority is required.');
