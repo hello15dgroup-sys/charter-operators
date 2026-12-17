@@ -53,6 +53,8 @@ begin
   v_record_id := coalesce(to_jsonb(new)->>'id',to_jsonb(old)->>'id');
   v_domain := case tg_table_name
     when 'mission_commercial_engagements' then 'COMMERCIAL'
+    when 'mission_commercial_engagement_confirmations' then 'COMMERCIAL'
+    when 'mission_payment_declaration_confirmations' then 'PAYMENT'
     when 'mission_payment_declarations' then 'PAYMENT'
     when 'mission_payment_evidence' then 'PAYMENT'
     when 'mission_refund_entitlements' then 'MCF'
@@ -72,6 +74,12 @@ $function$;
 
 drop trigger if exists trg_integrity_engagement_event on public.mission_commercial_engagements;
 create trigger trg_integrity_engagement_event after insert or update on public.mission_commercial_engagements
+for each row execute function private.record_mission_integrity_domain_event();
+drop trigger if exists trg_integrity_commercial_confirmation_event on public.mission_commercial_engagement_confirmations;
+create trigger trg_integrity_commercial_confirmation_event after insert on public.mission_commercial_engagement_confirmations
+for each row execute function private.record_mission_integrity_domain_event();
+drop trigger if exists trg_integrity_payment_confirmation_event on public.mission_payment_declaration_confirmations;
+create trigger trg_integrity_payment_confirmation_event after insert on public.mission_payment_declaration_confirmations
 for each row execute function private.record_mission_integrity_domain_event();
 drop trigger if exists trg_integrity_payment_declaration_event on public.mission_payment_declarations;
 create trigger trg_integrity_payment_declaration_event after insert or update on public.mission_payment_declarations
@@ -247,8 +255,8 @@ declare
   v_source_type text;
 begin
   if coalesce(auth.jwt()->>'role','') <> 'service_role' then raise exception 'SERVICE_ROLE_REQUIRED'; end if;
-  if p_verification_status not in ('VERIFIED','EXCEPTION','REJECTED','REVERSED','PENDING') then raise exception 'INVALID_PAYMENT_EVIDENCE_STATUS'; end if;
-  if p_transaction_status not in ('SETTLED','FAILED','REVERSED','DISPUTED','UNVERIFIED','PENDING') then raise exception 'INVALID_PAYMENT_TRANSACTION_STATUS'; end if;
+  if p_verification_status is null or p_verification_status not in ('VERIFIED','EXCEPTION','REJECTED','REVERSED','PENDING') then raise exception 'INVALID_PAYMENT_EVIDENCE_STATUS'; end if;
+  if p_transaction_status is null or p_transaction_status not in ('SETTLED','FAILED','REVERSED','DISPUTED','UNVERIFIED','PENDING') then raise exception 'INVALID_PAYMENT_TRANSACTION_STATUS'; end if;
 
   select * into v_evidence from public.mission_payment_evidence where id=p_evidence_id for update;
   if not found then raise exception 'MISSION_PAYMENT_EVIDENCE_NOT_FOUND'; end if;
@@ -353,8 +361,8 @@ declare
   v_entitlement_id uuid;
 begin
   if coalesce(auth.jwt()->>'role','') <> 'service_role' then raise exception 'SERVICE_ROLE_REQUIRED'; end if;
-  if p_actor_type not in ('STRATEGIC_LEAD','SYSTEM') then raise exception 'STRATEGIC_FINANCIAL_AUTHORITY_REQUIRED'; end if;
-  if p_basis_type not in ('ORIGINAL_FUNDING_SOURCE','COMMERCIAL_AGREEMENT','PRINCIPAL_INSTRUCTION','THIRD_PARTY_AUTHORITY','STRATEGIC_AUTHORITY_DECISION') then
+  if p_actor_type is null or p_actor_type not in ('STRATEGIC_LEAD','SYSTEM') then raise exception 'STRATEGIC_FINANCIAL_AUTHORITY_REQUIRED'; end if;
+  if p_basis_type is null or p_basis_type not in ('ORIGINAL_FUNDING_SOURCE','COMMERCIAL_AGREEMENT','PRINCIPAL_INSTRUCTION','THIRD_PARTY_AUTHORITY','STRATEGIC_AUTHORITY_DECISION') then
     raise exception 'INVALID_REFUND_ENTITLEMENT_BASIS';
   end if;
   if p_basis_type='ORIGINAL_FUNDING_SOURCE' then
@@ -377,6 +385,7 @@ begin
   elsif nullif(btrim(p_authority_evidence_reference),'') is null then
     raise exception 'REFUND_AUTHORITY_EVIDENCE_REQUIRED';
   end if;
+  if p_refund_route_type is null then raise exception 'REFUND_ROUTE_TYPE_REQUIRED'; end if;
   if p_refund_route_type <> 'ORIGINAL_SOURCE' and nullif(btrim(p_authority_evidence_reference),'') is null then
     raise exception 'ALTERNATE_REFUND_ROUTE_AUTHORITY_REQUIRED';
   end if;
