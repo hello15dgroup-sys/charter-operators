@@ -19,6 +19,7 @@ import { listSupabaseOperatorAccessCodes } from '../services/operatorAccessCodes
 import { classifyRoute, resolveAirportByCode } from '../services/airfields.ts';
 import { computeReadinessAndEligibility } from '../stateEngine.ts';
 import { assessMissionIntegrity } from '../services/missionIntegrity.ts';
+import { runMissionAmlScreenings } from '../services/missionAmlMonitoring.ts';
 import { requireIccMissionRead, requireIccPermission } from '../iccAuth.ts';
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 
@@ -1159,6 +1160,22 @@ missionIntegrityRouter.post('/refund-entitlements', requireIccPermission('REFUND
   return sendSuccess(res,201,data,req.requestId);
 });
 
+
+missionIntegrityRouter.post('/missions/:missionId/aml/screenings/run', requireIccPermission('AML_SCREENING_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'AML_SERVICE_UNAVAILABLE','AML monitoring database is unavailable.',req.requestId);
+  const missionId=String(req.params.missionId||'').trim();
+  const subjectId=String(req.body?.subject_id||'').trim()||undefined;
+  if(!missionId) return sendError(res,400,'MISSION_ID_REQUIRED','Mission identifier is required.',req.requestId);
+  try {
+    const result=await runMissionAmlScreenings(client,missionId,{subjectId,actorId:req.auth!.userId});
+    if(result.success!==true) return sendError(res,404,String(result.error||'NO_SCREENABLE_MISSION_PARTIES'),'No eligible mission parties were found for AML screening.',req.requestId);
+    return sendSuccess(res,result.provider_ready?200:202,result,req.requestId);
+  } catch(error) {
+    console.error('[Mission Integrity] AML screening run failed.',error);
+    return sendError(res,503,'AML_SCREENING_RUN_FAILED','AML screening could not be completed. Existing screening controls remain in force.',req.requestId);
+  }
+});
 
 missionIntegrityRouter.post('/missions/:missionId/aml/screenings', requireIccPermission('AML_SCREENING_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
