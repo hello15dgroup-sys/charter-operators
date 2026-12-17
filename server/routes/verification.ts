@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { getSupabaseAdmin } from '../services/supabase.ts';
+import { assessMissionIntegrity } from '../services/missionIntegrity.ts';
 import {
   createDojahEasyOnboardUrl,
   makeVerificationReference,
@@ -311,4 +312,44 @@ verificationRouter.get('/cases/:caseId', async (req: VerificationRequest, res: R
   if (error) return reply(res, 500, { success: false, error: 'VERIFICATION_CASE_LOOKUP_FAILED' });
   if (!data) return reply(res, 404, { success: false, error: 'VERIFICATION_CASE_NOT_FOUND' });
   return reply(res, 200, { success: true, verification_case: data });
+});
+
+
+verificationRouter.post('/missions/:missionId/integrity/assess', async (req: VerificationRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const actor = req.brokerActor;
+  const missionId = String(req.params.missionId || '').trim();
+  if (!admin || !actor) return reply(res, 503, { success: false, error: 'INTEGRITY_SERVICE_UNAVAILABLE' });
+  if (!missionId || missionId.length > 128) return reply(res, 400, { success: false, error: 'INVALID_MISSION_REFERENCE' });
+  try {
+    const result = await assessMissionIntegrity({
+      admin,
+      missionId,
+      brokerId: actor.brokerId,
+      actorId: actor.teamMemberId || actor.authUserId,
+    });
+    return reply(res, 200, { success: true, assessment: result });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'MISSION_NOT_FOUND') {
+      return reply(res, 404, { success: false, error: 'MISSION_NOT_FOUND' });
+    }
+    console.error('[Mission Integrity] Assessment failed', error);
+    return reply(res, 503, { success: false, error: 'MISSION_INTEGRITY_ASSESSMENT_UNAVAILABLE' });
+  }
+});
+
+verificationRouter.get('/missions/:missionId/integrity', async (req: VerificationRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const actor = req.brokerActor;
+  if (!admin || !actor) return reply(res, 503, { success: false, error: 'INTEGRITY_SERVICE_UNAVAILABLE' });
+  const { data: mission, error: missionError } = await admin.from('missions')
+    .select('id,broker_id').eq('id', String(req.params.missionId)).maybeSingle();
+  if (missionError) return reply(res, 503, { success: false, error: 'MISSION_INTEGRITY_LOOKUP_FAILED' });
+  if (!mission || mission.broker_id !== actor.brokerId) return reply(res, 404, { success: false, error: 'MISSION_NOT_FOUND' });
+  const { data, error } = await admin.from('mission_integrity_assessments')
+    .select('mission_id,identity_status,commercial_status,payment_status,aml_status,mcf_status,flight_status,overall_status,decision_code,decision_summary,risk_level,blocked_actions,decision_reasons,ruleset_version,state_version,last_evaluated_at')
+    .eq('mission_id', String(req.params.missionId)).maybeSingle();
+  if (error) return reply(res, 503, { success: false, error: 'MISSION_INTEGRITY_LOOKUP_FAILED' });
+  if (!data) return reply(res, 200, { success: true, assessment: null });
+  return reply(res, 200, { success: true, assessment: data });
 });
