@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Clock, FileCheck2, Loader2, Plus, Upload } from 'lucide-react';
 import { DocumentIntelligenceCard } from '../components/DocumentIntelligenceCard';
+import { OperatorSlePanel } from '../components/OperatorSlePanel';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import {
   AuthoritativeStateText,
@@ -24,6 +25,10 @@ import type {
 } from '../types/occ';
 
 interface ComplianceViewProps {
+  organisationName: string;
+  signerName: string;
+  signerEmail: string;
+  onSleAccepted: () => void;
   onboarding: OnboardingReadiness;
   requirements: DocumentRequirement[];
   documents: Array<ResourceControls<OperatorDocument>>;
@@ -41,6 +46,10 @@ interface ComplianceViewProps {
 }
 
 export const ComplianceView: React.FC<ComplianceViewProps> = ({
+  organisationName,
+  signerName,
+  signerEmail,
+  onSleAccepted,
   onboarding,
   requirements,
   documents,
@@ -84,6 +93,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
 
   return (
     <div className="space-y-6">
+      <OperatorSlePanel organisationName={organisationName} signerName={signerName} signerEmail={signerEmail} onAccepted={onSleAccepted} />
       {/* Heading */}
       <NeoCard className="flex flex-wrap items-center justify-between gap-4">
         <div>

@@ -41,6 +41,7 @@ export interface MeResponse {
   orm_operator_code?: string | null;
   orm_identity_linked?: boolean;
   academy_required?: boolean;
+  sle_required?: boolean;
   academy_status?: string | null;
   academic_score?: number | null;
   academy_completed_at?: string | null;

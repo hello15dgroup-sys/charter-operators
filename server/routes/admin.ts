@@ -118,6 +118,74 @@ adminRouter.post('/bootstrap', async (req, res) => {
 
 adminRouter.use(requirePlatformAdmin);
 
+
+adminRouter.get('/operator-sle/agreements', async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) {
+    sendError(res, 503, 'SLE_REGISTRY_UNAVAILABLE', 'The signed operator SLE registry is unavailable.', req.requestId);
+    return;
+  }
+  try {
+    const { data: agreements, error } = await client.from('operator_sle_acceptances')
+      .select('id,operator_id,organisation_id,signed_by_user_id,signer_name,signer_title,signer_email,notification_cc,agreement_version,agreement_sha256,signature_method,signature_storage_path,signature_sha256,signed_document_storage_path,signed_document_sha256,accepted_at,status')
+      .order('accepted_at', { ascending: false }).limit(250);
+    if (error) throw error;
+    const agreementIds = (agreements || []).map((item: any) => String(item.id));
+    const { data: deliveryEvents, error: deliveryError } = await client.from('operator_sle_delivery_events')
+      .select('acceptance_id,mail_dispatched,mail_error,created_at')
+      .in('acceptance_id', agreementIds.length ? agreementIds : ['00000000-0000-0000-0000-000000000000'])
+      .order('created_at', { ascending: false });
+    if (deliveryError) throw deliveryError;
+    const latestDeliveryByAcceptance = new Map<string, any>();
+    for (const event of deliveryEvents || []) {
+      const key = String(event.acceptance_id);
+      if (!latestDeliveryByAcceptance.has(key)) latestDeliveryByAcceptance.set(key, event);
+    }
+    const organisationIds = [...new Set((agreements || []).map((item: any) => String(item.organisation_id)))];
+    const operatorIds = [...new Set((agreements || []).map((item: any) => String(item.operator_id)))];
+    const [{ data: organisations, error: orgError }, { data: operators, error: operatorError }] = await Promise.all([
+      client.from('organisations').select('id,legal_name,incorporation_country,business_email').in('id', organisationIds.length ? organisationIds : ['__none__']),
+      client.from('operators').select('id,operator_id,company_name').in('id', operatorIds.length ? operatorIds : ['00000000-0000-0000-0000-000000000000']),
+    ]);
+    if (orgError || operatorError) throw orgError || operatorError;
+    const orgById = new Map((organisations || []).map((item: any) => [String(item.id), item]));
+    const operatorById = new Map((operators || []).map((item: any) => [String(item.id), item]));
+    const items = await Promise.all((agreements || []).map(async (item: any) => {
+      const [document, signature] = await Promise.all([
+        client.storage.from('operator-sle-private').createSignedUrl(item.signed_document_storage_path, 3600, { download: '15D-Wings-Operator-SLE-' + item.agreement_version + '.html' }),
+        client.storage.from('operator-sle-private').createSignedUrl(item.signature_storage_path, 3600, { download: '15D-Wings-Operator-SLE-Signature.' + String(item.signature_storage_path).split('.').pop() }),
+      ]);
+      const org: any = orgById.get(String(item.organisation_id)) || {};
+      const operator: any = operatorById.get(String(item.operator_id)) || {};
+      const delivery: any = latestDeliveryByAcceptance.get(String(item.id)) || {};
+      return {
+        id: String(item.id),
+        operator_uuid: String(item.operator_id),
+        operator_code: String(operator.operator_id || ''),
+        organisation_id: String(item.organisation_id),
+        organisation_name: String(org.legal_name || operator.company_name || 'Unknown operator'),
+        incorporation_country: String(org.incorporation_country || ''),
+        signer_name: String(item.signer_name),
+        signer_title: String(item.signer_title),
+        signer_email: String(item.signer_email),
+        notification_cc: Array.isArray(item.notification_cc) ? item.notification_cc : [],
+        agreement_version: String(item.agreement_version),
+        agreement_sha256: String(item.agreement_sha256),
+        signature_method: String(item.signature_method),
+        accepted_at: String(item.accepted_at),
+        mail_dispatched: Boolean(delivery.mail_dispatched),
+        mail_error: delivery.mail_error ? String(delivery.mail_error) : null,
+        status: String(item.status),
+        signed_document_url: document.data?.signedUrl || null,
+        signature_url: signature.data?.signedUrl || null,
+      };
+    }));
+    sendSuccess(res, 200, { items, total: items.length }, req.requestId);
+  } catch (error) {
+    sendError(res, 503, 'SLE_REGISTRY_READ_FAILED', error instanceof Error ? error.message : 'Signed operator SLE records could not be loaded.', req.requestId);
+  }
+});
+
 adminRouter.get('/overview', async (req: AuthenticatedRequest, res: Response) => {
   const orgSummaries = store.organisations.map((org) => ({
     organisation: org,

@@ -297,6 +297,17 @@ export const occApi = {
       mission_payouts: MissionPayoutRecord[];
       withdrawals: WithdrawalRequest[];
     }>('/overview'),
+  getOperatorSleAgreements: () => requestAdmin<{
+    items: Array<{
+      id: string; operator_uuid: string; operator_code: string; organisation_id: string;
+      organisation_name: string; incorporation_country: string; signer_name: string;
+      signer_title: string; signer_email: string; notification_cc: string[];
+      agreement_version: string; agreement_sha256: string; signature_method: string;
+      accepted_at: string; mail_dispatched: boolean; mail_error: string | null;
+      status: string; signed_document_url: string | null; signature_url: string | null;
+    }>;
+    total: number;
+  }>('/operator-sle/agreements'),
   getOrmOperators: () =>
     requestAdmin<{ items: Array<{
       id: string;
@@ -435,6 +446,26 @@ export const occApi = {
     latest_attempt: { attempt_number: number; score: number; passed: boolean; created_at: string } | null;
     questions: Array<{ id: string; question: string; options: string[] }>;
   }>('/academy/assessment'),
+  getOperatorSle: () => request<{
+    organisation_name: string; operator_uuid: string; version: string; title: string;
+    terms_markdown: string; terms_sha256: string; effective_at: string; required: boolean;
+    acceptance: null | {
+      id: string; signer_name: string; signer_title: string; signer_email: string;
+      notification_cc: string[]; agreement_version: string; agreement_sha256: string;
+      signature_method: string; accepted_at: string; mail_dispatched: boolean;
+      mail_error: string | null; signed_document_url: string | null;
+    };
+    current_user_name: string; current_user_email: string;
+  }>('/sle'),
+  acceptOperatorSle: (body: {
+    signer_name: string; signer_title: string; notification_cc: string[];
+    acceptance_confirmed: boolean; signature_method: 'DRAWN' | 'UPLOADED'; signature_data_url: string;
+  }, idempotencyKey: string) => request<{
+    status: string; acceptance_id?: string; accepted_at: string;
+    signed_document_url: string | null; mail_dispatched?: boolean; mail_notice?: string;
+  }>('/sle/accept', {
+    method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(body),
+  }),
   submitAcademyAssessment: (answers: Record<string, number>, idempotencyKey: string) =>
     request<{
       status: string;
