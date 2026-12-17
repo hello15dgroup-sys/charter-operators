@@ -2,6 +2,7 @@ import express, { type Express } from 'express';
 import { requireOperatorAuth } from './auth.ts';
 import { adminRouter, missionIntegrityRouter } from './routes/admin.ts';
 import { requireIccStaffAuth } from './iccAuth.ts';
+import { requireIccGovernanceAuth } from './iccGovernanceAuth.ts';
 import {
   analyzeCentralEndpointHandler,
   handleRequiredSingleFileUpload,
@@ -61,7 +62,7 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
   // It is intentionally separate from OCC organisation membership and platform-admin credentials.
   app.use('/v1/icc/mission-integrity', requireIccStaffAuth, missionIntegrityRouter);
   app.use('/v1/icc/compliance', requireIccStaffAuth, iccComplianceRouter);
-  app.use('/v1/icc/empty-legs', requireIccStaffAuth, iccEmptyLegsRouter);
+  app.use('/v1/icc/empty-legs', requireIccGovernanceAuth, iccEmptyLegsRouter);
 
   // 15D Platform Control Desk API (for Access Codes, Approvals, Missions & Settlement)
   app.use('/v1/admin', adminRouter);
