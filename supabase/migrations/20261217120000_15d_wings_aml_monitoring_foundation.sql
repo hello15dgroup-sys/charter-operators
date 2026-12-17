@@ -93,12 +93,16 @@ alter table public.mission_aml_audit_events enable row level security;
 
 revoke all on public.mission_aml_screening_cases,public.mission_aml_alerts,
   public.mission_aml_transaction_observations,public.mission_aml_audit_events from anon,authenticated;
-grant select,insert,update,delete on public.mission_aml_screening_cases,public.mission_aml_alerts,
-  public.mission_aml_transaction_observations,public.mission_aml_audit_events to service_role;
+grant select,insert,update,delete on public.mission_aml_screening_cases,public.mission_aml_alerts to service_role;
+grant select,insert on public.mission_aml_transaction_observations,public.mission_aml_audit_events to service_role;
 
 create or replace function private.reject_mission_aml_audit_mutation()
 returns trigger language plpgsql set search_path=pg_catalog
 as $function$ begin raise exception 'MISSION_AML_AUDIT_APPEND_ONLY'; end; $function$;
+
+drop trigger if exists trg_mission_aml_transaction_observation_immutable on public.mission_aml_transaction_observations;
+create trigger trg_mission_aml_transaction_observation_immutable before update or delete on public.mission_aml_transaction_observations
+for each row execute function private.reject_mission_aml_audit_mutation();
 
 drop trigger if exists trg_mission_aml_audit_immutable on public.mission_aml_audit_events;
 create trigger trg_mission_aml_audit_immutable before update or delete on public.mission_aml_audit_events
@@ -121,8 +125,8 @@ as $function$
 declare v_case public.mission_aml_screening_cases%rowtype;
 begin
   if coalesce(auth.jwt()->>'role','') <> 'service_role' then raise exception 'SERVICE_ROLE_REQUIRED'; end if;
-  if p_status not in ('CLEAR','REVIEW_REQUIRED','CONFIRMED_MATCH','ERROR','EXPIRED') then raise exception 'INVALID_AML_SCREENING_STATUS'; end if;
-  if p_risk_level not in ('UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED') then raise exception 'INVALID_AML_RISK_LEVEL'; end if;
+  if p_status is null or p_status not in ('CLEAR','REVIEW_REQUIRED','CONFIRMED_MATCH','ERROR','EXPIRED') then raise exception 'INVALID_AML_SCREENING_STATUS'; end if;
+  if p_risk_level is null or p_risk_level not in ('UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED') then raise exception 'INVALID_AML_RISK_LEVEL'; end if;
   if coalesce(p_actor_type,'PROVIDER')='PROVIDER' and p_signature_verified is not true then raise exception 'VERIFIED_PROVIDER_SIGNATURE_REQUIRED'; end if;
   if p_result_hash is not null and p_result_hash !~ '^[a-fA-F0-9]{64}$' then raise exception 'INVALID_AML_RESULT_HASH'; end if;
 
