@@ -58,6 +58,7 @@ import { CommandDeckView } from './views/CommandDeckView';
 import { CompanyView } from './views/CompanyView';
 import { ComplianceView } from './views/ComplianceView';
 import { FinancialsOficView } from './views/FinancialsOficView';
+import { EmptyLegsView } from './views/EmptyLegsView';
 import { FleetView } from './views/FleetView';
 import { MissionsPivotView } from './views/MissionsPivotView';
 import { PlatformDeskView } from './views/PlatformDeskView';
@@ -67,6 +68,7 @@ type TabId =
   | 'company'
   | 'compliance'
   | 'fleet'
+  | 'empty-legs'
   | 'missions'
   | 'finance'
   | 'activity';
@@ -651,6 +653,7 @@ export default function App() {
     { id: 'company', label: 'My Company', icon: <Building2 className="w-4 h-4" /> },
     { id: 'compliance', label: 'Compliance', icon: <FileCheck2 className="w-4 h-4" /> },
     { id: 'fleet', label: 'Fleet', icon: <Plane className="w-4 h-4" /> },
+    { id: 'empty-legs', label: 'Empty Legs', icon: <Plane className="w-4 h-4" /> },
     { id: 'missions', label: 'Missions', icon: <Briefcase className="w-4 h-4" /> },
     { id: 'finance', label: 'Finance', icon: <Landmark className="w-4 h-4" /> },
     { id: 'activity', label: 'Activity', icon: <Activity className="w-4 h-4" /> },
@@ -661,6 +664,7 @@ export default function App() {
     company: 'My Company',
     compliance: 'Compliance & Documents',
     fleet: 'Fleet & Operating Bases',
+    'empty-legs': 'Empty Leg Intelligence',
     missions: 'Missions',
     finance: 'Finance & Payments',
     activity: 'Activity & Updates',
@@ -1018,6 +1022,10 @@ export default function App() {
                 );
               }}
             />
+          )}
+
+          {activeTab === 'empty-legs' && me && onboarding && (
+            <EmptyLegsView me={me} onboarding={onboarding} />
           )}
 
           {activeTab === 'missions' && (
