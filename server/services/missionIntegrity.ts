@@ -13,7 +13,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
 
   const [partyQ, caseQ, engagementQ, declarationQ, entitlementQ] = await Promise.all([
     admin.from('mission_party_roles').select('id,party_role,verification_status,subject_id').eq('mission_id',missionId),
-    admin.from('identity_verification_cases').select('id,status,decision,risk_level,expires_at,subject_id').eq('mission_id',missionId),
+    admin.from('identity_verification_cases').select('id,status,decision,risk_level,expires_at,subject_id,created_at').eq('mission_id',missionId),
     admin.from('mission_commercial_engagements').select('id,status,principal_confirmation_status,signatory_authority_status,effective_from,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
     admin.from('mission_payment_declarations').select('id,declaration_status,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
     admin.from('mission_refund_entitlements').select('id,status,entitled_subject_id,original_payer_subject_id,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
