@@ -3984,3 +3984,4 @@ operatorRouter.delete('/personnel/:personnel_id/auth-link/:operator_user_id', as
   if(error||!data) { sendError(res,404,'ACTIVE_PERSONNEL_LINK_NOT_FOUND','Active personnel account link was not found.',req.requestId); return; }
   sendSuccess(res,200,{link:data},req.requestId);
 });
+\n\n// MTLEG operator submission workspace; inherits operator authentication and MFA gates.\noperatorRouter.use('/empty-legs', operatorEmptyLegsRouter);\n
