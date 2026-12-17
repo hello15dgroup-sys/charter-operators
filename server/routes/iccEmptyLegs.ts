@@ -1,7 +1,7 @@
 import { Router, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.ts';
 import { sendError, sendSuccess } from '../auth.ts';
-import { requireIccPermission } from '../iccAuth.ts';
+
 import { getSupabaseAdmin } from '../services/supabase.ts';
 import { chunkRecipients, sendEmptyLegDistributionEmail } from '../services/emptyLegMailer.ts';
 
@@ -62,10 +62,9 @@ async function collectRecipients(admin: NonNullable<ReturnType<typeof getSupabas
 
 iccEmptyLegsRouter.post(
   '/:inventoryId/publish',
-  requireIccPermission('COMMERCIAL_REVIEW'),
   async (req: AuthenticatedRequest, res: Response) => {
     const admin = getSupabaseAdmin();
-    const staff = req.iccStaff;
+    const staff = req.iccGovernance;
     const inventoryId = String(req.params.inventoryId || '').trim();
     const publicBaseUrl = String(process.env.MTLEG_PUBLIC_URL || '').trim().replace(/\/+$/, '');
 
@@ -93,7 +92,7 @@ iccEmptyLegsRouter.post(
 
     try {
       const { data: inventory, error: inventoryError } = await admin.from('empty_leg_inventory')
-        .select('id,public_reference,organisation_id,operator_id,aircraft_type,aircraft_registration,departure_icao,arrival_icao,departure_window_start,departure_window_end,available_seats,customer_amount,currency_code,public_description,expires_at,status,operator_confirmed_at')
+        .select('id,public_reference,organisation_id,operator_id,aircraft_type,aircraft_registration,departure_icao,arrival_icao,departure_window_start,departure_window_end,available_seats,customer_amount,currency_code,public_description,expires_at,status,operator_confirmed_at,region_id')
         .eq('id', inventoryId)
         .maybeSingle();
       if (inventoryError) throw inventoryError;
@@ -117,6 +116,18 @@ iccEmptyLegsRouter.post(
         return;
       }
 
+      const { data: permitted, error: permissionError } = await admin.rpc('icc_user_has_permission', {
+        p_user_id: staff.authUserId,
+        p_permission_code: 'empty_leg.manage',
+        p_region_id: inventory.region_id,
+      });
+      if (permissionError || permitted !== true) {
+        sendError(res, 403, 'MTLEG_REGION_PERMISSION_REQUIRED', 'Your ICC identity does not have empty-leg publication authority for this region.', req.requestId, {
+          region_id: inventory.region_id,
+        });
+        return;
+      }
+
       const { recipients, sourceCounts } = await collectRecipients(admin);
       if (recipients.length === 0) {
         sendError(res, 409, 'MTLEG_DISTRIBUTION_AUDIENCE_EMPTY', 'No valid client or broker email recipients were found.', req.requestId);
@@ -128,10 +139,10 @@ iccEmptyLegsRouter.post(
         const { error: transitionError } = await admin.rpc('icc_transition_empty_leg', {
           p_inventory_id: inventoryId,
           p_to_status: 'PUBLISHED',
-          p_actor_user_id: staff.userId,
+          p_actor_user_id: staff.authUserId,
           p_reason: 'ICC approved publication of operator-confirmed MTLEG opportunity.',
           p_idempotency_key: 'mtleg-publish:' + inventoryId,
-          p_payload: { source: 'ICC_EMPTY_LEG_PUBLICATION_API', actor_role: staff.role },
+          p_payload: { source: 'ICC_EMPTY_LEG_PUBLICATION_API', icc_code: staff.iccCode, authority_code: staff.authorityCode },
         });
         if (transitionError) {
           sendError(res, 409, 'MTLEG_PUBLICATION_TRANSITION_REJECTED', 'The database rejected the empty-leg publication transition.', req.requestId, {
@@ -227,7 +238,7 @@ iccEmptyLegsRouter.post(
     } catch (error) {
       console.error('[15D ICC] Empty-leg publication and distribution failed.', {
         inventoryId,
-        actorId: staff.userId,
+        actorId: staff.authUserId,
         message: error instanceof Error ? error.message : String(error),
       });
       sendError(res, 500, 'MTLEG_PUBLICATION_FAILED', 'Empty-leg publication and branded distribution could not be completed.', req.requestId);
