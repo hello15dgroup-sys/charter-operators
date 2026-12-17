@@ -36,11 +36,11 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
 
   const parties=rows(partyQ.data).filter(p=>p.party_role!=='OPERATOR_CONTACT');
   const partySubjectIds=parties.map(p=>p.subject_id);
-  const {data:partySubjectsData,error:partySubjectsError}=partySubjectIds.length
+  const partySubjectsLookup: {data:{id:string;subject_kind:string}[]|null;error:unknown}=partySubjectIds.length
     ? await admin.from('identity_subjects').select('id,subject_kind').in('id',partySubjectIds)
     : {data:[],error:null};
-  if(partySubjectsError) throw partySubjectsError;
-  const subjectKindById=new Map(rows(partySubjectsData).map(subject=>[subject.id,subject.subject_kind] as const));
+  if(partySubjectsLookup.error) throw partySubjectsLookup.error;
+  const subjectKindById=new Map((partySubjectsLookup.data||[]).map(subject=>[subject.id,subject.subject_kind] as const));
   const cases=rows(caseQ.data);
   let identity:DomainStatus='NOT_STARTED';
   if(parties.length){
