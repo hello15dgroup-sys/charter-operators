@@ -527,7 +527,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     password_configured: true,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE' as const,
-    email_verified: true,
+    email_verified: false,
     email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: false,
@@ -611,15 +611,9 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   // is not an activation gate; password recovery remains email-based.
   const { error: activateIdentityError } = await registrationClient
     .from('operator_users')
-    .update({ email_verified: true, account_status: 'ACTIVE' })
+    .update({ account_status: 'ACTIVE' })
     .eq('id', userId);
   if (activateIdentityError) throw new Error('Could not activate the access-code verified operator identity: ' + activateIdentityError.message);
-  const { error: activateCredentialError } = await registrationClient
-    .from('occ_auth_credentials')
-    .update({ email_verified_at: now, updated_at: now })
-    .eq('user_id', userId);
-  if (activateCredentialError) throw new Error('Could not finalize operator credentials: ' + activateCredentialError.message);
-  registrationUser.email_verified = true;
   registrationUser.account_status = 'ACTIVE';
 
   registrationStage = 'retire_invitation';
@@ -763,15 +757,9 @@ operatorRouter.post('/auth/login', async (req, res) => {
       if (!activationClient) throw new Error('Durable operator identity storage is unavailable.');
       const { error: activationError } = await activationClient
         .from('operator_users')
-        .update({ email_verified: true, account_status: 'ACTIVE' })
+        .update({ account_status: 'ACTIVE' })
         .eq('id', user.id);
       if (activationError) throw new Error('Could not activate the existing access-code verified account.');
-      const { error: credentialError } = await activationClient
-        .from('occ_auth_credentials')
-        .update({ email_verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-        .eq('user_id', user.id);
-      if (credentialError) throw new Error('Could not finalize existing operator credentials.');
-      user.email_verified = true;
       user.account_status = 'ACTIVE';
       await persistStoreNow();
     }
