@@ -486,7 +486,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }}
       >
         <Spline
-          scene="https://prod.spline.design/jQTFlA6EwlK0ekLp/scene.splinecode"
+          scene="https://prod.spline.design/SoQL7QRyfca0qCWp/scene.splinecode"
           onLoad={(splineApp) => {
             (window as any).__splineApp = splineApp;
           }}
