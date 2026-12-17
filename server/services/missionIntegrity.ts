@@ -287,7 +287,8 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const reasons=domains.filter(([,s])=>s!=='VERIFIED'&&s!=='NOT_APPLICABLE').map(([d,s])=>({code:d+'_'+s,domain:d,detail:d+' evidence is '+s.toLowerCase().replaceAll('_',' ')+'.'}));
   const latestIdentityRiskCases=new Map<string,typeof cases[number]>();
   for(const item of [...cases].sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime())){
-    if(!latestIdentityRiskCases.has(item.subject_id)) latestIdentityRiskCases.set(item.subject_id,item);
+    const key=item.subject_id+':'+String(item.capability_code||'UNKNOWN');
+    if(!latestIdentityRiskCases.has(key)) latestIdentityRiskCases.set(key,item);
   }
   const latestAmlRiskCases=new Map<string,typeof amlCases[number]>();
   for(const item of [...amlCases].sort((a,b)=>Number(b.screening_version)-Number(a.screening_version))){
