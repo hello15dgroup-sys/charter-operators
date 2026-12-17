@@ -257,6 +257,10 @@ begin
       where p.id=p_evidence_payload->>'pic_personnel_id'
         and p.organisation_id=p_operator_id and p.role='PIC_CAPTAIN' and p.status='VERIFIED'
     ) then raise exception 'VERIFIED_PIC_PERSONNEL_REQUIRED'; end if;
+    if nullif(p_evidence_payload->>'dispatcher_personnel_id','') is not null and
+       not (p_evidence_payload->'crew_personnel_ids' ? (p_evidence_payload->>'dispatcher_personnel_id')) then
+      raise exception 'DISPATCHER_MUST_BE_INCLUDED_IN_CREW_MANIFEST';
+    end if;
     for v_person_id in select jsonb_array_elements_text(p_evidence_payload->'crew_personnel_ids')
     loop
       if not exists(select 1 from public.operator_personnel p where p.id=v_person_id and p.organisation_id=p_operator_id and p.status='VERIFIED') then
