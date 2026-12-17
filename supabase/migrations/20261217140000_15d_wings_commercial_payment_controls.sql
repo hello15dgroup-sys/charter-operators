@@ -56,7 +56,8 @@ begin
   values
     (v_mission_id,v_domain,tg_table_name||'_'||lower(tg_op),v_old_status,v_new_status,
      'SYSTEM','DATABASE_TRIGGER','DOMAIN_RECORD_CHANGED',jsonb_build_object('record_id',v_record_id,'table',tg_table_name));
-  return coalesce(new,old);
+  if tg_op='DELETE' then return old; end if;
+  return new;
 end;
 $function$;
 
@@ -103,7 +104,7 @@ begin
 
   v_status := case
     when p_confirmation_result='DISPUTED' then 'CONFLICT'
-    when p_confirmation_result='CONFIRMED' and p_authority_result='VERIFIED' then 'VERIFIED'
+    when p_confirmation_result='CONFIRMED' and p_authority_result in ('VERIFIED','NOT_APPLICABLE') then 'VERIFIED'
     when p_confirmation_result='CONFIRMED' then 'PENDING_AUTHORITY_REVIEW'
     else 'PENDING_PRINCIPAL_CONFIRMATION'
   end;
