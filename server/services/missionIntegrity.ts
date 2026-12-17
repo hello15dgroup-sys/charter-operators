@@ -136,7 +136,17 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const flight:DomainStatus='PENDING';
   const domains:[string,DomainStatus][]=[['IDENTITY',identity],['COMMERCIAL',commercial],['PAYMENT',payment],['AML',aml],['MCF',mcf],['FLIGHT',flight]];
   const reasons=domains.filter(([,s])=>s!=='VERIFIED'&&s!=='NOT_APPLICABLE').map(([d,s])=>({code:d+'_'+s,domain:d,detail:d+' evidence is '+s.toLowerCase().replaceAll('_',' ')+'.'}));
-  const risks=[...cases,...amlCases,...amlTransactionReviews].map(c=>String(c.risk_level||'UNASSESSED').toUpperCase());
+  const latestIdentityRiskCases=new Map<string,typeof cases[number]>();
+  for(const item of [...cases].sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime())){
+    if(!latestIdentityRiskCases.has(item.subject_id)) latestIdentityRiskCases.set(item.subject_id,item);
+  }
+  const latestAmlRiskCases=new Map<string,typeof amlCases[number]>();
+  for(const item of [...amlCases].sort((a,b)=>Number(b.screening_version)-Number(a.screening_version))){
+    const key=item.subject_id+':'+item.screening_type;
+    if(!latestAmlRiskCases.has(key)) latestAmlRiskCases.set(key,item);
+  }
+  const risks=[...latestIdentityRiskCases.values(),...latestAmlRiskCases.values(),...latestReviewByEvidence.values()]
+    .map(item=>String(item.risk_level||'UNASSESSED').toUpperCase());
   const riskLevel=risks.includes('PROHIBITED')?'PROHIBITED':risks.includes('HIGH')?'HIGH':risks.includes('MEDIUM')?'MEDIUM':risks.length>0&&risks.every(value=>value==='LOW')?'LOW':'UNASSESSED';
   const activationDomains:DomainStatus[]=[identity,commercial,payment,aml,mcf];
   const rejected=activationDomains.some(s=>s==='REJECTED'||s==='RESTRICTED')||riskLevel==='PROHIBITED';
@@ -163,7 +173,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
 export async function assertMissionIntegrityAction(input: {
   admin: SupabaseClient;
   missionId: string;
-  action: 'MISSION_ACTIVATION'|'PROVIDER_SETTLEMENT'|'REFUND_DISBURSEMENT'|'BENEFICIARY_CHANGE';
+  action: 'MISSION_ACTIVATION'|'PROVIDER_SETTLEMENT'|'REFUND_DISBURSEMENT'|'FLIGHT_EXECUTION'|'BENEFICIARY_CHANGE';
 }) {
   const { data, error } = await input.admin.rpc('assert_mission_integrity_action', {
     p_mission_id: input.missionId,
