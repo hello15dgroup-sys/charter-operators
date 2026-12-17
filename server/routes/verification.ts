@@ -635,8 +635,9 @@ verificationRouter.post('/missions/:missionId/payment-evidence/:paymentEvidenceI
   if (!admin || !actor) return reply(res,503,{success:false,error:'SOURCE_OF_FUNDS_SERVICE_UNAVAILABLE'});
   const file = validateIntegrityUpload(req,res);
   if (!file) return;
-  const idempotencyKey = integrityIdempotencyKey(req,actor.brokerId,missionId);
-  if (!idempotencyKey) return reply(res,400,{success:false,error:'IDEMPOTENCY_KEY_REQUIRED'});
+  const baseIdempotencyKey = integrityIdempotencyKey(req,actor.brokerId,missionId);
+  if (!baseIdempotencyKey) return reply(res,400,{success:false,error:'IDEMPOTENCY_KEY_REQUIRED'});
+  const idempotencyKey = createHash('sha256').update(baseIdempotencyKey+':SOURCE_TO_BROKER').digest('hex');
   const transactionReference = String(req.body?.external_transaction_reference || '').trim();
   const transactionAt = String(req.body?.transaction_at || '').trim();
   const amount = Number(req.body?.amount);
