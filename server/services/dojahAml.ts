@@ -147,7 +147,8 @@ export async function runDojahAmlScreening(input:{
   if(!input.endpoint||!input.appId||!input.apiKey) return {ok:false,errorCode:'DOJAH_AML_CONFIGURATION_REQUIRED'};
   try{
     const endpoint=new URL(input.endpoint);
-    if(endpoint.protocol!=='https:'||endpoint.username||endpoint.password) {
+    if(endpoint.protocol!=='https:'||endpoint.username||endpoint.password||
+       !(endpoint.hostname==='dojah.io'||endpoint.hostname.endsWith('.dojah.io'))) {
       return {ok:false,errorCode:'DOJAH_AML_ENDPOINT_MUST_BE_HTTPS'};
     }
   }catch{
