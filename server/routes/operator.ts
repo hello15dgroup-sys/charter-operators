@@ -3823,7 +3823,7 @@ operatorRouter.post('/missions/:mission_reference/flight-assurance/crew', async 
     sendError(res,404,'MISSION_NOT_ASSIGNED_TO_OPERATOR','Mission is not assigned to this operator organisation.',req.requestId); return;
   }
   const {data:engagement,error:engagementError}=await client.from('operator_mission_engagements')
-    .select('id,status').eq('mission_reference',missionId).eq('organisation_id',auth.organisationId).maybeSingle();
+    .select('id,status').eq('mission_reference',missionId).eq('organisation_id',auth.organisationId).order('updated_at',{ascending:false}).limit(1).maybeSingle();
   if(engagementError||!engagement||engagement.status!=='ACCEPTED') {
     sendError(res,409,'ACCEPTED_OPERATOR_ENGAGEMENT_REQUIRED','Operator must accept the mission before submitting crew assurance.',req.requestId); return;
   }
@@ -3946,10 +3946,16 @@ operatorRouter.post('/missions/:mission_reference/flight-assurance/dispatcher-ac
   const {data:personnel,error:personnelError}=await client.from('operator_personnel')
     .select('id,role,status').eq('organisation_id',auth.organisationId).in('id',ids);
   if(personnelError) { sendError(res,503,'DISPATCHER_PERSONNEL_LOOKUP_FAILED','Dispatcher identity could not be verified.',req.requestId); return; }
-  const dispatcher=personnel?.find(person=>person.role==='DISPATCHER'&&person.status==='VERIFIED');
-  if(!dispatcher) { sendError(res,403,'VERIFIED_DISPATCHER_ROLE_REQUIRED','Only a verified licensed dispatcher may acknowledge this mission.',req.requestId); return; }
   const {data:mission,error:missionError}=await client.from('missions').select('id,operator_id').eq('id',missionId).maybeSingle();
   if(missionError||!mission||mission.operator_id!==auth.organisationId) { sendError(res,404,'MISSION_NOT_ASSIGNED_TO_OPERATOR','Mission is not assigned to this operator organisation.',req.requestId); return; }
+  const {data:crew,error:crewError}=await client.from('mission_operator_assurance')
+    .select('assurance_status,evidence_payload,version').eq('mission_id',missionId)
+    .eq('operator_id',auth.organisationId).eq('pillar','CREW').order('version',{ascending:false}).limit(1).maybeSingle();
+  const assignedDispatcherId=String(crew?.evidence_payload?.dispatcher_personnel_id||'');
+  const dispatcher=personnel?.find(person=>person.id===assignedDispatcherId&&person.role==='DISPATCHER'&&person.status==='VERIFIED');
+  if(crewError||!crew||crew.assurance_status!=='VERIFIED'||!dispatcher) {
+    sendError(res,409,'DISPATCHER_NOT_ASSIGNED_TO_MISSION_CREW','The authenticated dispatcher is not assigned in the latest verified crew manifest.',req.requestId); return;
+  }
   const {data,error}=await client.rpc('record_mission_flight_assurance',{
     p_mission_id:missionId,p_operator_id:auth.organisationId,p_pillar:'LICENSED_DISPATCHER_ACKNOWLEDGEMENT',
     p_assurance_status:'VERIFIED',p_evidence_type:'LICENSED_DISPATCHER_ACKNOWLEDGEMENT',
