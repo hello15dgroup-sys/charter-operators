@@ -272,7 +272,7 @@ export const HelpSupportView: React.FC<{
               )}
               {assessmentLoading && <p className="text-xs text-slate-500 mt-4">Loading your official assessment…</p>}
               {assessmentError && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{assessmentError}</div>}
-              {!assessmentLoading === false && assessment && assessment.status !== 'PASSED' && !result && (
+              {!assessmentLoading && assessment && assessment.status !== 'PASSED' && !result && (
                 <>
                   <div className="space-y-5 mt-5">
                     {quiz.map((item, index) => {
@@ -281,7 +281,7 @@ export const HelpSupportView: React.FC<{
                         <p className="text-sm font-medium text-slate-900">{index + 1}. {item.question}</p>
                         <div className="grid gap-2 mt-3">
                           {item.options.map((option, optionIndex) => <label key={option} className={`flex gap-2 items-start text-xs leading-5 rounded-lg border p-3 cursor-pointer ${answers[item.id] === optionIndex ? 'border-[#1877F2] bg-[#EFF6FF]' : 'border-slate-200 hover:bg-slate-50'}`}>
-                            <input type="radio" name={`academy-${item.id}`} checked={answers[item.id] === optionIndex} disabled={Boolean(result?.passed) || submitting} onChange={() => { setAnswers((prev) => ({ ...prev, [item.id]: optionIndex })); setSubmitted(false); setResult(null); setFeedback([]); }} className="mt-0.5 accent-[#1877F2]"/>
+                            <input type="radio" name={`academy-${item.id}`} checked={answers[item.id] === optionIndex} disabled={submitting} onChange={() => { setAnswers((prev) => ({ ...prev, [item.id]: optionIndex })); setSubmitted(false); setResult(null); setFeedback([]); }} className="mt-0.5 accent-[#1877F2]"/>
                             <span className="text-slate-700">{option}</span>
                           </label>)}
                         </div>
@@ -291,8 +291,7 @@ export const HelpSupportView: React.FC<{
                   </div>
                   <div className="flex flex-wrap items-center gap-3 mt-5">
                     <button disabled={!allAnswered || submitting} onClick={submitAssessment} className="rounded-lg bg-[#1877F2] text-white px-4 py-2.5 text-xs font-medium disabled:opacity-40">{submitting ? 'Recording assessment…' : 'Submit official assessment'}</button>
-                    <button disabled={submitting || Boolean(result?.passed)} onClick={() => { setAnswers({}); setSubmitted(false); setFeedback([]); setResult(null); }} className="rounded-lg border border-slate-300 text-slate-600 px-4 py-2.5 text-xs disabled:opacity-40">Reset answers</button>
-                    {result && <span className={`text-xs font-semibold ${result.passed ? 'text-emerald-700' : 'text-amber-700'}`}>{result.passed ? 'Passed' : 'Not yet passed'} · {result.score}%</span>}
+                    <button disabled={submitting} onClick={() => { setAnswers({}); setSubmitted(false); setFeedback([]); setResult(null); }} className="rounded-lg border border-slate-300 text-slate-600 px-4 py-2.5 text-xs disabled:opacity-40">Reset answers</button>
                   </div>
                   <p className="text-[11px] leading-5 text-slate-500 mt-4">Pass mark: {assessment.pass_score}%. Your answers are graded by the authenticated server. Attempts are recorded in an append-only assessment history; browser-side score changes cannot alter your official result. You may retry if you do not pass.</p>
                 </>
