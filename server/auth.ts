@@ -116,7 +116,7 @@ export async function issueSessionToken(userId: string, organisationId: string, 
     const { data: durableUser, error: userError } = await client.from('operator_users')
       .select('id,email_verified,is_platform_admin,account_status')
       .eq('id', userId).maybeSingle();
-    if (userError || !durableUser || !durableUser.email_verified || durableUser.account_status !== 'ACTIVE') {
+    if (userError || !durableUser || durableUser.account_status !== 'ACTIVE') {
       throw new Error('Cannot issue a session for an unverified, inactive, or unknown OCC user.');
     }
     if (organisationId === '__PLATFORM__') {
@@ -207,8 +207,7 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
       if (userError || !dbUser || dbUser.account_status !== 'ACTIVE') {
         sendError(res,401,'USER_NOT_FOUND','Authenticated user is unavailable or inactive.',requestId); return;
       }
-      if (!dbUser.email_verified) { sendError(res,403,'EMAIL_VERIFICATION_REQUIRED','Verified email is required before accessing protected operator resources.',requestId); return; }
-      const profile = (dbUser.payload || {}) as Record<string, unknown>;
+protected resource email gate      const profile = (dbUser.payload || {}) as Record<string, unknown>;
       const durableUser = {
         id: String(dbUser.id), email: String(dbUser.email), full_name: String(dbUser.full_name),
         first_name: String(profile.first_name || String(dbUser.full_name).split(' ')[0] || ''),
