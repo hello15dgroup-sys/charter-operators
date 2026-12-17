@@ -3487,14 +3487,14 @@ operatorRouter.post('/webhooks/simulate', (req: AuthenticatedRequest, res) => {
     }
     const prev = doc.status;
     doc.status = 'VERIFIED';
-    doc.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+    doc.authenticity_status = 'MANUALLY_REVIEWED';
     doc.rejection_reason = null;
     doc.updated_at = now;
     const latest = doc.versions[doc.versions.length - 1];
     if (latest) {
       latest.status = 'VERIFIED';
-      latest.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
-      latest.reviewer_decision_reason = 'Verified by 15D Aviation Compliance Team.';
+      latest.authenticity_status = 'MANUALLY_REVIEWED';
+      latest.reviewer_decision_reason = 'Manually reviewed and approved by the 15D ICC Compliance Desk.';
       latest.reviewed_at = now;
     }
     if (doc.aircraft_id) {
@@ -3531,13 +3531,13 @@ operatorRouter.post('/webhooks/simulate', (req: AuthenticatedRequest, res) => {
     }
     const prev = cdoc.status;
     cdoc.status = 'ACCEPTED';
-    cdoc.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+    cdoc.authenticity_status = 'MANUALLY_REVIEWED';
     cdoc.rejection_reason = null;
     cdoc.updated_at = now;
     const latest = cdoc.versions[cdoc.versions.length - 1];
     if (latest) {
       latest.status = 'ACCEPTED';
-      latest.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+      latest.authenticity_status = 'MANUALLY_REVIEWED';
       latest.reviewer_decision_reason = 'Crew credential approved by 15D Compliance Team.';
       latest.reviewed_at = now;
     }
