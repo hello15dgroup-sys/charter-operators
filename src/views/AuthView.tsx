@@ -6,6 +6,7 @@ import {
   KeyRound,
   Link2,
   Lock,
+  Plane,
 } from 'lucide-react';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import { NeoCard, NeoInset } from '../components/NeumorphicPrimitives';
@@ -428,7 +429,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   return (
     <div className="min-h-screen bg-[#09090D] text-[#F8FAFC] flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden">
       <div className="absolute inset-0 z-0 overflow-hidden pointer-events-auto">
-        <div className="absolute inset-[-24%] scale-[1.48] opacity-90 [&>canvas]:w-full [&>canvas]:h-full [&>canvas]:object-cover">
+        <div className="absolute inset-[-24%] scale-[1.41] opacity-90 [&>canvas]:w-full [&>canvas]:h-full [&>canvas]:object-cover">
           <Spline scene="https://prod.spline.design/SoQL7QRyfca0qCWp/scene.splinecode" />
         </div>
       </div>
@@ -465,6 +466,24 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </NeoCard>
         </div>
       )}
+      <div className="w-full max-w-xl relative z-10 px-1">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="w-5 h-1 rounded-full silver-beam-bar" />
+            <div>
+              <h1 className="font-display-syncopate text-base sm:text-lg text-white">
+                15D WINGS™
+              </h1>
+              <div className="text-[11px] text-[#9E9CB5] tracking-widest uppercase">
+                Operators Command Center
+              </div>
+            </div>
+          </div>
+          <div className="w-10 h-10 rounded-full neo-icon-btn flex items-center justify-center text-sky-300">
+            <Plane className="w-4 h-4" />
+          </div>
+        </div>
+      </div>
       <div className="w-full max-w-xl relative z-10 px-1">
           <NeoCard className="space-y-5 bg-[#0B0C12]/90 backdrop-blur-xl border border-white/15 shadow-[0_28px_90px_rgba(0,0,0,0.65)]">
           {/* Primary Navigation Tabs (Hidden during Step 2 MFA Setup) */}
@@ -973,6 +992,42 @@ export const AuthView: React.FC<AuthViewProps> = ({
           )}
           </NeoCard>
       </div>
+
+      <footer className="w-full max-w-xl relative z-10 rounded-2xl bg-[#0B0C12]/75 backdrop-blur-md border border-white/10 px-4 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3">
+        <p className="font-display-syncopate text-[10px] text-[#B4B2C8] text-center sm:text-left leading-relaxed">
+          <span className="text-white">15D Wings™</span> is a brand product of{' '}
+          <span className="text-[#E2E8F0]">Sky Party Limited</span>{' '}
+          <span className="text-[#9E9CB5]">(RC8997727)</span>
+        </p>
+
+        <div className="flex items-center gap-3 shrink-0">
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/10 text-[#E2E8F0]"
+            title="International Civil Aviation Organization (ICAO)"
+          >
+            <svg viewBox="0 0 44 24" className="w-7 h-4 text-sky-300 shrink-0" fill="none" role="img" aria-label="ICAO emblem">
+              <path d="M2 8.5L13 11.5L14 13.5L4.5 11.5L2 8.5ZM3 12.5L13 14.2L13.6 15.8L6 14.5L3 12.5Z" fill="currentColor" fillOpacity="0.85" />
+              <path d="M42 8.5L31 11.5L30 13.5L39.5 11.5L42 8.5ZM41 12.5L31 14.2L30.4 15.8L38 14.5L41 12.5Z" fill="currentColor" fillOpacity="0.85" />
+              <circle cx="22" cy="12" r="7.5" stroke="currentColor" strokeWidth="1.4" />
+              <ellipse cx="22" cy="12" rx="3.6" ry="7.5" stroke="currentColor" strokeWidth="1.1" />
+              <path d="M14.8 12H29.2M16 8.5H28M16 15.5H28" stroke="currentColor" strokeWidth="1" />
+            </svg>
+            <span className="font-display-syncopate text-[10px] tracking-wider text-white">ICAO</span>
+          </div>
+
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/10 text-[#E2E8F0]"
+            title="International Air Transport Association (IATA)"
+          >
+            <svg viewBox="0 0 28 24" className="w-5 h-4 text-sky-300 shrink-0" fill="none" role="img" aria-label="IATA emblem">
+              <circle cx="14" cy="12" r="8.2" stroke="currentColor" strokeWidth="1.4" />
+              <path d="M7 9.5H21M5.8 12H22.2M7 14.5H21" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+              <path d="M14 3.8C16.8 6.4 16.8 17.6 14 20.2C11.2 17.6 11.2 6.4 14 3.8Z" stroke="currentColor" strokeWidth="1.1" />
+            </svg>
+            <span className="font-display-syncopate text-[10px] tracking-wider text-white">IATA</span>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 };
