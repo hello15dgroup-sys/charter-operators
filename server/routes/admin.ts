@@ -1254,6 +1254,37 @@ adminRouter.post('/mission-integrity/source-of-funds-evidence/:evidenceId/review
   return sendSuccess(res,200,data,req.requestId);
 });
 
+adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/payer-ownership-review', async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'PAYMENT_EVIDENCE_UNAVAILABLE','Payment evidence database is unavailable.',req.requestId);
+  const status=String(req.body?.status||'').toUpperCase();
+  const method=String(req.body?.verification_method||'').toUpperCase();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  const evidenceHash=String(req.body?.evidence_hash||'').trim()||null;
+  if(!['VERIFIED','EXCEPTION','REJECTED'].includes(status)||
+     !['BANK_ACCOUNT_OWNERSHIP_DOCUMENT','PROVIDER_ACCOUNT_OWNERSHIP','INDEPENDENT_BANK_CONFIRMATION'].includes(method)||
+     !evidenceReference||evidenceReference.length>240||
+     (evidenceHash&&!/^[a-f0-9]{64}$/i.test(evidenceHash))){
+    return sendError(res,400,'PAYER_OWNERSHIP_REVIEW_INPUT_INVALID','Provide a review outcome, independent ownership-verification method and evidence reference.',req.requestId);
+  }
+  const {data:evidence,error:evidenceError}=await client.from('mission_payment_evidence')
+    .select('id,mission_id,evidence_leg,payer_subject_id,declaration_id').eq('id',req.params.evidenceId).maybeSingle();
+  if(evidenceError) return sendError(res,503,'PAYMENT_EVIDENCE_LOOKUP_FAILED','Payment evidence could not be loaded.',req.requestId);
+  if(!evidence||evidence.evidence_leg!=='PAYMENT_TO_15D') return sendError(res,404,'PAYMENT_EVIDENCE_NOT_FOUND','Payment-to-15D evidence was not found.',req.requestId);
+  const {data:declaration,error:declarationError}=await client.from('mission_payment_declarations')
+    .select('expected_payer_subject_id,expected_remitter_subject_id').eq('id',evidence.declaration_id).maybeSingle();
+  if(declarationError||!declaration) return sendError(res,503,'PAYMENT_DECLARATION_LOOKUP_FAILED','Payment declaration could not be loaded.',req.requestId);
+  const expectedPayer=declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id;
+  if(evidence.payer_subject_id!==expectedPayer) return sendError(res,409,'DECLARED_REMITTER_MISMATCH','The payment evidence does not identify the declared remitter.',req.requestId);
+  const {data,error}=await client.rpc('record_mission_payment_payer_ownership_review',{
+    p_payment_evidence_id:evidence.id,p_status:status,p_verification_method:method,
+    p_evidence_reference:evidenceReference,p_evidence_hash:evidenceHash,
+    p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'PAYER_OWNERSHIP_REVIEW_FAILED','Payer-account ownership review could not be recorded.',req.requestId);
+  return sendSuccess(res,201,data,req.requestId);
+});
+
 adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/verify-bank-evidence', async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'PAYMENT_EVIDENCE_UNAVAILABLE','Payment evidence database is unavailable.',req.requestId);
@@ -1272,6 +1303,13 @@ adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/verify-bank-ev
   const {data:subject,error:subjectError}=await client.from('identity_subjects')
     .select('canonical_name').eq('id',remitterSubjectId).maybeSingle();
   if(subjectError||!subject?.canonical_name) return sendError(res,409,'VERIFIED_REMITTER_IDENTITY_REQUIRED','The declared remitter identity is not sufficiently resolved.',req.requestId);
+  const {data:ownershipReview,error:ownershipReviewError}=await client.from('mission_payment_payer_ownership_reviews')
+    .select('id,status,payer_subject_id,evidence_reference,verification_method,review_version')
+    .eq('payment_evidence_id',evidence.id).order('review_version',{ascending:false}).limit(1).maybeSingle();
+  if(ownershipReviewError) return sendError(res,503,'PAYER_OWNERSHIP_REVIEW_LOOKUP_FAILED','Payer-account ownership review could not be loaded.',req.requestId);
+  if(!ownershipReview||ownershipReview.status!=='VERIFIED'||ownershipReview.payer_subject_id!==remitterSubjectId) {
+    return sendError(res,409,'PAYER_ACCOUNT_OWNERSHIP_REVIEW_REQUIRED','A separate ICC review of independent payer-account ownership evidence is required. A matching account name alone is insufficient.',req.requestId);
+  }
   const {data:bank,error:bankError}=await client.from('bank_transaction_evidence')
     .select('id,session_id,provider_code,provider_reference,bank_reference,external_transaction_id,source_account_name,destination_payment_account_id,amount,currency,transaction_status')
     .eq('id',bankEvidenceId).maybeSingle();
@@ -1293,7 +1331,7 @@ adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/verify-bank-ev
     p_recipient_subject_id:declaration.expected_recipient_subject_id||null,
     p_bank_transaction_evidence_id:bank.id,p_collection_transaction_id:null,p_payment_transaction_id:null,
     p_provider_code:bank.provider_code,p_provider_reference:bank.provider_reference||bank.bank_reference||bank.external_transaction_id,
-    p_provider_signature_verified:false,p_payer_ownership_verified:true,
+    p_provider_signature_verified:false,p_payer_ownership_verified:ownershipReview.status==='VERIFIED',
     p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
   });
   if(error) return sendError(res,409,'PAYMENT_EVIDENCE_VERIFICATION_FAILED','Payment evidence could not be verified against the trusted bank record.',req.requestId);
