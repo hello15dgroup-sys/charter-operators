@@ -214,9 +214,13 @@ export default {
     const url = new URL(request.url);
     const isApiRoute =
       url.pathname.startsWith('/v1/') || url.pathname.startsWith('/api/');
+    const isPublicMtlegPage =
+      url.pathname === '/empty-legs' || url.pathname.startsWith('/empty-legs/') ||
+      url.pathname === '/sitemap.xml' || url.pathname === '/robots.txt' ||
+      url.pathname.startsWith('/mtleg/offer/');
 
     // Distribute built SPA/static assets on GET/HEAD requests outside API routes
-    if (!isApiRoute && (request.method === 'GET' || request.method === 'HEAD')) {
+    if (!isApiRoute && !isPublicMtlegPage && (request.method === 'GET' || request.method === 'HEAD')) {
       if (env.ASSETS) {
         return env.ASSETS.fetch(request);
       }
