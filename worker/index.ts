@@ -84,6 +84,16 @@ async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Re
   if (!env.COMMS_SERVICE || !env.COMMS_ISSUER_SECRET || env.COMMS_ISSUER_SECRET.length < 32) {
     return unavailable(503, 'COMMS_SERVICE_UNAVAILABLE', 'The secure communications service is not configured.');
   }
+  const url = new URL(request.url);
+  const targetPath = url.pathname.replace(/^\/v1\/operator\/comms(?=\/|$)/, '/v1');
+  const target = new URL(targetPath + url.search, 'https://comms.internal');
+  // The WebSocket handshake carries a single-use ticket issued by 15d-comms.
+  // The communications Worker verifies that ticket and re-checks active membership.
+  if (request.headers.get('Upgrade') === 'websocket') {
+    const socketHeaders = new Headers(request.headers);
+    socketHeaders.delete('Origin');
+    return env.COMMS_SERVICE.fetch(new Request(target.toString(), { method: 'GET', headers: socketHeaders }));
+  }
   const bearer = request.headers.get('Authorization') || '';
   if (!bearer.startsWith('Bearer ')) return unavailable(401, 'AUTHENTICATION_REQUIRED', 'A valid OCC session is required.');
   const session = await verifySessionToken(bearer.slice(7).trim());
@@ -118,9 +128,6 @@ async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Re
   const body = base64UrlText(JSON.stringify(payload));
   const assertion = `${header}.${body}.${await hmacSha256(env.COMMS_ISSUER_SECRET, `${header}.${body}`)}`;
 
-  const url = new URL(request.url);
-  const targetPath = url.pathname.replace(/^\/v1\/operator\/comms(?=\/|$)/, '/v1');
-  const target = new URL(targetPath + url.search, 'https://comms.internal');
   const headers = new Headers(request.headers);
   headers.set('Authorization', `Bearer ${assertion}`);
   headers.delete('Origin');
