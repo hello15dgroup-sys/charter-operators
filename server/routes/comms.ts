@@ -17,7 +17,7 @@ commsRouter.post('/assertion', requireOperatorAuth, (req: AuthenticatedRequest, 
   }
   // ORM identity is the verified operator record linked to this organisation.
   // Do not substitute an organisation UUID or user-selected operator identifier.
-  if (!auth.ormOperatorUuid || auth.organisationId === '__PLATFORM__') {
+  if (!auth.ormOperatorUuid || !auth.ormOperatorCode || auth.organisationId === '__PLATFORM__') {
     res.status(403).json({ success: false, error: { code: 'ORM_IDENTITY_REQUIRED', message: 'This OCC account is not linked to a verified ORM identity.' } });
     return;
   }
@@ -30,7 +30,7 @@ commsRouter.post('/assertion', requireOperatorAuth, (req: AuthenticatedRequest, 
     actor_type: 'OCC',
     actor_id: auth.userId,
     org_id: auth.organisationId,
-    orm_identity: auth.ormOperatorUuid,
+    orm_identity: auth.ormOperatorCode,\n    orm_operator_uuid: auth.ormOperatorUuid,
     iat: now,
     exp: now + 300,
   }));
