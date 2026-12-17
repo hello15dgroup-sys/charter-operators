@@ -89,3 +89,8 @@ end;
 $function$;
 revoke all on function public.record_mission_payment_payer_ownership_review(uuid,text,text,text,text,text,text) from public,anon,authenticated;
 grant execute on function public.record_mission_payment_payer_ownership_review(uuid,text,text,text,text,text,text) to service_role;
+
+drop trigger if exists trg_integrity_dirty_payer_ownership_reviews on public.mission_payment_payer_ownership_reviews;
+create trigger trg_integrity_dirty_payer_ownership_reviews
+after insert on public.mission_payment_payer_ownership_reviews
+for each row execute function private.mark_mission_integrity_dirty();
