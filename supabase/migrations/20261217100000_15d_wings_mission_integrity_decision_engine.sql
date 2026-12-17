@@ -8,6 +8,10 @@ alter table public.mission_integrity_assessments
     check (decision_code in ('GO','CONDITIONAL','HOLD','NO_GO')),
   add column if not exists decision_summary text not null default 'Assessment has not been completed.';
 
+alter table public.mission_integrity_events drop constraint if exists mission_integrity_events_domain_check;
+alter table public.mission_integrity_events add constraint mission_integrity_events_domain_check
+  check (domain in ('IDENTITY','COMMERCIAL','PAYMENT','AML','MCF','FLIGHT','OVERALL'));
+
 create index if not exists mission_integrity_decision_idx
   on public.mission_integrity_assessments (decision_code, last_evaluated_at desc);
 
@@ -43,6 +47,9 @@ begin
   if v_decision not in ('GO','CONDITIONAL','HOLD','NO_GO') then
     raise exception 'INVALID_MISSION_INTEGRITY_DECISION';
   end if;
+  if coalesce(p_payload->>'risk_level','UNASSESSED') not in ('UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED') then
+    raise exception 'INVALID_MISSION_INTEGRITY_RISK';
+  end if;
 
   foreach v_domain in array array['identity','commercial','payment','aml','mcf','flight'] loop
     v_new := p_payload->>(v_domain || '_status');
@@ -77,7 +84,7 @@ begin
     'flight',v_assessment.flight_status,
     'decision_code',v_assessment.decision_code
   );
-  v_version := v_assessment.state_version + 1;
+  v_version := case when v_assessment.last_evaluated_at is null then 1 else v_assessment.state_version + 1 end;
 
   update public.mission_integrity_assessments
   set identity_status = p_payload->>'identity_status',
