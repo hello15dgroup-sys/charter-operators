@@ -642,6 +642,20 @@ export const occApi = {
     currency_code: string; fifteen_d_fee_amount: number; customer_amount: number;
     status: string; expires_at: string; pricing_policy_version?: string;
   }>>('/empty-legs'),
+  getMtlegInterests: () => request<Array<{
+    id: string; inventory_id: string; requester_type: string; requester_name: string | null;
+    requester_email: string; requested_seats: number; request_details: Record<string, unknown>;
+    status: string; created_at: string; inventory: {
+      public_reference: string; departure_icao: string; arrival_icao: string;
+      aircraft_type: string; available_seats: number; status: string; expires_at: string;
+    } | null;
+  }>>('/empty-legs/interests'),
+  issueMtlegOffer: (interestId: string, body: { operator_confirmation_reference: string; valid_hours: number }) =>
+    request<unknown>('/empty-legs/interests/' + encodeURIComponent(interestId) + '/offer', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': 'mtleg-offer-' + interestId + '-' + Date.now() },
+      body: JSON.stringify(body),
+    }),
   submitMtleg: (body: {
     aircraft_authorization_id: string; aircraft_type: string; aircraft_registration: string;
     departure_icao: string; arrival_icao: string; departure_window_start: string;
