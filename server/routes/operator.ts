@@ -31,6 +31,7 @@ import {
 } from '../stateEngine.ts';
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 import {
+  dispatchGasEmail,
   getMailerReadiness,
   notifyOperatorByOrganisation,
   sendOperatorCommunicationEmail,
@@ -2202,6 +2203,250 @@ const OPERATOR_ACADEMY_QUESTIONS = [
   { id: 'orm-rotation', q: 'Can an operator be primary for one mission and secondary or shadow for another?', options: ['Yes. ORM roles are mission-specific and rotate.', 'No. Primary status is permanent.', 'Only after changing organisation.'], correct: 0, explain: 'There is no permanent primary position.' },
   { id: 'sky-party', q: 'What does Sky Party permit?', options: ['Unrestricted party behaviour.', 'A curated social-networking experience subject to aircraft, crew and safety rules.', 'An exemption from operator policies.'], correct: 1, explain: 'It is a name for a controlled social experience, not a safety exemption.' },
 ] as const;
+
+
+const OPERATOR_SLE_BUCKET = 'operator-sle-private';
+const OPERATOR_SLE_INTERNAL_EMAILS = ['ops@15dwings.com.ng', 'icc@15dwings.com.ng'];
+
+function escapeSleHtml(value: string): string {
+  return String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function renderSleMarkdown(markdown: string): string {
+  const lines = markdown.split(/\r?\n/);
+  const output: string[] = [];
+  let inList = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) {
+      if (inList) { output.push('</ul>'); inList = false; }
+      continue;
+    }
+    if (line.startsWith('# ')) {
+      if (inList) { output.push('</ul>'); inList = false; }
+      output.push('<h1>' + escapeSleHtml(line.slice(2)) + '</h1>');
+    } else if (line.startsWith('## ')) {
+      if (inList) { output.push('</ul>'); inList = false; }
+      output.push('<h2>' + escapeSleHtml(line.slice(3)) + '</h2>');
+    } else if (line.startsWith('**') && line.endsWith('**')) {
+      output.push('<p><strong>' + escapeSleHtml(line.slice(2, -2)) + '</strong></p>');
+    } else if (line.startsWith('- ')) {
+      if (!inList) { output.push('<ul>'); inList = true; }
+      output.push('<li>' + escapeSleHtml(line.slice(2)).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>') + '</li>');
+    } else {
+      if (inList) { output.push('</ul>'); inList = false; }
+      output.push('<p>' + escapeSleHtml(line).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>') + '</p>');
+    }
+  }
+  if (inList) output.push('</ul>');
+  return output.join('\n');
+}
+
+function signedSleHtml(params: {
+  organisationName: string; operatorCode: string; version: string; terms: string;
+  signerName: string; signerTitle: string; signerEmail: string; acceptedAt: string;
+  signatureDataUrl: string;
+}): string {
+  return '<!doctype html><html><head><meta charset="utf-8"><title>15D Wings Operator SLE</title><style>' +
+  '@page{size:A4;margin:18mm}body{font-family:Arial,sans-serif;color:#172033;line-height:1.62;font-size:11pt;max-width:900px;margin:32px auto;padding:0 24px}' +
+  'h1{font-size:22pt;line-height:1.25;color:#0b1424}h2{font-size:14pt;margin:26px 0 8px;color:#145fc2;border-bottom:1px solid #dbe4ef;padding-bottom:6px}' +
+  'p{margin:8px 0}li{margin:5px 0}ul{padding-left:22px}.meta{background:#f5f8fc;border:1px solid #dbe4ef;border-radius:10px;padding:14px;margin:18px 0}' +
+  '.signature{margin-top:28px;padding-top:20px;border-top:1px solid #ccd5e0}.signature img{max-width:280px;max-height:110px;object-fit:contain;display:block;margin:10px 0}.foot{margin-top:30px;font-size:9pt;color:#64748b}</style></head><body>' +
+  '<div style="font-size:10pt;letter-spacing:2px;color:#1877F2;font-weight:bold">15D WINGS™ · ARCHITECTS OF CERTAINTY</div>' +
+  renderSleMarkdown(params.terms) +
+  '<div class="meta"><strong>Operator:</strong> ' + escapeSleHtml(params.organisationName) +
+  '<br><strong>ORM reference:</strong> ' + escapeSleHtml(params.operatorCode) +
+  '<br><strong>Agreement version:</strong> ' + escapeSleHtml(params.version) +
+  '<br><strong>Agreement accepted:</strong> ' + escapeSleHtml(params.acceptedAt) + '</div>' +
+  '<div class="signature"><h2>Electronic acceptance and signature</h2><p><strong>Signatory:</strong> ' + escapeSleHtml(params.signerName) +
+  '</p><p><strong>Title / capacity:</strong> ' + escapeSleHtml(params.signerTitle) + '</p><p><strong>Email:</strong> ' + escapeSleHtml(params.signerEmail) +
+  '</p><img src="' + params.signatureDataUrl + '" alt="Operator electronic signature"><p>Signed electronically on ' + escapeSleHtml(params.acceptedAt) +
+  '. The signature image and immutable acceptance metadata are retained in the private 15D Wings agreement record.</p></div>' +
+  '<div class="foot">This electronic agreement copy is issued by 15D Wings™. Retain it with your operator records. A printed or PDF copy may be produced using your browser Print / Save as PDF function.</div></body></html>';
+}
+
+operatorRouter.get('/sle', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!auth.ormOperatorUuid) {
+    sendError(res, 409, 'ORM_OPERATOR_LINK_REQUIRED', 'A permanent ORM operator identity must be linked before the SLE can be signed.', req.requestId);
+    return;
+  }
+  const client = getSupabaseAdmin();
+  if (!client) {
+    sendError(res, 503, 'SLE_UNAVAILABLE', 'The operator SLE service is unavailable. Please retry.', req.requestId);
+    return;
+  }
+  const [{ data: org, error: orgError }, { data: version, error: versionError }] = await Promise.all([
+    client.from('organisations').select('id,legal_name,orm_operator_id').eq('id', auth.organisationId).maybeSingle(),
+    client.from('operator_sle_versions').select('version,title,terms_markdown,terms_sha256,effective_at').eq('status', 'ACTIVE').order('effective_at', { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  if (orgError || versionError || !org || !version || org.orm_operator_id !== auth.ormOperatorUuid) {
+    sendError(res, 503, 'SLE_UNAVAILABLE', 'The active SLE version or organisation identity could not be verified.', req.requestId);
+    return;
+  }
+  const { data: acceptance, error: acceptanceError } = await client.from('operator_sle_acceptances')
+    .select('id,signer_name,signer_title,signer_email,notification_cc,agreement_version,agreement_sha256,signature_method,accepted_at,mail_dispatched,mail_error,signed_document_storage_path')
+    .eq('operator_id', auth.ormOperatorUuid).eq('agreement_version', version.version).eq('status', 'ACCEPTED').maybeSingle();
+  if (acceptanceError) {
+    sendError(res, 503, 'SLE_UNAVAILABLE', 'Your SLE acceptance status could not be loaded.', req.requestId);
+    return;
+  }
+  let signedDocumentUrl: string | null = null;
+  if (acceptance && acceptance.signed_document_storage_path) {
+    const { data: signed } = await client.storage.from(OPERATOR_SLE_BUCKET)
+      .createSignedUrl(acceptance.signed_document_storage_path, 3600, { download: '15D-Wings-Operator-SLE-' + version.version + '.html' });
+    signedDocumentUrl = signed?.signedUrl || null;
+  }
+  const user = store.users.find((item) => item.id === auth.userId);
+  sendSuccess(res, 200, {
+    organisation_name: org.legal_name, operator_uuid: auth.ormOperatorUuid,
+    version: version.version, title: version.title, terms_markdown: version.terms_markdown,
+    terms_sha256: version.terms_sha256, effective_at: version.effective_at,
+    required: !acceptance,
+    acceptance: acceptance ? {
+      id: acceptance.id, signer_name: acceptance.signer_name, signer_title: acceptance.signer_title,
+      signer_email: acceptance.signer_email, notification_cc: acceptance.notification_cc || [],
+      agreement_version: acceptance.agreement_version, agreement_sha256: acceptance.agreement_sha256,
+      signature_method: acceptance.signature_method, accepted_at: acceptance.accepted_at,
+      mail_dispatched: acceptance.mail_dispatched, mail_error: acceptance.mail_error,
+      signed_document_url: signedDocumentUrl,
+    } : null,
+    current_user_name: user?.full_name || '', current_user_email: user?.email || '',
+  }, req.requestId);
+});
+
+operatorRouter.post('/sle/accept', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!auth.ormOperatorUuid) {
+    sendError(res, 409, 'ORM_OPERATOR_LINK_REQUIRED', 'A permanent ORM operator identity must be linked before the SLE can be signed.', req.requestId);
+    return;
+  }
+  const client = getSupabaseAdmin();
+  if (!client) {
+    sendError(res, 503, 'SLE_UNAVAILABLE', 'The operator SLE service is unavailable. Please retry.', req.requestId);
+    return;
+  }
+  const signerName = String(req.body?.signer_name || '').trim().slice(0, 160);
+  const signerTitle = String(req.body?.signer_title || '').trim().slice(0, 120);
+  const acceptanceConfirmed = req.body?.acceptance_confirmed === true;
+  const signatureMethod = String(req.body?.signature_method || '').toUpperCase();
+  const signatureDataUrl = String(req.body?.signature_data_url || '');
+  const idempotencyKey = String(req.headers['idempotency-key'] || req.body?.idempotency_key || '').trim();
+  const rawCc = Array.isArray(req.body?.notification_cc) ? req.body.notification_cc : String(req.body?.notification_cc || '').split(',');
+  const ccEmails = [...new Set(rawCc.map((v: unknown) => String(v || '').trim().toLowerCase()).filter((v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)))].slice(0, 5);
+  if (!signerName || !signerTitle || !acceptanceConfirmed || !['DRAWN','UPLOADED'].includes(signatureMethod) || idempotencyKey.length < 12 || idempotencyKey.length > 128) {
+    sendError(res, 422, 'SLE_ACCEPTANCE_INCOMPLETE', 'Enter the authorised signatory details, confirm acceptance, provide a signature and submit a valid request reference.', req.requestId);
+    return;
+  }
+  const match = signatureDataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    sendError(res, 422, 'SLE_SIGNATURE_INVALID', 'Draw a signature or upload a PNG, JPG or WEBP signature image.', req.requestId);
+    return;
+  }
+  const signatureMime = match[1];
+  const signatureBytes = Buffer.from(match[2], 'base64');
+  if (signatureBytes.length < 100 || signatureBytes.length > 3 * 1024 * 1024) {
+    sendError(res, 413, 'SLE_SIGNATURE_SIZE_INVALID', 'Signature image must be smaller than 3 MB.', req.requestId);
+    return;
+  }
+  const isPng = signatureMime === 'image/png' && signatureBytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+  const isJpeg = signatureMime === 'image/jpeg' && signatureBytes[0] === 0xff && signatureBytes[1] === 0xd8 && signatureBytes[2] === 0xff;
+  const isWebp = signatureMime === 'image/webp' && signatureBytes.subarray(0, 4).toString() === 'RIFF' && signatureBytes.subarray(8, 12).toString() === 'WEBP';
+  if (!(isPng || isJpeg || isWebp)) {
+    sendError(res, 422, 'SLE_SIGNATURE_INVALID', 'The uploaded signature does not match its declared image format.', req.requestId);
+    return;
+  }
+
+  const [{ data: org, error: orgError }, { data: version, error: versionError }, { data: membership, error: membershipError }] = await Promise.all([
+    client.from('organisations').select('id,legal_name,orm_operator_id').eq('id', auth.organisationId).maybeSingle(),
+    client.from('operator_sle_versions').select('version,title,terms_markdown,terms_sha256').eq('status', 'ACTIVE').order('effective_at', { ascending: false }).limit(1).maybeSingle(),
+    client.from('organisation_memberships').select('role,status').eq('organisation_id', auth.organisationId).eq('user_id', auth.userId).eq('status', 'ACTIVE').maybeSingle(),
+  ]);
+  if (orgError || versionError || membershipError || !org || !version || !membership || org.orm_operator_id !== auth.ormOperatorUuid) {
+    sendError(res, 409, 'SLE_SIGNATORY_NOT_VERIFIED', 'The organisation, active SLE version or signatory membership could not be verified.', req.requestId);
+    return;
+  }
+  if (!['ORG_OWNER','ADMIN'].includes(String(membership.role))) {
+    sendError(res, 403, 'SLE_SIGNATORY_NOT_AUTHORISED', 'Only an organisation owner or administrator may sign the operator SLE. Ask your authorised company signatory to complete it.', req.requestId);
+    return;
+  }
+  const user = store.users.find((item) => item.id === auth.userId);
+  const signerEmail = String(user?.email || '').trim().toLowerCase();
+  if (!signerEmail) {
+    sendError(res, 403, 'SLE_SIGNATORY_EMAIL_UNAVAILABLE', 'The authenticated signatory email could not be verified.', req.requestId);
+    return;
+  }
+  const { data: existing, error: existingError } = await client.from('operator_sle_acceptances')
+    .select('id,accepted_at,signed_document_storage_path')
+    .eq('operator_id', auth.ormOperatorUuid).eq('agreement_version', version.version).eq('status', 'ACCEPTED').maybeSingle();
+  if (existingError) {
+    sendError(res, 503, 'SLE_STATUS_UNAVAILABLE', 'Existing SLE acceptance could not be checked.', req.requestId);
+    return;
+  }
+  if (existing) {
+    const { data: signed } = await client.storage.from(OPERATOR_SLE_BUCKET)
+      .createSignedUrl(existing.signed_document_storage_path, 3600, { download: '15D-Wings-Operator-SLE-' + version.version + '.html' });
+    sendSuccess(res, 200, { status: 'ALREADY_ACCEPTED', accepted_at: existing.accepted_at, signed_document_url: signed?.signedUrl || null }, req.requestId);
+    return;
+  }
+  const acceptedAt = new Date().toISOString();
+  const agreementId = crypto.randomUUID();
+  const extension = signatureMime === 'image/jpeg' ? 'jpg' : signatureMime === 'image/webp' ? 'webp' : 'png';
+  const signaturePath = auth.organisationId + '/' + auth.ormOperatorUuid + '/' + version.version + '/' + agreementId + '/signature.' + extension;
+  const signatureSha = crypto.createHash('sha256').update(signatureBytes).digest('hex');
+  const signatureUpload = await client.storage.from(OPERATOR_SLE_BUCKET).upload(signaturePath, signatureBytes, { contentType: signatureMime, upsert: false });
+  if (signatureUpload.error) {
+    sendError(res, 503, 'SLE_SIGNATURE_STORAGE_FAILED', 'The signature could not be securely stored. The agreement has not been accepted.', req.requestId);
+    return;
+  }
+  const signedHtml = signedSleHtml({
+    organisationName: org.legal_name, operatorCode: auth.ormOperatorUuid, version: version.version,
+    terms: version.terms_markdown, signerName, signerTitle, signerEmail, acceptedAt, signatureDataUrl,
+  });
+  const signedHtmlBytes = Buffer.from(signedHtml, 'utf8');
+  const signedHtmlPath = auth.organisationId + '/' + auth.ormOperatorUuid + '/' + version.version + '/' + agreementId + '/signed-agreement.html';
+  const htmlSha = crypto.createHash('sha256').update(signedHtmlBytes).digest('hex');
+  const documentUpload = await client.storage.from(OPERATOR_SLE_BUCKET).upload(signedHtmlPath, signedHtmlBytes, { contentType: 'text/html; charset=utf-8', upsert: false });
+  if (documentUpload.error) {
+    await client.storage.from(OPERATOR_SLE_BUCKET).remove([signaturePath]);
+    sendError(res, 503, 'SLE_DOCUMENT_STORAGE_FAILED', 'The signed agreement copy could not be securely stored. The agreement has not been accepted.', req.requestId);
+    return;
+  }
+  const { data: acceptance, error: insertError } = await client.from('operator_sle_acceptances').insert({
+    id: agreementId, operator_id: auth.ormOperatorUuid, organisation_id: auth.organisationId,
+    signed_by_user_id: auth.userId, signer_name: signerName, signer_title: signerTitle, signer_email: signerEmail,
+    notification_cc: ccEmails, agreement_version: version.version, agreement_sha256: version.terms_sha256,
+    signature_method: signatureMethod, signature_storage_path: signaturePath, signature_sha256: signatureSha,
+    signed_document_storage_path: signedHtmlPath, signed_document_sha256: htmlSha, accepted_at: acceptedAt,
+    ip_address: requestIp(req) || null, user_agent: String(req.headers['user-agent'] || '').slice(0, 1000),
+    idempotency_key: idempotencyKey,
+  }).select('id,accepted_at').single();
+  if (insertError || !acceptance) {
+    await client.storage.from(OPERATOR_SLE_BUCKET).remove([signaturePath, signedHtmlPath]);
+    sendError(res, insertError?.code === '23505' ? 409 : 503, insertError?.code === '23505' ? 'SLE_ALREADY_ACCEPTED' : 'SLE_ACCEPTANCE_FAILED', insertError?.code === '23505' ? 'An SLE acceptance already exists for this operator and version.' : 'The signed agreement could not be recorded. No acceptance has been assumed.', req.requestId);
+    return;
+  }
+
+  const ccRecipients = [...new Set([...OPERATOR_SLE_INTERNAL_EMAILS, ...ccEmails].filter((email) => email !== signerEmail))];
+  const mail = await dispatchGasEmail({
+    to: signerEmail, cc: ccRecipients,
+    subject: '15D Wings™ Operator SLE signed — ' + org.legal_name + ' — ' + version.version,
+    text: 'The 15D Wings™ Operator Service Level Engagement has been signed by ' + signerName + ' (' + signerTitle + ') for ' + org.legal_name + '. The signed agreement is attached as an HTML document. Retain it with your company records. Contact ops@15dwings.com.ng or icc@15dwings.com.ng for assistance.',
+    html: '<p>Hello ' + escapeSleHtml(signerName) + ',</p><p>Your signed 15D Wings™ Operator SLE for <strong>' + escapeSleHtml(org.legal_name) + '</strong> has been recorded.</p><p>The signed agreement is attached. The same copy is available in your authenticated Compliance section.</p><p>Operations: ops@15dwings.com.ng<br>ICC support: icc@15dwings.com.ng</p>',
+    template: 'OPERATOR_SLE_SIGNED',
+    metadata: { request_id: 'sle_' + agreementId.replace(/-/g, ''), organisation_id: auth.organisationId, agreement_version: version.version },
+    attachments: [{ filename: '15D-Wings-Operator-SLE-' + version.version + '.html', mime_type: 'text/html', content_base64: signedHtmlBytes.toString('base64') }],
+  });
+  await client.from('operator_sle_acceptances').update({ mail_dispatched: mail.dispatched, mail_error: mail.dispatched ? null : String(mail.reason || 'Mail dispatch not confirmed').slice(0, 500) }).eq('id', agreementId);
+  const { data: signed } = await client.storage.from(OPERATOR_SLE_BUCKET)
+    .createSignedUrl(signedHtmlPath, 3600, { download: '15D-Wings-Operator-SLE-' + version.version + '.html' });
+  sendSuccess(res, 201, {
+    status: 'ACCEPTED', acceptance_id: agreementId, accepted_at: acceptedAt,
+    signed_document_url: signed?.signedUrl || null, mail_dispatched: mail.dispatched,
+    mail_notice: mail.dispatched ? 'Signed SLE emailed to the signatory, nominated CC recipients and ICC.' : 'Agreement recorded; email dispatch was not confirmed: ' + (mail.reason || 'unknown mail error') + '. Download your signed copy from Compliance.',
+  }, req.requestId);
+});
 
 operatorRouter.get('/academy/assessment', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
