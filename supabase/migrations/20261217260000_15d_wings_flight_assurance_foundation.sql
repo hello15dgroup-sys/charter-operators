@@ -216,19 +216,25 @@ begin
       raise exception 'VALID_TIME_BOUNDED_PIC_FINAL_DECISION_REQUIRED';
     end if;
   elsif p_pillar='LICENSED_DISPATCHER_ACKNOWLEDGEMENT' then
-    if p_actor_type<>'LICENSED_DISPATCHER' or p_operator_user_id is null then raise exception 'LICENSED_DISPATCHER_IDENTITY_REQUIRED'; end if;
-    select * into v_person from public.operator_personnel
-    where id=p_actor_id and organisation_id=p_operator_id and role='DISPATCHER' and status='VERIFIED';
-    if not found or not exists (
-      select 1 from public.operator_personnel_auth_links l
-      where l.organisation_id=p_operator_id and l.operator_user_id=p_operator_user_id
-        and l.personnel_id=p_actor_id and l.status='ACTIVE'
-    ) or not exists(select 1 from public.organisation_memberships m where m.user_id=p_operator_user_id and m.organisation_id=p_operator_id and m.status='ACTIVE') then raise exception 'VERIFIED_DISPATCHER_PERSONNEL_LINK_REQUIRED'; end if;
-    select evidence_payload,assurance_status into v_crew,v_crew_status from public.mission_operator_assurance
-    where mission_id=p_mission_id and operator_id=p_operator_id and pillar='CREW'
-    order by version desc limit 1;
-    if v_crew is null or v_crew_status<>'VERIFIED' or v_crew->>'dispatcher_personnel_id' is distinct from p_actor_id then
-      raise exception 'DISPATCHER_NOT_ASSIGNED_TO_MISSION_CREW';
+    if p_assurance_status='NOT_APPLICABLE' and p_actor_type='ICC_COMPLIANCE' then
+      if nullif(btrim(p_evidence_reference),'') is null or nullif(btrim(p_evidence_payload->>'reason_code'),'') is null then
+        raise exception 'DISPATCHER_NOT_APPLICABLE_BASIS_REQUIRED';
+      end if;
+    else
+      if p_actor_type<>'LICENSED_DISPATCHER' or p_operator_user_id is null or p_assurance_status<>'VERIFIED' then raise exception 'LICENSED_DISPATCHER_IDENTITY_REQUIRED'; end if;
+      select * into v_person from public.operator_personnel
+      where id=p_actor_id and organisation_id=p_operator_id and role='DISPATCHER' and status='VERIFIED';
+      if not found or not exists (
+        select 1 from public.operator_personnel_auth_links l
+        where l.organisation_id=p_operator_id and l.operator_user_id=p_operator_user_id
+          and l.personnel_id=p_actor_id and l.status='ACTIVE'
+      ) or not exists(select 1 from public.organisation_memberships m where m.user_id=p_operator_user_id and m.organisation_id=p_operator_id and m.status='ACTIVE') then raise exception 'VERIFIED_DISPATCHER_PERSONNEL_LINK_REQUIRED'; end if;
+      select evidence_payload,assurance_status into v_crew,v_crew_status from public.mission_operator_assurance
+      where mission_id=p_mission_id and operator_id=p_operator_id and pillar='CREW'
+      order by version desc limit 1;
+      if v_crew is null or v_crew_status<>'VERIFIED' or v_crew->>'dispatcher_personnel_id' is distinct from p_actor_id then
+        raise exception 'DISPATCHER_NOT_ASSIGNED_TO_MISSION_CREW';
+      end if;
     end if;
   elsif p_pillar='AIRCRAFT' and p_assurance_status='VERIFIED' then
     if nullif(v_mission.operator_aircraft,'') is null or p_actor_type not in ('OPERATOR','ICC_COMPLIANCE') then
