@@ -24,7 +24,8 @@ export const OperatorSlePanel: React.FC<{
   organisationName: string;
   signerName: string;
   signerEmail: string;
-}> = ({ organisationName, signerName, signerEmail }) => {
+  onAccepted?: () => void;
+}> = ({ organisationName, signerName, signerEmail, onAccepted }) => {
   const [sle, setSle] = useState<SleResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -149,6 +150,7 @@ export const OperatorSlePanel: React.FC<{
         signature_data_url: signatureData,
       }, crypto.randomUUID());
       setNotice(result.mail_notice || 'Your SLE has been signed and recorded.');
+      onAccepted?.();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'The SLE could not be signed. No acceptance has been assumed.');
