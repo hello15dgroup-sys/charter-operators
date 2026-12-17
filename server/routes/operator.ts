@@ -3903,3 +3903,61 @@ operatorRouter.post('/missions/:mission_reference/flight-assurance/pic-final-dec
   if(error) { sendError(res,409,'PIC_FINAL_DECISION_FAILED','PIC final GO/NO-GO decision could not be recorded.',req.requestId); return; }
   sendSuccess(res,200,{decision,...(data as Record<string,unknown>)},req.requestId);
 });
+
+
+operatorRouter.post('/missions/:mission_reference/flight-assurance/:pillar/submit', async (req: AuthenticatedRequest, res) => {
+  const auth=req.auth!;
+  if(!hasPermission(auth,'ACKNOWLEDGE_MISSION')) {
+    sendError(res,403,'FORBIDDEN_ROLE_PERMISSION','Role cannot submit mission flight-assurance evidence.',req.requestId); return;
+  }
+  const client=getSupabaseAdmin();
+  if(!client) { sendError(res,503,'FLIGHT_ASSURANCE_UNAVAILABLE','Flight assurance database is unavailable.',req.requestId); return; }
+  const missionId=String(req.params.mission_reference||'').trim();
+  const pillar=String(req.params.pillar||'').toUpperCase();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  if(!['AIRCRAFT','PERMIT','SLOT','FUEL'].includes(pillar)||!missionId||!evidenceReference) {
+    sendError(res,400,'FLIGHT_ASSURANCE_SUBMISSION_INVALID','A supported pillar and evidence reference are required.',req.requestId); return;
+  }
+  const {data:mission,error:missionError}=await client.from('missions').select('id,operator_id').eq('id',missionId).maybeSingle();
+  if(missionError||!mission||mission.operator_id!==auth.organisationId) {
+    sendError(res,404,'MISSION_NOT_ASSIGNED_TO_OPERATOR','Mission is not assigned to this operator organisation.',req.requestId); return;
+  }
+  const {data,error}=await client.rpc('record_mission_flight_assurance',{
+    p_mission_id:missionId,p_operator_id:auth.organisationId,p_pillar:pillar,
+    p_assurance_status:'RECEIVED',p_evidence_type:String(req.body?.evidence_type||'OPERATOR_EVIDENCE').slice(0,80),
+    p_evidence_reference:evidenceReference,p_evidence_payload:{notes:String(req.body?.notes||'').slice(0,1000)},
+    p_source_channel:'OPERATOR_PORTAL',p_source_identity:auth.userId,
+    p_actor_type:'OPERATOR',p_actor_id:auth.userId,p_operator_user_id:auth.userId,p_valid_until:null,
+  });
+  if(error) { sendError(res,409,'FLIGHT_ASSURANCE_SUBMISSION_FAILED','Flight-assurance evidence could not be submitted.',req.requestId); return; }
+  sendSuccess(res,202,data,req.requestId);
+});
+
+operatorRouter.post('/missions/:mission_reference/flight-assurance/dispatcher-acknowledgement', async (req: AuthenticatedRequest, res) => {
+  const auth=req.auth!;
+  const client=getSupabaseAdmin();
+  if(!client) { sendError(res,503,'FLIGHT_ASSURANCE_UNAVAILABLE','Flight assurance database is unavailable.',req.requestId); return; }
+  const missionId=String(req.params.mission_reference||'').trim();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  if(!missionId||!evidenceReference) { sendError(res,400,'DISPATCHER_ACKNOWLEDGEMENT_INPUT_INVALID','Mission and dispatcher acknowledgement evidence reference are required.',req.requestId); return; }
+  const {data:links,error:linkError}=await client.from('operator_personnel_auth_links')
+    .select('personnel_id').eq('organisation_id',auth.organisationId).eq('operator_user_id',auth.userId).eq('status','ACTIVE').limit(10);
+  if(linkError||!links?.length) { sendError(res,403,'DISPATCHER_PERSONNEL_AUTH_LINK_REQUIRED','This operator account is not linked to verified dispatcher personnel.',req.requestId); return; }
+  const ids=links.map(item=>item.personnel_id);
+  const {data:personnel,error:personnelError}=await client.from('operator_personnel')
+    .select('id,role,status').eq('organisation_id',auth.organisationId).in('id',ids);
+  if(personnelError) { sendError(res,503,'DISPATCHER_PERSONNEL_LOOKUP_FAILED','Dispatcher identity could not be verified.',req.requestId); return; }
+  const dispatcher=personnel?.find(person=>person.role==='DISPATCHER'&&person.status==='VERIFIED');
+  if(!dispatcher) { sendError(res,403,'VERIFIED_DISPATCHER_ROLE_REQUIRED','Only a verified licensed dispatcher may acknowledge this mission.',req.requestId); return; }
+  const {data:mission,error:missionError}=await client.from('missions').select('id,operator_id').eq('id',missionId).maybeSingle();
+  if(missionError||!mission||mission.operator_id!==auth.organisationId) { sendError(res,404,'MISSION_NOT_ASSIGNED_TO_OPERATOR','Mission is not assigned to this operator organisation.',req.requestId); return; }
+  const {data,error}=await client.rpc('record_mission_flight_assurance',{
+    p_mission_id:missionId,p_operator_id:auth.organisationId,p_pillar:'LICENSED_DISPATCHER_ACKNOWLEDGEMENT',
+    p_assurance_status:'VERIFIED',p_evidence_type:'LICENSED_DISPATCHER_ACKNOWLEDGEMENT',
+    p_evidence_reference:evidenceReference,p_evidence_payload:{notes:String(req.body?.notes||'').slice(0,1000)},
+    p_source_channel:'OPERATOR_PORTAL',p_source_identity:dispatcher.id,
+    p_actor_type:'LICENSED_DISPATCHER',p_actor_id:dispatcher.id,p_operator_user_id:auth.userId,p_valid_until:null,
+  });
+  if(error) { sendError(res,409,'DISPATCHER_ACKNOWLEDGEMENT_FAILED','Licensed dispatcher acknowledgement could not be recorded.',req.requestId); return; }
+  sendSuccess(res,200,data,req.requestId);
+});
