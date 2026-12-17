@@ -251,7 +251,7 @@ export interface DocumentIntelligenceSummary {
     | 'NOT_REQUESTED';
   field_matches: Record<string, 'MATCH' | 'MISMATCH' | 'UNVERIFIABLE'>;
   validation_reasons: string[];
-  authenticity_status: 'NOT_INDEPENDENTLY_VERIFIED' | 'REGULATORY_AUTHORITY_VERIFIED';
+  authenticity_status: 'NOT_INDEPENDENTLY_VERIFIED' | 'MANUALLY_REVIEWED' | 'REGULATORY_AUTHORITY_VERIFIED';
   persistence_status: 'PERSISTED' | 'PARTIAL' | 'FAILED';
   r2_storage_key: string;
   signed_view_path?: string;
