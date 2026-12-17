@@ -101,6 +101,16 @@ providerWebhookRouter.post('/dojah/kyc',express.raw({type:'application/json',lim
       return reply(res,200,{success:true,accepted:true,processed:false,reason:sameOutcome?'CASE_ALREADY_DECIDED':'CASE_ALREADY_TERMINAL'});
     }
 
+    // Webhook delivery order is not guaranteed. Never let a late Ongoing
+    // notification downgrade a case already moved to Pending Review.
+    if(verificationCase.status==='PENDING_REVIEW'&&normalized.status==='IN_PROGRESS'){
+      await admin.from('identity_verification_provider_events').update({
+        processing_status:'DUPLICATE',processing_error_code:'STALE_NON_TERMINAL_EVENT',
+        processed_at:new Date().toISOString(),
+      }).eq('id',eventId);
+      return reply(res,200,{success:true,accepted:true,processed:false,reason:'STALE_NON_TERMINAL_EVENT'});
+    }
+
     if(normalized.steps.length) {
       const {error:checksError}=await admin.from('identity_verification_checks').upsert(
         normalized.steps.map(step=>({
