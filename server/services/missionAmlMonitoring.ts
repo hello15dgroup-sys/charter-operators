@@ -172,6 +172,14 @@ export async function runMissionAmlScreenings(
       outcomes.push({subject_id:party.subject_id,status:'SUBJECT_RECORD_MISSING'});
       continue;
     }
+    if(subject.subject_kind!=='PERSON'&&subject.subject_kind!=='LEGAL_ENTITY'){
+      outcomes.push({subject_id:subject.id,status:'SUBJECT_KIND_UNSUPPORTED'});
+      continue;
+    }
+    if(!String(subject.canonical_name||'').trim()){
+      outcomes.push({subject_id:subject.id,status:'SUBJECT_NAME_REQUIRED'});
+      continue;
+    }
     const isLegalEntity=subject.subject_kind==='LEGAL_ENTITY';
     const requiredTypes=[...AML_CATEGORIES,...(isLegalEntity?['BENEFICIAL_OWNERSHIP']:[])];
     const casesForSubject=new Map<string,ScreeningCase>();
@@ -219,7 +227,7 @@ export async function runMissionAmlScreenings(
         });
       }
       if(capabilityReady&&party.verification_status==='VERIFIED'){
-        reference=reference||current.provider_reference||providerReference();
+        reference=reference||(current.provider_id===provider.id?current.provider_reference:null)||providerReference();
         if(current.provider_id!==provider.id||current.provider_reference!==reference){
           current=await updatePendingCaseProvider(admin,current,provider.id,reference);
         }
