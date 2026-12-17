@@ -62,15 +62,16 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     const recipientMatches=!declaration.expected_recipient_subject_id||independentlyConfirmed.every(e=>e.recipient_subject_id===declaration.expected_recipient_subject_id);
     const currencyMatches=independentlyConfirmed.every(e=>String(e.currency_code||'').toUpperCase()===String(declaration.currency_code||'').toUpperCase());
     const settledTotal=independentlyConfirmed.filter(e=>e.verification_status==='VERIFIED'&&e.transaction_status==='SETTLED').reduce((sum,e)=>sum+Number(e.amount||0),0);
-    const amountMatches=declaration.expected_amount==null||Math.abs(settledTotal-Number(declaration.expected_amount))<=0.01;
+    const amountWithinExpected=declaration.expected_amount==null||settledTotal<=Number(declaration.expected_amount)+0.01;
+    const amountComplete=declaration.expected_amount==null||Math.abs(settledTotal-Number(declaration.expected_amount))<=0.01;
     const sourceOfFundsMatches=declaration.expected_payer_subject_id===(declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id)||items.every(paymentItem=>{
       const source=sourceItems.find(item=>item.related_payment_evidence_id===paymentItem.id);
       return Boolean(source&&source.verification_status==='VERIFIED'&&source.transaction_status==='SETTLED'&&source.source_type==='MANUAL_REVIEW'&&source.verification_metadata?.independent_confirmation===true&&source.payer_subject_id===declaration.expected_payer_subject_id&&source.recipient_subject_id===(declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id)&&Math.abs(Number(source.amount)-Number(paymentItem.amount))<=0.01&&String(source.currency_code).toUpperCase()===String(paymentItem.currency_code).toUpperCase());
     });
     if(declaration.declaration_status==='REVOKED'||items.some(e=>['REJECTED','REVERSED'].includes(e.verification_status)||e.transaction_status==='REVERSED')||sourceItems.some(e=>['REJECTED','REVERSED'].includes(e.verification_status)||e.transaction_status==='REVERSED')) payment='REJECTED';
     else if(declaration.declaration_status==='EXCEPTION'||items.some(e=>e.verification_status==='EXCEPTION'||e.transaction_status==='DISPUTED')||sourceItems.some(e=>e.verification_status==='EXCEPTION'||e.transaction_status==='DISPUTED')) payment='EXCEPTION';
-    else if(declaration.declaration_status==='CONFIRMED'&&independentlyConfirmed.length>0&&independentlyConfirmed.every(e=>e.verification_status==='VERIFIED'&&e.transaction_status==='SETTLED')&&payerMatches&&sourceMatches&&recipientMatches&&currencyMatches&&amountMatches&&sourceOfFundsMatches) payment='VERIFIED';
-    else if(independentlyConfirmed.length>0&&(!payerMatches||!sourceMatches||!recipientMatches||!currencyMatches||!amountMatches||sourceItems.some(item=>item.verification_status==='EXCEPTION'||item.verification_status==='REJECTED'))) payment='EXCEPTION';
+    else if(declaration.declaration_status==='CONFIRMED'&&independentlyConfirmed.length>0&&independentlyConfirmed.every(e=>e.verification_status==='VERIFIED'&&e.transaction_status==='SETTLED')&&payerMatches&&sourceMatches&&recipientMatches&&currencyMatches&&amountComplete&&sourceOfFundsMatches) payment='VERIFIED';
+    else if(independentlyConfirmed.length>0&&(!payerMatches||!sourceMatches||!recipientMatches||!currencyMatches||!amountWithinExpected||sourceItems.some(item=>item.verification_status==='EXCEPTION'||item.verification_status==='REJECTED'))) payment='EXCEPTION';
     else payment='PENDING';
   }
 
