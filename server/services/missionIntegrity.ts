@@ -16,7 +16,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     admin.from('identity_verification_cases').select('id,status,decision,risk_level,expires_at,subject_id,created_at').eq('mission_id',missionId),
     admin.from('mission_commercial_engagements').select('id,status,principal_confirmation_status,signatory_authority_status,effective_from,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
     admin.from('mission_payment_declarations').select('id,declaration_status,expected_payer_subject_id,expected_remitter_subject_id,expected_recipient_subject_id,expected_amount,currency_code,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
-    admin.from('mission_refund_entitlements').select('id,status,entitled_subject_id,original_payer_subject_id,basis_evidence_id,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
+    admin.from('mission_refund_entitlements').select('id,status,entitled_subject_id,original_payer_subject_id,basis_evidence_id,basis_engagement_id,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
     admin.from('mission_aml_screening_cases').select('id,subject_id,screening_type,status,risk_level,expires_at,screening_version').eq('mission_id',missionId).order('screening_version',{ascending:false}),
     admin.from('mission_aml_alerts').select('id,status,severity,reason_code').eq('mission_id',missionId).in('status',['OPEN','UNDER_REVIEW','CONFIRMED','ESCALATED']),
     admin.from('mission_aml_transaction_observations').select('payment_evidence_id,status,risk_indicators').eq('mission_id',missionId),
@@ -74,7 +74,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     if(entitlement.status==='DISPUTED') mcf='EXCEPTION';
     else if(['REVOKED','SUPERSEDED'].includes(entitlement.status)) mcf='REJECTED';
     else if(entitlement.effective_until&&new Date(entitlement.effective_until).getTime()<=Date.now()) mcf='EXPIRED';
-    else if(entitlement.status==='VERIFIED'&&entitlement.original_payer_subject_id&&entitlement.entitled_subject_id&&entitlement.basis_evidence_id) mcf='VERIFIED';
+    else if(entitlement.status==='VERIFIED'&&entitlement.original_payer_subject_id&&entitlement.entitled_subject_id&&(entitlement.basis_evidence_id||entitlement.basis_engagement_id)) mcf='VERIFIED';
     else mcf='PENDING';
   }
 
