@@ -142,3 +142,47 @@ $function$;
 
 revoke all on function public.record_mission_integrity_assessment(text,jsonb,text,text) from public, anon, authenticated;
 grant execute on function public.record_mission_integrity_assessment(text,jsonb,text,text) to service_role;
+
+
+-- Protected operations must re-check a fresh, completed GO decision at execution time.
+create or replace function public.assert_mission_integrity_action(
+  p_mission_id text,
+  p_action text,
+  p_max_age_seconds integer default 300
+)
+returns boolean
+language plpgsql
+set search_path = ''
+as $function$
+declare
+  v_assessment public.mission_integrity_assessments%rowtype;
+begin
+  if coalesce(auth.jwt()->>'role','') <> 'service_role' then
+    raise exception 'SERVICE_ROLE_REQUIRED';
+  end if;
+  if p_action not in ('MISSION_ACTIVATION','PROVIDER_SETTLEMENT','REFUND_DISBURSEMENT','BENEFICIARY_CHANGE') then
+    raise exception 'UNSUPPORTED_PROTECTED_MISSION_ACTION';
+  end if;
+  if p_max_age_seconds < 30 or p_max_age_seconds > 900 then
+    raise exception 'INVALID_ASSESSMENT_FRESHNESS_WINDOW';
+  end if;
+
+  select * into v_assessment
+  from public.mission_integrity_assessments
+  where mission_id = p_mission_id
+  for share;
+
+  if not found then raise exception 'MISSION_INTEGRITY_ASSESSMENT_REQUIRED'; end if;
+  if v_assessment.last_evaluated_at is null
+     or v_assessment.last_evaluated_at < now() - make_interval(secs => p_max_age_seconds) then
+    raise exception 'MISSION_INTEGRITY_ASSESSMENT_STALE';
+  end if;
+  if v_assessment.decision_code <> 'GO' or p_action = any(v_assessment.blocked_actions) then
+    raise exception 'MISSION_INTEGRITY_ACTION_BLOCKED';
+  end if;
+  return true;
+end;
+$function$;
+
+revoke all on function public.assert_mission_integrity_action(text,text,integer) from public, anon, authenticated;
+grant execute on function public.assert_mission_integrity_action(text,text,integer) to service_role;
