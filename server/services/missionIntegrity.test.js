@@ -89,6 +89,12 @@ describe('core identity proof decision', () => {
     ])).toBe('REJECTED');
   });
 
+  test('a revoked provider case is a hard identity stop', () => {
+    expect(resolveCoreIdentityOutcome('PERSON', [
+      { capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'REVOKED', decision: 'PASS' },
+    ])).toBe('REJECTED');
+  });
+
   test('does not accept an expired core identity result', () => {
     expect(resolveCoreIdentityOutcome('PERSON', [
       { capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS', expires_at: '2026-12-16T00:00:00Z' },
