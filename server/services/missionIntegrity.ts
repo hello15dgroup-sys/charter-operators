@@ -25,7 +25,7 @@ export function resolveCoreIdentityOutcome(
     .filter(item=>item.capability_code===requiredCapability)
     .sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime())[0];
   if(!latest)return 'PENDING';
-  if(latest.status==='REJECTED'||latest.decision==='FAIL')return 'REJECTED';
+  if(latest.status==='REJECTED'||latest.status==='REVOKED'||latest.decision==='FAIL')return 'REJECTED';
   if(latest.status==='PENDING_REVIEW'||latest.decision==='REFER'||latest.decision==='INCONCLUSIVE')return 'EXCEPTION';
   if(latest.status==='VERIFIED'&&latest.decision==='PASS'&&
      (!latest.expires_at||new Date(latest.expires_at).getTime()>nowMs))return 'VERIFIED';
