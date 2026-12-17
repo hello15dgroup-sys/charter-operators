@@ -33,6 +33,7 @@ const allowedCapabilities = new Set([
 ]);
 
 const partyPurpose: Record<string, string> = {
+  BROKER: 'BROKER_ONBOARDING',
   PRINCIPAL: 'MISSION_PRINCIPAL',
   PASSENGER: 'PASSENGER',
   AUTHORISED_REPRESENTATIVE: 'AUTHORISED_REPRESENTATIVE',
@@ -160,6 +161,19 @@ verificationRouter.post('/cases', async (req: VerificationRequest, res: Response
     let subjectKind = String(body.subject_kind || 'PERSON').trim().toUpperCase();
     let linkedEntityType = 'CLIENT_MISSION_PARTY';
     let linkedEntityId = missionId + ':' + partyRole + ':' + (String(body.subject_reference || '').trim() || randomUUID());
+
+    if (partyRole === 'BROKER') {
+      const { data: broker, error: brokerError } = await admin.from('brokers')
+        .select('id,company_name,organization,agency_name,full_name,first_name,last_name')
+        .eq('id', actor.brokerId).maybeSingle();
+      if (brokerError) throw brokerError;
+      if (!broker) return reply(res, 404, { success: false, error: 'BROKER_IDENTITY_NOT_FOUND' });
+      const legalName = String(broker.company_name || broker.organization || broker.agency_name || '').trim();
+      canonicalName = legalName || String(broker.full_name || [broker.first_name, broker.last_name].filter(Boolean).join(' ')).trim();
+      subjectKind = legalName ? 'LEGAL_ENTITY' : 'PERSON';
+      linkedEntityType = 'BROKER';
+      linkedEntityId = actor.brokerId;
+    }
 
     if (partyRole === 'PRINCIPAL' && mission.client_id) {
       const { data: client, error: clientError } = await admin
@@ -471,6 +485,13 @@ verificationRouter.post('/missions/:missionId/payment-declarations', async (req:
   const amount = Number(body.expected_amount);
   const thirdPartyReason = String(body.third_party_reason || '').trim();
   const collectionChannel = String(body.collection_channel || '').trim().toUpperCase();
+  if (expectedPayerSubjectId !== principalSubjectId && !thirdPartyReason) {
+    return reply(res, 400, { success: false, error: 'THIRD_PARTY_SOURCE_OF_FUNDS_REASON_REQUIRED' });
+  }
+  if ((fundingMethod === 'THIRD_PARTY' && expectedPayerSubjectId === principalSubjectId) ||
+      (fundingMethod === 'THIRD_PARTY' && expectedRemitterSubjectId !== expectedPayerSubjectId)) {
+    return reply(res, 400, { success: false, error: 'THIRD_PARTY_PAYMENT_PARTY_MISMATCH' });
+  }
   if (!engagementId || !principalSubjectId || !expectedPayerSubjectId ||
       !['DIRECT_PRINCIPAL','BROKER_COLLECTION','THIRD_PARTY'].includes(fundingMethod) ||
       !['USD','NGN'].includes(currency) || !Number.isFinite(amount) || amount <= 0 ||
