@@ -150,7 +150,7 @@ export const HelpSupportView: React.FC<{
   useEffect(() => {
     let active = true;
     occApi.getAcademyAssessment()
-      .then((data) => { if (active) setAssessment(data); })
+      .then((data) => { if (active) { setAssessment(data); if (data.status === 'PASSED') onAcademyCompleted?.(Number(data.academic_score || 0)); } })
       .catch((error) => { if (active) setAssessmentError(error instanceof Error ? error.message : 'Academy assessment could not be loaded.'); })
       .finally(() => { if (active) setAssessmentLoading(false); });
     return () => { active = false; };
@@ -251,7 +251,7 @@ export const HelpSupportView: React.FC<{
                         <p className="text-sm font-medium text-slate-900">{index + 1}. {item.question}</p>
                         <div className="grid gap-2 mt-3">
                           {item.options.map((option, optionIndex) => <label key={option} className={`flex gap-2 items-start text-xs leading-5 rounded-lg border p-3 cursor-pointer ${answers[item.id] === optionIndex ? 'border-[#1877F2] bg-[#EFF6FF]' : 'border-slate-200 hover:bg-slate-50'}`}>
-                            <input type="radio" name={`academy-${item.id}`} checked={answers[item.id] === optionIndex} disabled={submitted || submitting} onChange={() => { setAnswers((prev) => ({ ...prev, [item.id]: optionIndex })); setSubmitted(false); setResult(null); setFeedback([]); }} className="mt-0.5 accent-[#1877F2]"/>
+                            <input type="radio" name={`academy-${item.id}`} checked={answers[item.id] === optionIndex} disabled={Boolean(result?.passed) || submitting} onChange={() => { setAnswers((prev) => ({ ...prev, [item.id]: optionIndex })); setSubmitted(false); setResult(null); setFeedback([]); }} className="mt-0.5 accent-[#1877F2]"/>
                             <span className="text-slate-700">{option}</span>
                           </label>)}
                         </div>
@@ -261,7 +261,7 @@ export const HelpSupportView: React.FC<{
                   </div>
                   <div className="flex flex-wrap items-center gap-3 mt-5">
                     <button disabled={!allAnswered || submitting} onClick={submitAssessment} className="rounded-lg bg-[#1877F2] text-white px-4 py-2.5 text-xs font-medium disabled:opacity-40">{submitting ? 'Recording assessment…' : 'Submit official assessment'}</button>
-                    <button disabled={submitting || submitted} onClick={() => { setAnswers({}); setFeedback([]); setResult(null); }} className="rounded-lg border border-slate-300 text-slate-600 px-4 py-2.5 text-xs disabled:opacity-40">Reset answers</button>
+                    <button disabled={submitting || Boolean(result?.passed)} onClick={() => { setAnswers({}); setSubmitted(false); setFeedback([]); setResult(null); }} className="rounded-lg border border-slate-300 text-slate-600 px-4 py-2.5 text-xs disabled:opacity-40">Reset answers</button>
                     {result && <span className={`text-xs font-semibold ${result.passed ? 'text-emerald-700' : 'text-amber-700'}`}>{result.passed ? 'Passed' : 'Not yet passed'} · {result.score}%</span>}
                   </div>
                   <p className="text-[11px] leading-5 text-slate-500 mt-4">Pass mark: {assessment.pass_score}%. Your answers are graded by the authenticated server. Attempts are recorded in an append-only assessment history; browser-side score changes cannot alter your official result. You may retry if you do not pass.</p>
