@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { BookOpen, ChevronDown, ChevronUp, CircleHelp, Mail, Phone, Search, ShieldCheck } from 'lucide-react';
+import { BookOpen, CircleHelp, Mail, Phone, Search, ShieldCheck } from 'lucide-react';
 
-type Article = { id: string; title: string; intro: string; sections: Array<{ heading: string; body: string[]; bullets?: string[] }> };
+type Article = { id: string; title: string; intro: string; sections: Array<{ heading: string; body?: string[]; bullets?: string[] }> };
 
 const articles: Article[] = [
   {
@@ -137,7 +137,6 @@ export const HelpSupportView: React.FC = () => {
   const [query, setQuery] = useState('');
   const [answers, setAnswers] = useState<Record<number, number>>({});
   const [submitted, setSubmitted] = useState(false);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const filtered = useMemo(() => articles.filter((article) => {
     const haystack = [article.title, article.intro, ...article.sections.flatMap((s) => [s.heading, ...s.body, ...(s.bullets || [])])].join(' ').toLowerCase();
     return haystack.includes(query.trim().toLowerCase());
