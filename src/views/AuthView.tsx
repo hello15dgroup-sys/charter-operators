@@ -832,18 +832,6 @@ verify email nav button              </div>
                   >
                     Forgot password?
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      setNotice(null);
-                      setVerifyEmail(loginEmail);
-                      setMode('verify');
-                    }}
-                    className="text-xs text-[#B4B2C8] hover:text-white hover:underline"
-                  >
-                    Verify email
-                  </button>
                 </div>
                 <LiquidGlassButton mode="blue" type="submit" disabled={busy}>
                   <span>{busy ? 'Signing in...' : 'Sign In'}</span>
