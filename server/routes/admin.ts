@@ -1496,7 +1496,7 @@ adminRouter.post('/mission-integrity/missions/:missionId/flight-assurance/:pilla
   const status=String(req.body?.assurance_status||'').toUpperCase();
   const evidenceReference=String(req.body?.evidence_reference||'').trim();
   const reasonCode=String(req.body?.reason_code||'').trim();
-  if(!missionId||!['AIRCRAFT','PERMIT','SLOT','FUEL'].includes(pillar)||
+  if(!missionId||!['AIRCRAFT','PERMIT','SLOT','FUEL','LICENSED_DISPATCHER_ACKNOWLEDGEMENT'].includes(pillar)||
       !['VERIFIED','FAILED','NOT_APPLICABLE','AT_RISK','OVERDUE','DISPUTED','RECEIVED','PENDING'].includes(status)||
       !evidenceReference||!reasonCode){
     return sendError(res,400,'FLIGHT_ASSURANCE_REVIEW_INPUT_INVALID','Provide a supported assurance pillar, status, reason and evidence reference.',req.requestId);
