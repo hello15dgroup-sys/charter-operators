@@ -130,9 +130,8 @@ export default {
       const client = getSupabaseAdmin();
       if (!client) throw new Error('Supabase service-role client is unavailable to the Mission Intelligence scheduler.');
 
-      // Rescreen only the latest AML clearances that have expired, plus provider
-      // requests left pending beyond their lease window. The DB RPC excludes
-      // terminal missions and duplicate historical screening versions.
+      // Rescreen only the latest AML clearances that have expired. The DB RPC
+      // excludes terminal missions and duplicate historical screening versions.
       try {
         const {data: dueAmlMissions, error: dueAmlError} = await client.rpc(
           'list_due_mission_aml_rescreen_missions',
