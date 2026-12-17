@@ -57,6 +57,9 @@ describe('Dojah AML transport safety',()=>{
       endpoint:'https://user:pass@example.com/aml',appId:'app',apiKey:'secret',subject,uniqueReference:'15D-AML-1',
     })).toEqual({ok:false,errorCode:'DOJAH_AML_ENDPOINT_MUST_BE_HTTPS'});
     expect(await runDojahAmlScreening({
+      endpoint:'https://attacker.example/aml',appId:'app',apiKey:'secret',subject,uniqueReference:'15D-AML-1',
+    })).toEqual({ok:false,errorCode:'DOJAH_AML_ENDPOINT_MUST_BE_HTTPS'});
+    expect(await runDojahAmlScreening({
       endpoint:'not-a-url',appId:'app',apiKey:'secret',subject,uniqueReference:'15D-AML-1',
     })).toEqual({ok:false,errorCode:'DOJAH_AML_ENDPOINT_INVALID'});
   });
