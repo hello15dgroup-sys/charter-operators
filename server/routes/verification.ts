@@ -496,13 +496,20 @@ verificationRouter.post('/missions/:missionId/payment-declarations', async (req:
     const { data: partyRoles, error: partyError } = await admin.from('mission_party_roles')
       .select('subject_id,party_role').eq('mission_id', missionId);
     if (partyError) throw partyError;
-    const roles = new Map((partyRoles || []).map(item => [item.subject_id, item.party_role]));
-    if (!['PRINCIPAL','PAYER'].includes(String(roles.get(expectedPayerSubjectId) || '')) ||
-        !['PRINCIPAL','PAYER','BROKER'].includes(String(roles.get(expectedRemitterSubjectId) || ''))) {
+    const hasPartyRole = (subjectId: string, allowed: string[]) => (partyRoles || []).some(item => item.subject_id === subjectId && allowed.includes(item.party_role));
+    if (!hasPartyRole(principalSubjectId, ['PRINCIPAL']) ||
+        !hasPartyRole(expectedPayerSubjectId, fundingMethod === 'THIRD_PARTY' ? ['PAYER'] : ['PRINCIPAL','PAYER']) ||
+        !hasPartyRole(expectedRemitterSubjectId, fundingMethod === 'BROKER_COLLECTION' ? ['BROKER'] : ['PRINCIPAL','PAYER'])) {
       return reply(res, 409, { success: false, error: 'PAYER_AND_REMITTER_PARTY_ROLES_REQUIRED' });
     }
+    if (fundingMethod === 'DIRECT_PRINCIPAL' && (expectedPayerSubjectId !== principalSubjectId || expectedRemitterSubjectId !== principalSubjectId)) {
+      return reply(res, 409, { success: false, error: 'DIRECT_PRINCIPAL_PAYER_MISMATCH' });
+    }
+    if (fundingMethod === 'BROKER_COLLECTION' && expectedRemitterSubjectId === principalSubjectId) {
+      return reply(res, 409, { success: false, error: 'BROKER_REMITTER_IDENTITY_REQUIRED' });
+    }
     const expectedRecipientSubjectId = String(body.expected_recipient_subject_id || '').trim() || null;
-    if (expectedRecipientSubjectId && !roles.has(expectedRecipientSubjectId)) {
+    if (expectedRecipientSubjectId && !(partyRoles || []).some(item => item.subject_id === expectedRecipientSubjectId)) {
       return reply(res, 409, { success: false, error: 'EXPECTED_RECIPIENT_PARTY_REQUIRED' });
     }
     const { data: declaration, error } = await admin.from('mission_payment_declarations').insert({
