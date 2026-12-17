@@ -116,8 +116,8 @@ export async function issueSessionToken(userId: string, organisationId: string, 
     const { data: durableUser, error: userError } = await client.from('operator_users')
       .select('id,email_verified,is_platform_admin,account_status')
       .eq('id', userId).maybeSingle();
-    if (userError || !durableUser || durableUser.account_status !== 'ACTIVE') {
-      throw new Error('Cannot issue a session for an inactive or unknown OCC user.');
+    if (userError || !durableUser || !durableUser.email_verified || durableUser.account_status !== 'ACTIVE') {
+      throw new Error('Cannot issue a session for an unverified, inactive, or unknown OCC user.');
     }
     if (organisationId === '__PLATFORM__') {
       if (!durableUser.is_platform_admin) throw new Error('Platform administrator authority is required.');
@@ -207,7 +207,8 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
       if (userError || !dbUser || dbUser.account_status !== 'ACTIVE') {
         sendError(res,401,'USER_NOT_FOUND','Authenticated user is unavailable or inactive.',requestId); return;
       }
-const profile = (dbUser.payload || {}) as Record<string, unknown>;
+      if (!dbUser.email_verified) { sendError(res,403,'EMAIL_VERIFICATION_REQUIRED','Verified email is required before accessing protected operator resources.',requestId); return; }
+      const profile = (dbUser.payload || {}) as Record<string, unknown>;
       const durableUser = {
         id: String(dbUser.id), email: String(dbUser.email), full_name: String(dbUser.full_name),
         first_name: String(profile.first_name || String(dbUser.full_name).split(' ')[0] || ''),
@@ -293,6 +294,7 @@ const profile = (dbUser.payload || {}) as Record<string, unknown>;
     if (process.env.NODE_ENV === 'production') { sendError(res,503,'AUTHENTICATION_STORAGE_UNAVAILABLE','Durable authentication storage is unavailable.',requestId); return; }
     const user = store.users.find((u) => u.id === payload.uid);
     if (!user) { sendError(res,401,'USER_NOT_FOUND','Authenticated user record does not exist.',requestId); return; }
+    if (!user.email_verified) { sendError(res,403,'EMAIL_VERIFICATION_REQUIRED','Verified email is required before accessing protected operator resources.',requestId); return; }
     if (payload.orgId === '__PLATFORM__' && user.is_platform_admin) {
       req.auth = { sessionId:payload.sid,userId:user.id,organisationId:'__PLATFORM__',role:'ORG_OWNER',permissions:ROLE_PERMISSIONS.ORG_OWNER,email:user.email,fullName:user.full_name,isPlatformAdmin:true };
       next(); return;
