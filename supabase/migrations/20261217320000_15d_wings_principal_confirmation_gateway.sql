@@ -166,7 +166,7 @@ begin
 
   -- Serialize invitation issue/consume operations for the same mission scope.
   perform pg_advisory_xact_lock(hashtextextended(
-    'principal-confirmation:'||p_mission_id||':'||coalesce(p_engagement_id::text,'')||':'||coalesce(p_payment_declaration_id::text,''),0
+    'principal-confirmation:'||p_mission_id,0
   ));
 
   if p_engagement_id is not null then
@@ -261,7 +261,7 @@ begin
   where token_hash=p_token_hash;
   if not found then raise exception 'PRINCIPAL_CONFIRMATION_INVITATION_NOT_FOUND'; end if;
   perform pg_advisory_xact_lock(hashtextextended(
-    'principal-confirmation:'||v_invitation.mission_id||':'||coalesce(v_invitation.engagement_id::text,'')||':'||coalesce(v_invitation.payment_declaration_id::text,''),0
+    'principal-confirmation:'||v_invitation.mission_id,0
   ));
   select * into v_invitation from public.mission_principal_confirmation_invitations
   where id=v_invitation.id for update;
