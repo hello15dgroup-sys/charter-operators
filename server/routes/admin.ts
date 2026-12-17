@@ -1033,3 +1033,124 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
 
   sendError(res, 400, 'UNSUPPORTED_ADMIN_ACTION', `Unknown admin decision action: ${action}`, req.requestId);
 });
+
+
+// 15D Wings™ Mission Integrity: restricted ICC review and financial-authority workflows.
+adminRouter.post('/mission-integrity/commercial-engagements/:engagementId/review', async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const body = req.body || {};
+  const confirmationMethod = String(body.confirmation_method || '').toUpperCase();
+  const contactSource = String(body.contact_source || '').toUpperCase();
+  const confirmationResult = String(body.confirmation_result || '').toUpperCase();
+  const authorityResult = String(body.authority_result || 'PENDING').toUpperCase();
+  const evidenceReference = String(body.evidence_reference || '').trim();
+  const contactHash = String(body.contact_reference_hash || '').trim() || null;
+  if (!['INDEPENDENT_EMAIL','PHONE','SIGNED_BPEA','CORPORATE_CHANNEL','OTHER'].includes(confirmationMethod) ||
+      !['INDEPENDENTLY_SOURCED','PREVIOUSLY_VERIFIED','BROKER_SUPPLIED_ONLY'].includes(contactSource) ||
+      !['CONFIRMED','DISPUTED','UNREACHABLE','NOT_CONFIRMED'].includes(confirmationResult) ||
+      !['VERIFIED','EXCEPTION','PENDING','NOT_APPLICABLE'].includes(authorityResult) ||
+      !evidenceReference || (contactHash && !/^[a-f0-9]{64}$/i.test(contactHash))) {
+    return sendError(res,400,'COMMERCIAL_REVIEW_INPUT_INVALID','Provide a valid independent confirmation method, contact source, result, authority result and evidence reference.',req.requestId);
+  }
+  const { data, error } = await client.rpc('record_mission_commercial_engagement_review', {
+    p_engagement_id: req.params.engagementId,
+    p_confirmation_method: confirmationMethod,
+    p_contact_source: contactSource,
+    p_contact_reference_hash: contactHash,
+    p_confirmation_result: confirmationResult,
+    p_authority_result: authorityResult,
+    p_evidence_reference: evidenceReference,
+    p_actor_type: 'ICC_COMPLIANCE',
+    p_actor_id: req.auth!.userId,
+  });
+  if (error) {
+    const message = error.message || '';
+    const code = message.includes('INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED') ? 'INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED'
+      : message.includes('COMMERCIAL_ENGAGEMENT_NOT_FOUND') ? 'COMMERCIAL_ENGAGEMENT_NOT_FOUND'
+      : 'COMMERCIAL_ENGAGEMENT_REVIEW_FAILED';
+    return sendError(res,code.endsWith('NOT_FOUND') ? 404 : 409,code,
+      code === 'INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED' ? 'A broker-supplied contact alone cannot confirm the principal relationship.'
+        : code === 'COMMERCIAL_ENGAGEMENT_NOT_FOUND' ? 'Commercial engagement was not found.'
+        : 'Commercial engagement review could not be recorded.',req.requestId);
+  }
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+adminRouter.post('/mission-integrity/payment-declarations/:declarationId/confirm', async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const body = req.body || {};
+  const confirmationMethod = String(body.confirmation_method || '').toUpperCase();
+  const contactSource = String(body.contact_source || '').toUpperCase();
+  const confirmationResult = String(body.confirmation_result || '').toUpperCase();
+  const evidenceReference = String(body.evidence_reference || '').trim();
+  const contactHash = String(body.contact_reference_hash || '').trim() || null;
+  if (!['INDEPENDENT_EMAIL','PHONE','SIGNED_BPEA','CORPORATE_CHANNEL','OTHER'].includes(confirmationMethod) ||
+      !['INDEPENDENTLY_SOURCED','PREVIOUSLY_VERIFIED','BROKER_SUPPLIED_ONLY'].includes(contactSource) ||
+      !['CONFIRMED','DISPUTED','UNREACHABLE','NOT_CONFIRMED'].includes(confirmationResult) ||
+      !evidenceReference || (contactHash && !/^[a-f0-9]{64}$/i.test(contactHash))) {
+    return sendError(res,400,'PAYMENT_CONFIRMATION_INPUT_INVALID','Provide a valid independent confirmation method, contact source, result and evidence reference.',req.requestId);
+  }
+  const { data, error } = await client.rpc('record_mission_payment_declaration_confirmation', {
+    p_declaration_id: req.params.declarationId,
+    p_confirmation_method: confirmationMethod,
+    p_contact_source: contactSource,
+    p_contact_reference_hash: contactHash,
+    p_confirmation_result: confirmationResult,
+    p_evidence_reference: evidenceReference,
+    p_actor_type: 'ICC_COMPLIANCE',
+    p_actor_id: req.auth!.userId,
+  });
+  if (error) {
+    const message = error.message || '';
+    const code = message.includes('INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED') ? 'INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED'
+      : message.includes('PAYMENT_DECLARATION_NOT_FOUND') ? 'PAYMENT_DECLARATION_NOT_FOUND'
+      : 'PAYMENT_DECLARATION_CONFIRMATION_FAILED';
+    return sendError(res,code.endsWith('NOT_FOUND') ? 404 : 409,code,
+      code === 'INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED' ? 'A broker-supplied contact alone cannot confirm payment instructions.'
+        : code === 'PAYMENT_DECLARATION_NOT_FOUND' ? 'Payment declaration was not found.'
+        : 'Payment declaration confirmation could not be recorded.',req.requestId);
+  }
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+adminRouter.post('/mission-integrity/refund-entitlements', async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const { data: authority, error: authorityError } = await client.from('mission_financial_authority_assignments')
+    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
+    .eq('is_active',true).is('revoked_at',null).maybeSingle();
+  if (authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
+  if (!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an explicitly assigned Strategic Lead may establish a refund entitlement.',req.requestId);
+
+  const body = req.body || {};
+  const required = ['mission_id','principal_subject_id','original_payer_subject_id','entitled_subject_id','basis_type','refund_route_type','verification_reason'];
+  if (required.some(key => !String(body[key] || '').trim())) {
+    return sendError(res,400,'REFUND_ENTITLEMENT_INPUT_INVALID','Mission, principal, original payer, entitled party, basis, route and reason are required.',req.requestId);
+  }
+  const { data, error } = await client.rpc('record_mission_refund_entitlement', {
+    p_mission_id: String(body.mission_id),
+    p_principal_subject_id: String(body.principal_subject_id),
+    p_original_payer_subject_id: String(body.original_payer_subject_id),
+    p_entitled_subject_id: String(body.entitled_subject_id),
+    p_basis_type: String(body.basis_type),
+    p_basis_evidence_id: body.basis_evidence_id || null,
+    p_basis_engagement_id: body.basis_engagement_id || null,
+    p_refund_route_type: String(body.refund_route_type),
+    p_verification_reason: String(body.verification_reason).slice(0,1000),
+    p_authority_evidence_reference: String(body.authority_evidence_reference || '').slice(0,500) || null,
+    p_actor_type: 'STRATEGIC_LEAD',
+    p_actor_id: req.auth!.userId,
+    p_verified_by_auth_user_id: req.auth!.userId,
+  });
+  if (error) {
+    const message = error.message || '';
+    const code = message.includes('ORIGINAL_FUNDING_SOURCE_BENEFICIARY_MISMATCH') ? 'ORIGINAL_FUNDING_SOURCE_BENEFICIARY_MISMATCH'
+      : message.includes('VERIFIED_COMMERCIAL_ENGAGEMENT_REQUIRED') ? 'VERIFIED_COMMERCIAL_ENGAGEMENT_REQUIRED'
+      : message.includes('STRATEGIC_FINANCIAL_AUTHORITY_REQUIRED') ? 'STRATEGIC_FINANCIAL_AUTHORITY_REQUIRED'
+      : 'REFUND_ENTITLEMENT_CREATION_FAILED';
+    return sendError(res,409,code,'Refund entitlement could not be verified against the supplied financial or commercial evidence.',req.requestId);
+  }
+  return sendSuccess(res,201,data,req.requestId);
+});
