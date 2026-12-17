@@ -35,7 +35,10 @@ export function normalizeDojahKycPayload(payload:unknown):DojahDecision|null {
   const stepMap=new Map<string,{code:string;status:'PASS'|'FAIL'|'REFER';passed:boolean|null}>();
   for(const [key,value] of Object.entries(data||{})){
     const item=asRecord(value);
-    const passed=typeof item?.status==='boolean'?item.status:null;
+    // Some Dojah data entries are supporting metadata and intentionally have no
+    // status field. Only actual step-result objects participate in the gate.
+    if(!item||!Object.prototype.hasOwnProperty.call(item,'status')) continue;
+    const passed=typeof item.status==='boolean'?item.status:null;
     const code=key.toUpperCase().replace(/[^A-Z0-9_]/g,'_').slice(0,80)||'UNKNOWN_STEP';
     stepMap.set(code,{code,status:passed===true?'PASS':passed===false?'FAIL':'REFER',passed});
   }
