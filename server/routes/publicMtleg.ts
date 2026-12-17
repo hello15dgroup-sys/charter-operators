@@ -251,3 +251,269 @@ publicMtlegRouter.post('/empty-legs/:publicReference/interest', async (req: Requ
   const bodyHtml = '<section class="hero"><div class="eyebrow">INTEREST RECEIVED</div><h1>Your request is with the operator.</h1><p class="muted">The operator has been notified and must reconfirm availability before a formal customer-specific offer can be issued. This is not a booking and no payment is due at this stage.</p><p class="meta">Reference: ' + esc(data.interest_id) + '</p><a class="btn" href="/empty-legs">RETURN TO OPPORTUNITIES</a></section>';
   res.status(201).type('html').send(pageShell('Interest received | 15D Wings™', 'Your MTLEG enquiry has been received.', bodyHtml, undefined, undefined, true));
 });
+
+function paymentConfig(method: string): Record<string, unknown> | null {
+  const envName = method === 'BANK_TRANSFER_USD' ? 'MTLEG_PAYMENT_INSTRUCTIONS_USD'
+    : method === 'BANK_TRANSFER_NGN' ? 'MTLEG_PAYMENT_INSTRUCTIONS_NGN'
+    : method === 'USDT' ? 'MTLEG_PAYMENT_INSTRUCTIONS_USDT' : '';
+  if (!envName) return null;
+  const raw = String(process.env[envName] || '').trim();
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    if (method === 'USDT') {
+      if (!String(value.network || '').trim() || !String(value.wallet_address || '').trim()) return null;
+    } else if (!String(value.bank_name || '').trim() || !String(value.account_name || '').trim() ||
+      !String(value.account_number || '').trim()) return null;
+    return value;
+  } catch { return null; }
+}
+
+async function validateOfferToken(admin: NonNullable<ReturnType<typeof getSupabaseAdmin>>, offerId: string, rawToken: string) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(offerId) ||
+      rawToken.length < 30 || rawToken.length > 200) return null;
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const { data } = await admin.from('mtleg_customer_access_tokens')
+    .select('id,email,expires_at')
+    .eq('offer_id', offerId).eq('token_hash', tokenHash)
+    .is('revoked_at', null).gt('expires_at', new Date().toISOString()).maybeSingle();
+  return data ? { data, tokenHash } : null;
+}
+
+function offerHtml(offer: Record<string, unknown>, inventory: Record<string, unknown>, token: string, offerId: string): string {
+  const currency = String(offer.offer_currency || '');
+  const snapshot = (offer.pricing_snapshot || {}) as Record<string, unknown>;
+  const instructions = (offer.payment_instructions || {}) as Record<string, unknown>;
+  const tokenField = '<input type="hidden" name="token" value="' + esc(token) + '">';
+  const breakdown = [
+    ['Operator net', money(currency, offer.operator_net_amount)],
+    ['15D platform fee', money(currency, offer.fifteen_d_fee_amount)],
+    ['VAT', money(currency, offer.vat_amount)],
+    ['Payment processing', money(currency, offer.payment_processing_amount)],
+    ['Customer total', money(currency, offer.total_client_amount)],
+  ].map(([label, amount]) => '<div class="meta" style="display:flex;justify-content:space-between;gap:14px;padding:7px 0;border-bottom:1px solid #252b36"><span>' + esc(label) + '</span><strong style="color:#fff">' + esc(amount) + '</strong></div>').join('');
+  let action = '';
+  if (offer.status === 'ISSUED') {
+    action = '<section class="panel"><h2>Accept this formal offer</h2><p class="muted">Acceptance confirms that you have reviewed the route, schedule window, aircraft category, customer price and operational disclosure. It does not activate the mission. Payment must be received and verified separately.</p><form method="post" action="/mtleg/offer/' + esc(offerId) + '/accept">' + tokenField +
+      '<input type="hidden" name="idempotency_key" value="' + esc(crypto.randomUUID()) + '">' +
+      '<label style="display:flex;gap:10px;margin:18px 0;font-size:13px"><input type="checkbox" name="accept_terms" value="yes" required> I accept the formal offer and the stated terms.</label>' +
+      '<button class="btn" type="submit">ACCEPT FORMAL OFFER</button></form></section>';
+  } else if (offer.status === 'ACCEPTED') {
+    const methods = [
+      ...(currency === 'USD' && paymentConfig('BANK_TRANSFER_USD') ? [['BANK_TRANSFER_USD','USD bank transfer']] : []),
+      ...(currency === 'NGN' && paymentConfig('BANK_TRANSFER_NGN') ? [['BANK_TRANSFER_NGN','NGN bank transfer']] : []),
+      ...(currency === 'USD' && paymentConfig('USDT') ? [['USDT','USDT transfer']] : []),
+    ];
+    action = '<section class="panel"><h2>Choose a payment method</h2><p class="muted">Only payment instructions configured and issued by 15D Wings™ are accepted. Do not transfer funds to account or wallet details supplied outside the official offer workflow.</p>' +
+      (methods.length ? '<form method="post" action="/mtleg/offer/' + esc(offerId) + '/payment-method">' + tokenField +
+        '<div class="field"><label>Payment method</label><select name="payment_method" required>' + methods.map(([value,label]) => '<option value="' + esc(value) + '">' + esc(label) + '</option>').join('') + '</select></div>' +
+        '<button class="btn" style="margin-top:16px" type="submit">ISSUE PAYMENT INSTRUCTIONS</button></form>' :
+        '<p class="notice">Payment instructions are not yet configured for this currency. Your offer is accepted, but do not transfer funds until official instructions appear here. Contact 15D Wings™ for assistance.</p>') +
+      '</section>';
+  } else if (offer.status === 'PAYMENT_PENDING' && offer.payment_status === 'PENDING') {
+    const details = Object.entries(instructions).map(([key,value]) => '<div class="meta" style="display:flex;justify-content:space-between;gap:14px;padding:6px 0;border-bottom:1px solid #252b36"><span>' + esc(key.replaceAll('_',' ')) + '</span><strong style="color:#fff;text-align:right;word-break:break-word">' + esc(value) + '</strong></div>').join('');
+    action = '<section class="panel"><h2>Payment instructions</h2><div class="price">' + esc(money(currency, offer.total_client_amount)) + '</div>' + details +
+      '<p class="notice">Use the exact amount and reference shown. Payment is not confirmed by submitting a receipt or transaction reference. Strategic Authority must independently verify settlement.</p>' +
+      '<form method="post" action="/mtleg/offer/' + esc(offerId) + '/payment-evidence"><input type="hidden" name="token" value="' + esc(token) + '">' +
+      '<div class="field"><label>Bank transfer reference or blockchain transaction hash</label><input name="evidence_reference" maxlength="240" required></div>' +
+      '<button class="btn" style="margin-top:16px" type="submit">SUBMIT PAYMENT EVIDENCE</button></form></section>';
+  } else if (offer.payment_status === 'EVIDENCE_RECEIVED') {
+    action = '<section class="panel"><h2>Payment evidence received</h2><p class="muted">Your payment reference has been received. Strategic Authority must independently verify the transaction before the mission can be activated. This screen is not a settlement confirmation.</p><div class="eyebrow" style="margin-top:15px">STATUS · AWAITING VERIFICATION</div></section>';
+  } else {
+    action = '<section class="panel"><h2>Offer status</h2><p class="muted">' + esc(String(offer.status).replaceAll('_',' ')) + ' · ' + esc(String(offer.payment_status).replaceAll('_',' ')) + '</p></section>';
+  }
+  const body = '<section class="hero"><div class="eyebrow">15D WINGS™ · CUSTOMER-SPECIFIC FORMAL OFFER</div><h1>' +
+    esc(inventory.departure_icao) + ' → ' + esc(inventory.arrival_icao) + '</h1><p class="muted">' +
+    esc(dateWindow(String(inventory.departure_window_start), String(inventory.departure_window_end))) + '</p>' +
+    '<div class="price">' + esc(money(currency, offer.total_client_amount)) + '</div><p class="meta">Offer reference: ' + esc(offerId) + ' · Valid until ' + esc(new Date(String(offer.valid_until)).toLocaleString('en-GB', { timeZone: 'UTC' })) + ' UTC</p></section>' +
+    '<section class="panel"><div class="row"><div><div class="eyebrow">AIRCRAFT</div>' + esc(inventory.aircraft_type) + '</div><div><div class="eyebrow">PASSENGERS</div>' + esc(inventory.requested_seats || 'As requested') + '</div></div><div style="margin-top:20px">' + breakdown + '</div>' +
+    '<p class="notice">The operator has reconfirmed availability for this customer-specific offer. Subsequent technical, weather, regulatory or operational events may still affect execution. Mission activation occurs only after payment verification and the required activation controls.</p></section>' + action;
+  return pageShell('Your MTLEG Formal Offer | 15D Wings™',
+    'Review your customer-specific empty-leg offer, price breakdown, validity and payment instructions.', body, undefined, undefined, true);
+}
+
+publicMtlegRouter.get('/mtleg/offer/:offerId', async (req, res) => {
+  const admin = getSupabaseAdmin();
+  const token = String(req.query.token || '');
+  if (!admin) return res.status(503).type('html').send('Offer service temporarily unavailable.');
+  const access = await validateOfferToken(admin, req.params.offerId, token);
+  if (!access) return res.status(404).type('html').send(pageShell('Offer link unavailable | 15D Wings™',
+    'This secure offer link is invalid or expired.', '<section class="hero"><h1>This offer link is unavailable.</h1><p class="muted">Request a fresh link from 15D Wings™.</p></section>', undefined, undefined, true));
+  const { data: offer } = await admin.from('empty_leg_offers')
+    .select('id,inventory_id,offer_currency,operator_net_amount,fifteen_d_fee_amount,total_client_amount,vat_amount,payment_processing_amount,pricing_snapshot,payment_method,payment_status,payment_instructions,status,valid_until')
+    .eq('id', req.params.offerId).maybeSingle();
+  if (!offer) return res.status(404).type('html').send('Offer not found.');
+  const { data: inventory } = await admin.from('empty_leg_inventory')
+    .select('departure_icao,arrival_icao,departure_window_start,departure_window_end,aircraft_type,expires_at')
+    .eq('id', offer.inventory_id).maybeSingle();
+  if (!inventory) return res.status(404).type('html').send('Opportunity not found.');
+  return res.type('html').send(offerHtml(offer as unknown as Record<string, unknown>,
+    inventory as unknown as Record<string, unknown>, token, req.params.offerId));
+});
+
+publicMtlegRouter.post('/mtleg/offer/:offerId/accept', async (req, res) => {
+  const admin = getSupabaseAdmin();
+  const token = String(req.body?.token || '');
+  const access = admin ? await validateOfferToken(admin, req.params.offerId, token) : null;
+  if (!admin || !access) return res.status(404).type('html').send('Offer link unavailable.');
+  if (String(req.body?.accept_terms || '') !== 'yes') return res.status(400).type('html').send('Offer acceptance acknowledgement is required.');
+  const idempotencyKey = String(req.body?.idempotency_key || crypto.randomUUID()).slice(0,160);
+  const { error } = await admin.rpc('mtleg_customer_accept_offer', {
+    p_offer_id: req.params.offerId, p_token_hash: access.tokenHash, p_idempotency_key: idempotencyKey,
+  });
+  if (error) return res.status(409).type('html').send(pageShell('Offer acceptance unavailable | 15D Wings™',
+    'The offer could not be accepted.', '<section class="hero"><h1>We could not accept this offer.</h1><p class="muted">It may have expired or been withdrawn. Contact 15D Wings™ for assistance.</p></section>', undefined, undefined, true));
+  return res.redirect(303, '/mtleg/offer/' + encodeURIComponent(req.params.offerId) + '?token=' + encodeURIComponent(token));
+});
+
+publicMtlegRouter.post('/mtleg/offer/:offerId/payment-method', async (req, res) => {
+  const admin = getSupabaseAdmin();
+  const token = String(req.body?.token || '');
+  const access = admin ? await validateOfferToken(admin, req.params.offerId, token) : null;
+  if (!admin || !access) return res.status(404).type('html').send('Offer link unavailable.');
+  const method = String(req.body?.payment_method || '');
+  const config = paymentConfig(method);
+  if (!config) return res.status(503).type('html').send(pageShell('Payment instructions unavailable | 15D Wings™',
+    'The selected payment method is not configured.', '<section class="hero"><h1>Payment instructions are not available yet.</h1><p class="muted">No funds should be transferred until official payment instructions are displayed in this secure offer page.</p></section>', undefined, undefined, true));
+  const { data: offer } = await admin.from('empty_leg_offers')
+    .select('id,offer_currency,total_client_amount,valid_until').eq('id', req.params.offerId).maybeSingle();
+  if (!offer) return res.status(404).type('html').send('Offer not found.');
+  const reference = '15DMTLEG-' + crypto.randomBytes(7).toString('hex').toUpperCase();
+  const instructions = {
+    ...config,
+    amount: Number(offer.total_client_amount),
+    currency: offer.offer_currency,
+    payment_reference: reference,
+    expires_at: offer.valid_until,
+  };
+  const { error } = await admin.rpc('mtleg_select_payment_method', {
+    p_offer_id: req.params.offerId, p_token_hash: access.tokenHash,
+    p_payment_method: method, p_payment_reference: reference, p_payment_instructions: instructions,
+  });
+  if (error) return res.status(409).type('html').send(pageShell('Payment method unavailable | 15D Wings™',
+    'The selected payment method could not be issued.', '<section class="hero"><h1>We could not issue payment instructions.</h1><p class="muted">The offer may no longer be valid. Contact 15D Wings™ for assistance.</p></section>', undefined, undefined, true));
+  return res.redirect(303, '/mtleg/offer/' + encodeURIComponent(req.params.offerId) + '?token=' + encodeURIComponent(token));
+});
+
+publicMtlegRouter.post('/mtleg/offer/:offerId/payment-evidence', async (req, res) => {
+  const admin = getSupabaseAdmin();
+  const token = String(req.body?.token || '');
+  const access = admin ? await validateOfferToken(admin, req.params.offerId, token) : null;
+  if (!admin || !access) return res.status(404).type('html').send('Offer link unavailable.');
+  const evidenceReference = String(req.body?.evidence_reference || '').trim();
+  if (evidenceReference.length < 8 || evidenceReference.length > 240) {
+    return res.status(400).type('html').send('Enter a valid bank reference or blockchain transaction hash.');
+  }
+  const { data: offer } = await admin.from('empty_leg_offers')
+    .select('id,interest_id,inventory_id,offer_currency,total_client_amount,payment_method,payment_reference')
+    .eq('id', req.params.offerId).maybeSingle();
+  if (!offer || !offer.payment_method) return res.status(409).type('html').send('Select an official payment method first.');
+  const idempotencyKey = 'mtleg-payment-evidence:' + req.params.offerId + ':' + crypto.createHash('sha256').update(evidenceReference).digest('hex').slice(0,32);
+  const { error } = await admin.rpc('mtleg_record_payment_evidence', {
+    p_offer_id: req.params.offerId, p_token_hash: access.tokenHash,
+    p_payment_method: offer.payment_method, p_evidence_reference: evidenceReference,
+    p_idempotency_key: idempotencyKey,
+  });
+  if (error) return res.status(409).type('html').send(pageShell('Payment evidence not accepted | 15D Wings™',
+    'Payment evidence could not be recorded.', '<section class="hero"><h1>We could not record that payment reference.</h1><p class="muted">Check the reference and offer validity, then try again.</p></section>', undefined, undefined, true));
+
+  const [{ data: inventory }, { data: interest }] = await Promise.all([
+    admin.from('empty_leg_inventory').select('id,public_reference,organisation_id,operator_id,region_id,departure_icao,arrival_icao').eq('id', offer.inventory_id).maybeSingle(),
+    admin.from('empty_leg_interests').select('requester_email,requester_name,broker_id').eq('id', offer.interest_id).maybeSingle(),
+  ]);
+  const reference = String(inventory?.public_reference || req.params.offerId);
+  const summary = 'Payment evidence has been submitted for MTLEG offer ' + req.params.offerId + '. Amount: ' +
+    money(String(offer.offer_currency), offer.total_client_amount) + '. The evidence is awaiting independent Strategic Authority verification.';
+
+  const saEmails = String(process.env.MTLEG_STRATEGIC_AUTHORITY_NOTIFICATION_EMAILS || '')
+    .split(/[;,]/).map(value => value.trim()).filter(value => EMAIL_PATTERN.test(value));
+  for (const email of saEmails) {
+    await enqueueMtlegNotification(admin, {
+      eventType: 'MTLEG_PAYMENT_EVIDENCE_RECEIVED', recipientType: 'STRATEGIC_AUTHORITY',
+      recipientEmail: email, title: 'MTLEG payment evidence requires verification',
+      message: summary, actionPath: '/settlements', resourceType: 'MTLEG_OFFER', resourceId: String(offer.id),
+      dedupeKey: 'mtleg-payment-evidence:' + offer.id + ':authority:' + email.toLowerCase(),
+      email: {
+        subject: '15D Wings™ | MTLEG payment evidence requires verification',
+        heading: 'A customer submitted MTLEG payment evidence.',
+        summary: summary + ' Evidence reference: ' + evidenceReference,
+        reference, actionUrl: String(process.env.MTLEG_STRATEGIC_AUTHORITY_WORKSPACE_URL || '').trim() || null,
+        actionLabel: 'OPEN STRATEGIC AUTHORITY',
+      },
+    });
+  }
+
+  if (inventory) {
+    const { data: staff } = await admin.from('icc_staff')
+      .select('auth_user_id').eq('account_status','ACTIVE').eq('employment_status','ACTIVE');
+    for (const member of staff || []) {
+      if (!member.auth_user_id) continue;
+      const { data: allowed } = await admin.rpc('icc_user_has_permission', {
+        p_user_id: member.auth_user_id, p_permission_code: 'finance.reconcile', p_region_id: inventory.region_id,
+      });
+      if (allowed !== true) continue;
+      const { data: user } = await admin.auth.admin.getUserById(String(member.auth_user_id));
+      const email = String(user?.user?.email || '').trim();
+      await enqueueMtlegNotification(admin, {
+        eventType: 'MTLEG_PAYMENT_EVIDENCE_RECEIVED', recipientType: 'ICC',
+        recipientUserId: String(member.auth_user_id), recipientEmail: email || null,
+        title: 'MTLEG payment evidence submitted',
+        message: 'Payment evidence for ' + inventory.departure_icao + ' to ' + inventory.arrival_icao + ' is awaiting Strategic Authority verification.',
+        actionPath: '/v1/icc/empty-legs/' + inventory.id, resourceType: 'MTLEG_OFFER', resourceId: String(offer.id),
+        dedupeKey: 'mtleg-payment-evidence:' + offer.id + ':icc:' + member.auth_user_id,
+        email: email ? {
+          subject: '15D Wings™ | MTLEG payment evidence submitted',
+          heading: 'MTLEG payment evidence has been submitted.',
+          summary, reference,
+          actionUrl: String(process.env.MTLEG_ICC_WORKSPACE_URL || '').trim() || null,
+          actionLabel: 'OPEN ICC WORKSPACE',
+        } : null,
+      });
+    }
+    const [{ data: org }, { data: operator }] = await Promise.all([
+      admin.from('organisations').select('business_email').eq('id', inventory.organisation_id).maybeSingle(),
+      admin.from('operators').select('auth_user_id,user_id,contact_email').eq('id', inventory.operator_id).maybeSingle(),
+    ]);
+    const operatorEmail = String(operator?.contact_email || org?.business_email || '').trim();
+    await enqueueMtlegNotification(admin, {
+      eventType: 'MTLEG_PAYMENT_EVIDENCE_RECEIVED', recipientType: 'OPERATOR',
+      recipientUserId: String(operator?.auth_user_id || operator?.user_id || '') || null,
+      recipientEmail: operatorEmail || null, recipientOrganisationId: inventory.organisation_id,
+      title: 'Customer submitted payment evidence',
+      message: 'The customer submitted payment evidence. The payment is not verified yet; do not treat the mission as activated.',
+      actionPath: '/empty-legs', resourceType: 'MTLEG_OFFER', resourceId: String(offer.id),
+      dedupeKey: 'mtleg-payment-evidence:' + offer.id + ':operator',
+      email: operatorEmail ? {
+        subject: '15D Wings™ | Customer payment evidence received',
+        heading: 'The customer submitted payment evidence.',
+        summary: 'The evidence is pending independent Strategic Authority verification. No mission activation or operator settlement has occurred.',
+        reference, actionUrl: String(process.env.APP_URL || '').trim() || null,
+        actionLabel: 'OPEN OPERATOR WORKSPACE',
+      } : null,
+    });
+  }
+  if (interest?.requester_email) {
+    await enqueueMtlegNotification(admin, {
+      eventType: 'MTLEG_PAYMENT_EVIDENCE_RECEIVED', recipientType: 'CLIENT',
+      recipientEmail: interest.requester_email,
+      title: 'Payment evidence received',
+      message: 'Your payment evidence has been received and is awaiting independent verification.',
+      actionPath: '/mtleg/offer/' + offer.id, resourceType: 'MTLEG_OFFER', resourceId: String(offer.id),
+      dedupeKey: 'mtleg-payment-evidence:' + offer.id + ':client',
+      email: {
+        subject: '15D Wings™ | Payment evidence received',
+        heading: 'We have received your payment evidence.',
+        summary: 'Your payment reference has been recorded. Strategic Authority must independently verify settlement before mission activation.',
+        reference, actionUrl: publicBase(req) ? new URL('/mtleg/offer/' + offer.id + '?token=' + encodeURIComponent(token), publicBase(req)!).toString() : null,
+        actionLabel: 'VIEW OFFER STATUS',
+      },
+    });
+  }
+  try { await dispatchMtlegNotificationOutbox(admin, 40); } catch (error) {
+    console.error('[15D MTLEG] Payment evidence notifications deferred to retry.', {
+      offerId: offer.id, message: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return res.redirect(303, '/mtleg/offer/' + encodeURIComponent(req.params.offerId) + '?token=' + encodeURIComponent(token));
+});
