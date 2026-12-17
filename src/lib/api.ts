@@ -628,6 +628,13 @@ export const occApi = {
     }>; pricing_configuration_ready: boolean; ngn_fx_configured: boolean;
     pricing_policy: { version: string; floor_usd: number; rate: number; crossover_usd: number };
   }>('/empty-legs/eligibility'),
+  getMtlegNotifications: () => request<Array<{
+    id: string; event_type: string; title: string; message: string; action_path: string | null;
+    resource_type: string; resource_id: string; read_at: string | null; created_at: string;
+  }>>('/empty-legs/notifications'),
+  markMtlegNotificationRead: (id: string) => request<{ id: string; read_at: string }>(
+    '/empty-legs/notifications/' + encodeURIComponent(id) + '/read', { method: 'POST' }
+  ),
   getMtlegInventory: () => request<Array<{
     id: string; public_reference: string; departure_icao: string; arrival_icao: string;
     departure_window_start: string; departure_window_end: string; aircraft_type: string;
