@@ -937,6 +937,9 @@ export default function App() {
 
           {activeTab === 'compliance' && (
             <ComplianceView
+              organisationName={organisation.legal_name || organisation.trading_name}
+              signerName={me.full_name}
+              signerEmail={me.email}
               onboarding={onboarding}
               requirements={requirements}
               documents={documents}
