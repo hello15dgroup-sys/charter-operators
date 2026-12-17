@@ -626,3 +626,72 @@ verificationRouter.post('/missions/:missionId/payment-evidence', handleRequiredS
     return reply(res, 503, { success: false, error: 'PAYMENT_EVIDENCE_SUBMISSION_FAILED' });
   }
 });
+
+
+verificationRouter.post('/missions/:missionId/payment-evidence/:paymentEvidenceId/source-of-funds', handleRequiredSingleFileUpload, async (req: VerificationRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const actor = req.brokerActor;
+  const missionId = String(req.params.missionId || '').trim();
+  if (!admin || !actor) return reply(res,503,{success:false,error:'SOURCE_OF_FUNDS_SERVICE_UNAVAILABLE'});
+  const file = validateIntegrityUpload(req,res);
+  if (!file) return;
+  const idempotencyKey = integrityIdempotencyKey(req,actor.brokerId,missionId);
+  if (!idempotencyKey) return reply(res,400,{success:false,error:'IDEMPOTENCY_KEY_REQUIRED'});
+  const transactionReference = String(req.body?.external_transaction_reference || '').trim();
+  const transactionAt = String(req.body?.transaction_at || '').trim();
+  const amount = Number(req.body?.amount);
+  const currency = String(req.body?.currency_code || '').trim().toUpperCase();
+  if (!transactionReference || !transactionAt || !Number.isFinite(new Date(transactionAt).getTime()) ||
+      !Number.isFinite(amount) || amount<=0 || !['USD','NGN'].includes(currency)) {
+    return reply(res,400,{success:false,error:'SOURCE_OF_FUNDS_INPUT_INVALID'});
+  }
+  try {
+    const {data:mission,error:missionError}=await admin.from('missions').select('id,broker_id').eq('id',missionId).maybeSingle();
+    if(missionError) throw missionError;
+    if(!mission||mission.broker_id!==actor.brokerId) return reply(res,404,{success:false,error:'MISSION_NOT_FOUND'});
+    const {data:paymentEvidence,error:evidenceError}=await admin.from('mission_payment_evidence')
+      .select('id,declaration_id,evidence_leg,amount,currency_code,verification_status,transaction_status')
+      .eq('id',req.params.paymentEvidenceId).eq('mission_id',missionId).maybeSingle();
+    if(evidenceError) throw evidenceError;
+    if(!paymentEvidence||paymentEvidence.evidence_leg!=='PAYMENT_TO_15D') return reply(res,404,{success:false,error:'PAYMENT_EVIDENCE_NOT_FOUND'});
+    const {data:declaration,error:declarationError}=await admin.from('mission_payment_declarations')
+      .select('id,expected_payer_subject_id,expected_remitter_subject_id')
+      .eq('id',paymentEvidence.declaration_id).eq('mission_id',missionId).maybeSingle();
+    if(declarationError) throw declarationError;
+    if(!declaration||declaration.expected_payer_subject_id===String(declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id)) {
+      return reply(res,409,{success:false,error:'SEPARATE_SOURCE_OF_FUNDS_EVIDENCE_NOT_REQUIRED'});
+    }
+    if(Math.abs(amount-Number(paymentEvidence.amount))>0.01||currency!==String(paymentEvidence.currency_code).toUpperCase()) {
+      return reply(res,409,{success:false,error:'SOURCE_OF_FUNDS_AMOUNT_CURRENCY_MISMATCH'});
+    }
+    const {data:existing,error:existingError}=await admin.from('mission_payment_evidence')
+      .select('id,verification_status,transaction_status').eq('submission_idempotency_key',idempotencyKey).maybeSingle();
+    if(existingError) throw existingError;
+    if(existing) return reply(res,200,{success:true,replayed:true,evidence:existing});
+
+    const fileHash=createHash('sha256').update(file.buffer).digest('hex');
+    const storageKey='mission-integrity/'+missionId+'/source-of-funds/'+randomUUID();
+    if(!await uploadPrivateObject(storageKey,file.buffer,file.mimetype)) return reply(res,503,{success:false,error:'SOURCE_OF_FUNDS_STORAGE_FAILED'});
+    const {data:evidence,error}=await admin.from('mission_payment_evidence').insert({
+      mission_id:missionId,declaration_id:declaration.id,evidence_leg:'SOURCE_TO_BROKER',
+      related_payment_evidence_id:paymentEvidence.id,
+      payer_subject_id:declaration.expected_payer_subject_id,
+      funding_source_subject_id:declaration.expected_payer_subject_id,
+      recipient_subject_id:declaration.expected_remitter_subject_id,
+      source_type:'BROKER_SUBMITTED',
+      external_transaction_reference:transactionReference.slice(0,180),
+      amount,currency_code:currency,transaction_status:'UNVERIFIED',
+      transaction_at:new Date(transactionAt).toISOString(),
+      evidence_storage_provider:'supabase-private:'+getSupabaseBucket(),
+      evidence_storage_key:storageKey,evidence_sha256:fileHash,
+      verification_status:'PENDING',
+      verification_metadata:{submitted_by_actor:actor.teamMemberId||actor.authUserId,independent_confirmation:false,related_payment_evidence_id:paymentEvidence.id},
+      submission_idempotency_key:idempotencyKey,
+    }).select('id,evidence_leg,verification_status,transaction_status,amount,currency_code,created_at').single();
+    if(error) throw error;
+    return reply(res,201,{success:true,evidence,independent_review_required:true});
+  } catch(error) {
+    console.error('[Mission Integrity] Source-of-funds evidence submission failed',error);
+    return reply(res,503,{success:false,error:'SOURCE_OF_FUNDS_SUBMISSION_FAILED'});
+  }
+});
