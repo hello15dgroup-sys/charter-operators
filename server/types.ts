@@ -917,7 +917,7 @@ export interface AuditEvent {
   request_id: string;
   correlation_id: string;
   actor_id: string;
-  actor_role: OperatorRole | 'SYSTEM_PROVIDER' | 'ICC_DESK';
+  actor_role: OperatorRole | 'SYSTEM_PROVIDER' | 'ICC_DESK' | 'strategic_lead' | 'architect' | 'treasury' | 'operations_admin' | 'compliance_admin' | 'mission_control_admin' | 'support_admin' | 'finance_operations';
   organisation_id: string;
   resource_id: string;
   event_type: string;
