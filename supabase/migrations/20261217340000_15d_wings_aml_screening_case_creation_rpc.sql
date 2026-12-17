@@ -27,6 +27,7 @@ begin
     raise exception 'INVALID_INITIAL_AML_SCREENING_STATUS';
   end if;
   if p_mission_id is null or p_subject_id is null then raise exception 'AML_SCREENING_PARTIES_REQUIRED'; end if;
+  if nullif(btrim(p_actor_id),'') is null then raise exception 'AML_SCREENING_ACTOR_REQUIRED'; end if;
   if not exists(
     select 1 from public.mission_party_roles
     where mission_id=p_mission_id and subject_id=p_subject_id and party_role<>'OPERATOR_CONTACT'
