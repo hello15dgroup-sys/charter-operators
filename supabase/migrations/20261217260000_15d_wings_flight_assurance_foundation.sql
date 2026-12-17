@@ -23,10 +23,6 @@ alter table public.operator_personnel_auth_links enable row level security;
 revoke all on public.operator_personnel_auth_links from anon,authenticated;
 grant select,insert,update on public.operator_personnel_auth_links to service_role;
 
-drop trigger if exists trg_integrity_dirty_operator_assurance on public.mission_operator_assurance;
-create trigger trg_integrity_dirty_operator_assurance after insert or update or delete on public.mission_operator_assurance
-for each row execute function private.mark_mission_integrity_dirty();
-
 create or replace function private.mark_operator_flight_readiness_dirty()
 returns trigger language plpgsql set search_path=''
 as $function$
@@ -193,6 +189,10 @@ begin
     where e.mission_reference=p_mission_id and e.organisation_id=p_operator_id and e.status='ACCEPTED'
   ) then raise exception 'ACCEPTED_OPERATOR_MISSION_ENGAGEMENT_REQUIRED'; end if;
 
+  if p_actor_type='OPERATOR' and (p_operator_user_id is null or not exists(select 1 from public.organisation_memberships m where m.user_id=p_operator_user_id and m.organisation_id=p_operator_id and m.status='ACTIVE')) then
+    raise exception 'ACTIVE_OPERATOR_USER_MEMBERSHIP_REQUIRED';
+  end if;
+
   if p_pillar in ('PIC_ACKNOWLEDGEMENT','PIC_FINAL_GO_NO_GO') then
     if p_actor_type<>'PIC' or p_operator_user_id is null then raise exception 'PIC_IDENTITY_REQUIRED'; end if;
     select * into v_person from public.operator_personnel
@@ -202,16 +202,16 @@ begin
       select 1 from public.operator_personnel_auth_links l
       where l.organisation_id=p_operator_id and l.operator_user_id=p_operator_user_id
         and l.personnel_id=p_actor_id and l.status='ACTIVE'
-    ) then raise exception 'PIC_AUTHENTICATED_PERSONNEL_LINK_REQUIRED'; end if;
-    select evidence_payload into v_crew from public.mission_operator_assurance
+    ) or not exists(select 1 from public.organisation_memberships m where m.user_id=p_operator_user_id and m.organisation_id=p_operator_id and m.status='ACTIVE') then raise exception 'PIC_AUTHENTICATED_PERSONNEL_LINK_REQUIRED'; end if;
+    select evidence_payload,assurance_status into v_crew,v_person.status from public.mission_operator_assurance
     where mission_id=p_mission_id and operator_id=p_operator_id and pillar='CREW'
-      and assurance_status='VERIFIED'
     order by version desc limit 1;
-    if v_crew is null or v_crew->>'pic_personnel_id' is distinct from p_actor_id then
+    if v_crew is null or v_person.status<>'VERIFIED' or v_crew->>'pic_personnel_id' is distinct from p_actor_id then
       raise exception 'PIC_NOT_ASSIGNED_TO_MISSION_CREW';
     end if;
+    if p_pillar='PIC_ACKNOWLEDGEMENT' and p_assurance_status<>'VERIFIED' then raise exception 'PIC_ACKNOWLEDGEMENT_MUST_BE_VERIFIED'; end if;
     if p_pillar='PIC_FINAL_GO_NO_GO' and (p_assurance_status not in ('VERIFIED','FAILED')
-       or p_valid_until is null or p_valid_until<=now() or p_valid_until>now()+interval '24 hours') then
+       or (p_assurance_status='VERIFIED' and (p_valid_until is null or p_valid_until<=now() or p_valid_until>now()+interval '24 hours'))) then
       raise exception 'VALID_TIME_BOUNDED_PIC_FINAL_DECISION_REQUIRED';
     end if;
   elsif p_pillar='LICENSED_DISPATCHER_ACKNOWLEDGEMENT' then
@@ -242,15 +242,16 @@ begin
     raise exception 'OPERATOR_ASSURANCE_ACTOR_REQUIRED';
   end if;
 
+  perform pg_advisory_xact_lock(hashtextextended(p_mission_id||':'||p_operator_id||':'||p_pillar,0));
   select coalesce(max(version),0)+1 into v_version from public.mission_operator_assurance
   where mission_id=p_mission_id and operator_id=p_operator_id and pillar=p_pillar;
 
   insert into public.mission_operator_assurance
     (mission_id,operator_id,pillar,assurance_status,evidence_type,evidence_reference,evidence_payload,
-     source_channel,source_identity,requested_at,received_at,verified_at,verified_by,notes,version,updated_at)
+     source_channel,source_identity,requested_at,received_at,due_at,verified_at,verified_by,notes,version,updated_at)
   values
     (p_mission_id,p_operator_id,p_pillar,p_assurance_status,p_evidence_type,p_evidence_reference,
-     coalesce(p_evidence_payload,'{}'::jsonb),p_source_channel,p_source_identity,now(),now(),
+     coalesce(p_evidence_payload,'{}'::jsonb),p_source_channel,p_source_identity,now(),now(),p_valid_until,
      case when p_assurance_status in ('VERIFIED','FAILED') then now() else null end,
      p_actor_id,left(coalesce(p_evidence_payload->>'notes',''),1000),v_version,now())
   returning id into v_assurance_id;
