@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { resolveAmlTransactionOutcome, resolveCoreIdentityOutcome, resolvePayerOwnershipOutcome } from './missionIntegrity.ts';
+import { resolveAmlTransactionOutcome, resolveCoreIdentityOutcome, resolvePayerOwnershipOutcome, resolveAmlScreeningOutcome, resolveOverallRiskLevel } from './missionIntegrity.ts';
 
 describe('AML transaction integrity decision', () => {
   test('does not allow a cleared reviewer decision to override a suspicious raw observation', () => {
@@ -117,5 +117,32 @@ describe('payer account ownership decision', () => {
     expect(resolvePayerOwnershipOutcome('subject-remitter', {
       status: 'EXCEPTION', payer_subject_id: 'subject-remitter',
     })).toBe('EXCEPTION');
+  });
+});
+
+describe('AML screening and aggregate risk decision', () => {
+  test('requires explicit low or medium risk and a future expiry for a clear screening', () => {
+    expect(resolveAmlScreeningOutcome({
+      status: 'CLEAR', risk_level: 'UNASSESSED', expires_at: '2027-01-01T00:00:00Z',
+    })).toBe('PENDING');
+    expect(resolveAmlScreeningOutcome({
+      status: 'CLEAR', risk_level: 'LOW', expires_at: '2026-12-16T00:00:00Z',
+    }, Date.parse('2026-12-17T00:00:00Z'))).toBe('EXPIRED');
+    expect(resolveAmlScreeningOutcome({
+      status: 'CLEAR', risk_level: 'LOW', expires_at: '2027-01-01T00:00:00Z',
+    }, Date.parse('2026-12-17T00:00:00Z'))).toBe('VERIFIED');
+  });
+
+  test('keeps match, prohibited and high-risk screening outcomes fail-closed', () => {
+    expect(resolveAmlScreeningOutcome({ status: 'CONFIRMED_MATCH', risk_level: 'LOW' })).toBe('REJECTED');
+    expect(resolveAmlScreeningOutcome({ status: 'CLEAR', risk_level: 'PROHIBITED' })).toBe('RESTRICTED');
+    expect(resolveAmlScreeningOutcome({ status: 'CLEAR', risk_level: 'HIGH' })).toBe('EXCEPTION');
+  });
+
+  test('unassessed identity metadata does not erase a low assessed AML risk signal', () => {
+    expect(resolveOverallRiskLevel(['UNASSESSED', 'LOW', 'LOW'])).toBe('LOW');
+    expect(resolveOverallRiskLevel(['UNASSESSED'])).toBe('UNASSESSED');
+    expect(resolveOverallRiskLevel(['LOW', 'MEDIUM'])).toBe('MEDIUM');
+    expect(resolveOverallRiskLevel(['LOW', 'PROHIBITED'])).toBe('PROHIBITED');
   });
 });
