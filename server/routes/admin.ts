@@ -18,9 +18,12 @@ import { getSupabaseAdmin } from '../services/supabase.ts';
 import { listSupabaseOperatorAccessCodes } from '../services/operatorAccessCodes.ts';
 import { classifyRoute, resolveAirportByCode } from '../services/airfields.ts';
 import { computeReadinessAndEligibility } from '../stateEngine.ts';
+import { assessMissionIntegrity } from '../services/missionIntegrity.ts';
+import { requireIccMissionRead, requireIccPermission } from '../iccAuth.ts';
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 
 export const adminRouter = Router();
+export const missionIntegrityRouter = Router();
 
 // One-time first-run Platform Admin bootstrap (only active when 0 platform admins exist)
 adminRouter.post('/bootstrap', async (req, res) => {
@@ -1036,7 +1039,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
 
 
 // 15D Wings™ Mission Integrity: restricted ICC review and financial-authority workflows.
-adminRouter.post('/mission-integrity/commercial-engagements/:engagementId/review', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/commercial-engagements/:engagementId/review', requireIccPermission('COMMERCIAL_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
   if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
   const body = req.body || {};
@@ -1077,7 +1080,7 @@ adminRouter.post('/mission-integrity/commercial-engagements/:engagementId/review
   return sendSuccess(res,200,data,req.requestId);
 });
 
-adminRouter.post('/mission-integrity/payment-declarations/:declarationId/confirm', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/payment-declarations/:declarationId/confirm', requireIccPermission('PAYMENT_DECLARATION_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
   if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
   const body = req.body || {};
@@ -1115,7 +1118,7 @@ adminRouter.post('/mission-integrity/payment-declarations/:declarationId/confirm
   return sendSuccess(res,200,data,req.requestId);
 });
 
-adminRouter.post('/mission-integrity/refund-entitlements', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/refund-entitlements', requireIccPermission('REFUND_ENTITLEMENT_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
   if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
   const { data: authority, error: authorityError } = await client.from('mission_financial_authority_assignments')
@@ -1157,7 +1160,7 @@ adminRouter.post('/mission-integrity/refund-entitlements', async (req: Authentic
 });
 
 
-adminRouter.post('/mission-integrity/missions/:missionId/aml/screenings', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/missions/:missionId/aml/screenings', requireIccPermission('AML_SCREENING_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
   if (!client) return sendError(res,503,'AML_SERVICE_UNAVAILABLE','AML monitoring database is unavailable.',req.requestId);
   const missionId = String(req.params.missionId || '').trim();
@@ -1191,7 +1194,7 @@ adminRouter.post('/mission-integrity/missions/:missionId/aml/screenings', async 
   return sendSuccess(res,202,{screening_case:screeningCase,provider_adapter_ready:false,next_action:'CONFIGURE_AND_CONNECT_VERIFIED_AML_PROVIDER'},req.requestId);
 });
 
-adminRouter.post('/mission-integrity/aml/screenings/:caseId/decision', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/aml/screenings/:caseId/decision', requireIccPermission('AML_SCREENING_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
   if (!client) return sendError(res,503,'AML_SERVICE_UNAVAILABLE','AML monitoring database is unavailable.',req.requestId);
   const status = String(req.body?.status || '').toUpperCase();
@@ -1214,7 +1217,7 @@ adminRouter.post('/mission-integrity/aml/screenings/:caseId/decision', async (re
   return sendSuccess(res,200,data,req.requestId);
 });
 
-adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/aml-review', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/payment-evidence/:evidenceId/aml-review', requireIccPermission('AML_TRANSACTION_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
   if (!client) return sendError(res,503,'AML_SERVICE_UNAVAILABLE','AML monitoring database is unavailable.',req.requestId);
   const status = String(req.body?.status || '').toUpperCase();
@@ -1237,7 +1240,7 @@ adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/aml-review', a
 });
 
 
-adminRouter.post('/mission-integrity/source-of-funds-evidence/:evidenceId/review', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/source-of-funds-evidence/:evidenceId/review', requireIccPermission('SOURCE_OF_FUNDS_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'PAYMENT_EVIDENCE_UNAVAILABLE','Payment evidence database is unavailable.',req.requestId);
   const status=String(req.body?.status||'').toUpperCase();
@@ -1254,7 +1257,7 @@ adminRouter.post('/mission-integrity/source-of-funds-evidence/:evidenceId/review
   return sendSuccess(res,200,data,req.requestId);
 });
 
-adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/payer-ownership-review', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/payment-evidence/:evidenceId/payer-ownership-review', requireIccPermission('PAYER_OWNERSHIP_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'PAYMENT_EVIDENCE_UNAVAILABLE','Payment evidence database is unavailable.',req.requestId);
   const status=String(req.body?.status||'').toUpperCase();
@@ -1285,7 +1288,7 @@ adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/payer-ownershi
   return sendSuccess(res,201,data,req.requestId);
 });
 
-adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/verify-bank-evidence', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/payment-evidence/:evidenceId/verify-bank-evidence', requireIccPermission('BANK_EVIDENCE_VERIFY'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'PAYMENT_EVIDENCE_UNAVAILABLE','Payment evidence database is unavailable.',req.requestId);
   const bankEvidenceId=String(req.body?.bank_transaction_evidence_id||'').trim();
@@ -1339,7 +1342,7 @@ adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/verify-bank-ev
 });
 
 
-adminRouter.post('/mission-integrity/refund-destinations', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/refund-destinations', requireIccPermission('REFUND_DESTINATION_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
   const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
@@ -1382,7 +1385,7 @@ adminRouter.post('/mission-integrity/refund-destinations', async (req: Authentic
   return sendSuccess(res,201,{destination,next_action:'INDEPENDENT_DESTINATION_VERIFICATION_REQUIRED'},req.requestId);
 });
 
-adminRouter.post('/mission-integrity/refund-destinations/:destinationId/verify', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/refund-destinations/:destinationId/verify', requireIccPermission('REFUND_DESTINATION_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
   const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
@@ -1405,7 +1408,7 @@ adminRouter.post('/mission-integrity/refund-destinations/:destinationId/verify',
   return sendSuccess(res,200,data,req.requestId);
 });
 
-adminRouter.post('/mission-integrity/refund-records/:refundId/assign-entitlement', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/refund-records/:refundId/assign-entitlement', requireIccPermission('REFUND_ASSIGN'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
   const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
@@ -1457,7 +1460,7 @@ adminRouter.post('/mission-integrity/refund-records/:refundId/assign-entitlement
 });
 
 
-adminRouter.post('/mission-integrity/identity-cases/:caseId/decision', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/identity-cases/:caseId/decision', requireIccPermission('IDENTITY_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'IDENTITY_VERIFICATION_UNAVAILABLE','Identity verification database is unavailable.',req.requestId);
   const status=String(req.body?.status||'').toUpperCase();
@@ -1488,7 +1491,7 @@ adminRouter.post('/mission-integrity/identity-cases/:caseId/decision', async (re
 });
 
 
-adminRouter.post('/mission-integrity/missions/:missionId/flight-assurance/:pillar/review', async (req: AuthenticatedRequest, res: Response) => {
+missionIntegrityRouter.post('/missions/:missionId/flight-assurance/:pillar/review', requireIccPermission('FLIGHT_ASSURANCE_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'FLIGHT_ASSURANCE_UNAVAILABLE','Flight assurance database is unavailable.',req.requestId);
   const missionId=String(req.params.missionId||'').trim();
@@ -1514,3 +1517,55 @@ adminRouter.post('/mission-integrity/missions/:missionId/flight-assurance/:pilla
   if(error) return sendError(res,409,'FLIGHT_ASSURANCE_REVIEW_FAILED','Flight assurance review could not be recorded.',req.requestId);
   return sendSuccess(res,200,data,req.requestId);
 });
+
+missionIntegrityRouter.get('/missions/:missionId/assessment', requireIccMissionRead, async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const missionId = String(req.params.missionId || '').trim();
+  const { data: mission, error: missionError } = await client.from('missions')
+    .select('id,broker_id').eq('id',missionId).maybeSingle();
+  if (missionError) return sendError(res,503,'MISSION_LOOKUP_FAILED','Mission could not be loaded.',req.requestId);
+  if (!mission) return sendError(res,404,'MISSION_NOT_FOUND','Mission was not found.',req.requestId);
+  const { data: assessment, error: assessmentError } = await client.from('mission_integrity_assessments')
+    .select('mission_id,identity_status,commercial_status,payment_status,aml_status,mcf_status,flight_status,overall_status,risk_level,blocked_actions,decision_reasons,ruleset_version,state_version,last_evaluated_at,assessment_dirty')
+    .eq('mission_id',missionId).maybeSingle();
+  if (assessmentError) return sendError(res,503,'MISSION_INTEGRITY_LOOKUP_FAILED','Mission Integrity assessment could not be loaded.',req.requestId);
+  if (!assessment) return sendSuccess(res,200,{mission_id:missionId,assessment:null,assessment_required:true},req.requestId);
+  const financialOnly = Boolean(req.iccStaff?.permissions.includes('MISSION_INTEGRITY_READ_FINANCIAL')) &&
+    !Boolean(req.iccStaff?.permissions.includes('MISSION_INTEGRITY_READ_ALL'));
+  const assignedOnly = Boolean(req.iccStaff?.permissions.includes('MISSION_INTEGRITY_READ_ASSIGNED'));
+  const safeAssessment = financialOnly
+    ? { mission_id:assessment.mission_id,payment_status:assessment.payment_status,mcf_status:assessment.mcf_status,overall_status:assessment.overall_status,risk_level:assessment.risk_level,blocked_actions:assessment.blocked_actions.filter((action:string)=>['PROVIDER_SETTLEMENT','REFUND_DISBURSEMENT','BENEFICIARY_CHANGE'].includes(action)),ruleset_version:assessment.ruleset_version,state_version:assessment.state_version,last_evaluated_at:assessment.last_evaluated_at,assessment_dirty:assessment.assessment_dirty }
+    : assignedOnly
+      ? { mission_id:assessment.mission_id,identity_status:assessment.identity_status,commercial_status:assessment.commercial_status,payment_status:assessment.payment_status,flight_status:assessment.flight_status,overall_status:assessment.overall_status,blocked_actions:assessment.blocked_actions,ruleset_version:assessment.ruleset_version,state_version:assessment.state_version,last_evaluated_at:assessment.last_evaluated_at,assessment_dirty:assessment.assessment_dirty }
+      : assessment;
+  return sendSuccess(res,200,{mission_id:missionId,assessment:safeAssessment},req.requestId);
+});
+
+missionIntegrityRouter.post('/missions/:missionId/assess', requireIccPermission('MISSION_INTEGRITY_ASSESS'), async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const missionId = String(req.params.missionId || '').trim();
+  const { data: mission, error } = await client.from('missions')
+    .select('id,broker_id').eq('id',missionId).maybeSingle();
+  if (error) return sendError(res,503,'MISSION_LOOKUP_FAILED','Mission could not be loaded.',req.requestId);
+  if (!mission) return sendError(res,404,'MISSION_NOT_FOUND','Mission was not found.',req.requestId);
+  try {
+    const assessment = await assessMissionIntegrity({
+      admin:client,
+      missionId,
+      brokerId:String(mission.broker_id || ''),
+      actorId:req.auth!.userId,
+    });
+    return sendSuccess(res,200,assessment,req.requestId);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    return sendError(res,message==='MISSION_NOT_FOUND'?404:409,
+      message==='MISSION_NOT_FOUND'?'MISSION_NOT_FOUND':'MISSION_INTEGRITY_ASSESSMENT_FAILED',
+      message==='MISSION_NOT_FOUND'?'Mission was not found.':'Mission Integrity assessment could not be completed.',req.requestId);
+  }
+});
+
+
+// The legacy Platform Control Desk path remains platform-admin protected by adminRouter middleware.
+adminRouter.use('/mission-integrity', missionIntegrityRouter);
