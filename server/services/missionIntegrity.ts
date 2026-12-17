@@ -143,9 +143,9 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     const observation=transactionByEvidence.get(evidence.id);
     const review=latestReviewByEvidence.get(evidence.id);
     if(!observation||!review)return 'PENDING';
-    if(observation.status==='CONFIRMED_SUSPICIOUS'||review.status==='CONFIRMED_SUSPICIOUS'||review.risk_level==='PROHIBITED')return 'REJECTED';
-    if(['ESCALATED','REVIEW_REQUIRED'].includes(observation.status)||['ESCALATED','REVIEW_REQUIRED'].includes(review.status)||review.risk_level==='HIGH')return 'EXCEPTION';
-    return observation.status==='CLEARED'&&review.status==='CLEARED'?'VERIFIED':'PENDING';
+    if(review.status==='CONFIRMED_SUSPICIOUS'||review.risk_level==='PROHIBITED')return 'REJECTED';
+    if(review.status==='ESCALATED'||review.status==='REVIEW_REQUIRED'||review.risk_level==='HIGH')return 'EXCEPTION';
+    return review.status==='CLEARED'?'VERIFIED':'PENDING';
   });
   let aml:DomainStatus='PENDING';
   if(!parties.length) aml='NOT_STARTED';
