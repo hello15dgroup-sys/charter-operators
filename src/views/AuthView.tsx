@@ -469,12 +469,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
       <div className="w-full max-w-xl relative z-10 px-1">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <span className="w-5 h-1 rounded-full silver-beam-bar" />
+            <img
+              src="https://lh3.googleusercontent.com/d/1pOAnxhMOUKVDekwj1o8IRKRQ9ihsG9vd"
+              alt="15D Wings™"
+              className="h-10 w-auto max-w-[150px] object-contain"
+              loading="eager"
+              referrerPolicy="no-referrer"
+            />
+            <div className="h-8 w-px bg-white/15" />
             <div>
-              <h1 className="font-display-syncopate text-base sm:text-lg text-white">
+              <h1 className="font-display-syncopate text-sm sm:text-base text-white">
                 15D WINGS™
               </h1>
-              <div className="text-[11px] text-[#9E9CB5] tracking-widest uppercase">
+              <div className="text-[10px] text-[#9E9CB5] tracking-widest uppercase">
                 Operators Command Center
               </div>
             </div>
@@ -992,6 +999,38 @@ export const AuthView: React.FC<AuthViewProps> = ({
           )}
           </NeoCard>
       </div>
+
+      <section
+        aria-label="Financial services regulatory partner information"
+        className="w-full max-w-xl relative z-10 mb-2 rounded-2xl bg-[#0B0C12]/75 backdrop-blur-md border border-white/10 px-4 py-3"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="https://lh3.googleusercontent.com/d/1B6tY4uxzHWdxBXr9-RHJyxEdv2MHDMbV"
+              alt="Central Bank of Nigeria"
+              className="w-12 h-10 object-contain shrink-0"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+            />
+            <p className="text-[10px] leading-relaxed text-[#C8C6D3]">
+              Banking and fiat payment services facilitated by CBN-licensed partners.
+            </p>
+          </div>
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="https://lh3.googleusercontent.com/d/1Xyr18goju-aUmSM5_Ag4MUygZ7a43XJN"
+              alt="Securities and Exchange Commission"
+              className="w-12 h-10 object-contain shrink-0"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+            />
+            <p className="text-[10px] leading-relaxed text-[#C8C6D3]">
+              Digital asset services supported by SEC-licensed partners.
+            </p>
+          </div>
+        </div>
+      </section>
 
       <footer className="w-full max-w-xl relative z-10 rounded-2xl bg-[#0B0C12]/75 backdrop-blur-md border border-white/10 px-4 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3">
         <p className="font-display-syncopate text-[10px] text-[#B4B2C8] text-center sm:text-left leading-relaxed">
