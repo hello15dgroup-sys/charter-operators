@@ -1137,6 +1137,7 @@ adminRouter.post('/mission-integrity/refund-entitlements', async (req: Authentic
     p_basis_type: String(body.basis_type),
     p_basis_evidence_id: body.basis_evidence_id || null,
     p_basis_engagement_id: body.basis_engagement_id || null,
+    p_refund_destination_id: body.refund_destination_id || null,
     p_refund_route_type: String(body.refund_route_type),
     p_verification_reason: String(body.verification_reason).slice(0,1000),
     p_authority_evidence_reference: String(body.authority_evidence_reference || '').slice(0,500) || null,
@@ -1297,4 +1298,120 @@ adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/verify-bank-ev
   });
   if(error) return sendError(res,409,'PAYMENT_EVIDENCE_VERIFICATION_FAILED','Payment evidence could not be verified against the trusted bank record.',req.requestId);
   return sendSuccess(res,200,data,req.requestId);
+});
+
+
+adminRouter.post('/mission-integrity/refund-destinations', async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
+    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
+    .eq('is_active',true).is('revoked_at',null).maybeSingle();
+  if(authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
+  if(!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an assigned Strategic Lead may register a refund destination.',req.requestId);
+
+  const body=req.body||{};
+  const missionId=String(body.mission_id||'').trim();
+  const beneficiarySubjectId=String(body.beneficiary_subject_id||'').trim();
+  const destinationType=String(body.destination_type||'').toUpperCase();
+  const assetCode=String(body.asset_code||'').toUpperCase();
+  const beneficiaryName=String(body.beneficiary_name||'').trim();
+  if(!missionId||!beneficiarySubjectId||!beneficiaryName||
+      !['BANK_ACCOUNT','PROVIDER_WALLET','OTHER_APPROVED_ROUTE'].includes(destinationType)||
+      !['USD','NGN','USDC','USDT'].includes(assetCode)){
+    return sendError(res,400,'REFUND_DESTINATION_INPUT_INVALID','Mission, beneficiary, destination type, asset and beneficiary name are required.',req.requestId);
+  }
+  if(destinationType==='BANK_ACCOUNT'&&(!String(body.bank_code||'').trim()||!String(body.masked_account_reference||'').trim())){
+    return sendError(res,400,'MASKED_BANK_DESTINATION_REQUIRED','Bank code and masked account reference are required; do not submit a raw account number.',req.requestId);
+  }
+  if(destinationType!=='BANK_ACCOUNT'&&(!String(body.provider_code||'').trim()||!String(body.provider_destination_reference||'').trim())){
+    return sendError(res,400,'PROVIDER_DESTINATION_REFERENCE_REQUIRED','A provider code and provider-issued destination reference are required.',req.requestId);
+  }
+  const {data:party,error:partyError}=await client.from('mission_party_roles')
+    .select('id,verification_status').eq('mission_id',missionId).eq('subject_id',beneficiarySubjectId).maybeSingle();
+  if(partyError) return sendError(res,503,'MISSION_PARTY_LOOKUP_FAILED','Refund beneficiary identity could not be loaded.',req.requestId);
+  if(!party||party.verification_status!=='VERIFIED') return sendError(res,409,'VERIFIED_REFUND_BENEFICIARY_REQUIRED','Refund destination beneficiary must be a verified mission party.',req.requestId);
+
+  const {data:destination,error}=await client.from('mission_refund_destinations').insert({
+    mission_id:missionId,beneficiary_subject_id:beneficiarySubjectId,destination_type:destinationType,
+    asset_code:assetCode,provider_code:String(body.provider_code||'').trim()||null,
+    provider_destination_reference:String(body.provider_destination_reference||'').trim()||null,
+    masked_account_reference:String(body.masked_account_reference||'').trim()||null,
+    beneficiary_name:beneficiaryName.slice(0,180),bank_code:String(body.bank_code||'').trim()||null,status:'PENDING',
+  }).select('id,mission_id,beneficiary_subject_id,destination_type,asset_code,provider_code,masked_account_reference,beneficiary_name,status,created_at').single();
+  if(error) return sendError(res,503,'REFUND_DESTINATION_CREATE_FAILED','Refund destination could not be registered.',req.requestId);
+  return sendSuccess(res,201,{destination,next_action:'INDEPENDENT_DESTINATION_VERIFICATION_REQUIRED'},req.requestId);
+});
+
+adminRouter.post('/mission-integrity/refund-destinations/:destinationId/verify', async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
+    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
+    .eq('is_active',true).is('revoked_at',null).maybeSingle();
+  if(authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
+  if(!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an assigned Strategic Lead may verify an alternate refund destination.',req.requestId);
+  const status=String(req.body?.status||'').toUpperCase();
+  const method=String(req.body?.verification_method||'').toUpperCase();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  if(!['VERIFIED','REJECTED','REVOKED'].includes(status)||!method||!evidenceReference){
+    return sendError(res,400,'REFUND_DESTINATION_REVIEW_INPUT_INVALID','Status, verification method and evidence reference are required.',req.requestId);
+  }
+  const {data,error}=await client.rpc('record_mission_refund_destination_verification',{
+    p_destination_id:req.params.destinationId,p_status:status,p_verification_method:method,
+    p_evidence_reference:evidenceReference,p_actor_type:'STRATEGIC_LEAD',p_actor_id:req.auth!.userId,
+    p_provider_signature_verified:false,
+  });
+  if(error) return sendError(res,409,'REFUND_DESTINATION_VERIFICATION_FAILED','Refund destination could not be verified.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+adminRouter.post('/mission-integrity/refund-records/:refundId/assign-entitlement', async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
+    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
+    .eq('is_active',true).is('revoked_at',null).maybeSingle();
+  if(authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
+  if(!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an assigned Strategic Lead may assign a refund entitlement.',req.requestId);
+
+  const entitlementId=String(req.body?.entitlement_id||'').trim();
+  if(!entitlementId) return sendError(res,400,'REFUND_ENTITLEMENT_REQUIRED','A verified refund entitlement is required.',req.requestId);
+  const {data:refund,error:refundError}=await client.from('refund_records')
+    .select('id,mission_id,status,entitlement_id').eq('id',req.params.refundId).maybeSingle();
+  if(refundError) return sendError(res,503,'REFUND_RECORD_LOOKUP_FAILED','Refund request could not be loaded.',req.requestId);
+  if(!refund) return sendError(res,404,'REFUND_RECORD_NOT_FOUND','Refund request was not found.',req.requestId);
+  if(refund.entitlement_id) return sendError(res,409,'REFUND_ENTITLEMENT_ALREADY_ASSIGNED','A refund entitlement is already assigned; beneficiary rewrites are not permitted.',req.requestId);
+  if(!['REQUESTED','PENDING'].includes(String(refund.status).toUpperCase())) return sendError(res,409,'REFUND_RECORD_NOT_ASSIGNABLE','Only a pending refund request can receive its initial entitlement.',req.requestId);
+
+  const {data:entitlement,error:entitlementError}=await client.from('mission_refund_entitlements')
+    .select('id,mission_id,entitled_subject_id,refund_destination_id,refund_route_type,status')
+    .eq('id',entitlementId).eq('mission_id',refund.mission_id).maybeSingle();
+  if(entitlementError) return sendError(res,503,'REFUND_ENTITLEMENT_LOOKUP_FAILED','Refund entitlement could not be loaded.',req.requestId);
+  if(!entitlement||entitlement.status!=='VERIFIED') return sendError(res,409,'VERIFIED_REFUND_ENTITLEMENT_REQUIRED','The entitlement must be verified for this mission.',req.requestId);
+  const {data:subject,error:subjectError}=await client.from('identity_subjects')
+    .select('canonical_name').eq('id',entitlement.entitled_subject_id).maybeSingle();
+  if(subjectError||!subject?.canonical_name) return sendError(res,409,'REFUND_BENEFICIARY_IDENTITY_REQUIRED','Refund beneficiary identity is unresolved.',req.requestId);
+
+  let payoutSnapshot:any={refund_route_type:entitlement.refund_route_type,beneficiary_subject_id:entitlement.entitled_subject_id,beneficiary_name:subject.canonical_name};
+  if(entitlement.refund_destination_id){
+    const {data:destination,error:destinationError}=await client.from('mission_refund_destinations')
+      .select('id,destination_type,asset_code,provider_code,provider_destination_reference,masked_account_reference,bank_code,status,beneficiary_name')
+      .eq('id',entitlement.refund_destination_id).eq('mission_id',refund.mission_id)
+      .eq('beneficiary_subject_id',entitlement.entitled_subject_id).maybeSingle();
+    if(destinationError||!destination||destination.status!=='VERIFIED') return sendError(res,409,'VERIFIED_REFUND_DESTINATION_REQUIRED','The alternate payout destination is not verified.',req.requestId);
+    payoutSnapshot={refund_route_type:entitlement.refund_route_type,destination_type:destination.destination_type,
+      asset_code:destination.asset_code,provider_code:destination.provider_code,
+      provider_destination_reference:destination.provider_destination_reference,
+      masked_account_reference:destination.masked_account_reference,bank_code:destination.bank_code,
+      beneficiary_subject_id:entitlement.entitled_subject_id,beneficiary_name:destination.beneficiary_name};
+  }
+  const {data:updated,error:updateError}=await client.from('refund_records').update({
+    entitlement_id:entitlement.id,beneficiary_subject_id:entitlement.entitled_subject_id,
+    refund_destination_id:entitlement.refund_destination_id,beneficiary_name:subject.canonical_name,
+    payout_bank_snapshot:payoutSnapshot,updated_at:new Date().toISOString(),
+  }).eq('id',refund.id).is('entitlement_id',null)
+    .select('id,mission_id,status,entitlement_id,beneficiary_subject_id,refund_destination_id').maybeSingle();
+  if(updateError||!updated) return sendError(res,409,'REFUND_ENTITLEMENT_ASSIGNMENT_FAILED','Refund entitlement could not be attached to the request.',req.requestId);
+  return sendSuccess(res,200,updated,req.requestId);
 });
