@@ -64,7 +64,7 @@ providerWebhookRouter.post('/dojah/kyc',express.raw({type:'application/json',lim
     }
 
     const {data:verificationCase,error:caseError}=await admin.from('identity_verification_cases')
-      .select('id,status,decision,provider_reference,capability_code')
+      .select('id,status,decision,provider_reference,capability_code,provider_session_reference')
       .eq('provider_id',provider.id).eq('provider_reference',referenceId).maybeSingle();
     if(caseError) throw caseError;
 
@@ -85,6 +85,14 @@ providerWebhookRouter.post('/dojah/kyc',express.raw({type:'application/json',lim
 
     if(!verificationCase) {
       return reply(res,200,{success:true,accepted:true,processed:false,reason:'CASE_REFERENCE_NOT_FOUND'});
+    }
+    if(verificationCase.capability_code!=='IDENTITY_DOCUMENT_VERIFICATION'||
+       verificationCase.provider_session_reference!=='DOJAH_EASYONBOARD') {
+      await admin.from('identity_verification_provider_events').update({
+        processing_status:'REJECTED',processing_error_code:'CASE_CAPABILITY_OR_SESSION_MISMATCH',
+        processed_at:new Date().toISOString(),
+      }).eq('id',eventId);
+      return reply(res,200,{success:true,accepted:true,processed:false,reason:'CASE_CAPABILITY_OR_SESSION_MISMATCH'});
     }
     if(!normalized) {
       return reply(res,200,{success:true,accepted:true,processed:false,reason:'UNSUPPORTED_DOJAH_STATUS'});
