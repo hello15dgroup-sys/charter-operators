@@ -503,7 +503,7 @@ verify state  // Returning Operator: Email & Password Sign In
                   <span>Password Sign In</span>
                 </LiquidGlassButton>
 
-verify email nav button              </div>
+              </div>
             </div>
           )}
 
