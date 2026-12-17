@@ -4,6 +4,31 @@ type DomainStatus = 'NOT_STARTED'|'PENDING'|'VERIFIED'|'EXCEPTION'|'RESTRICTED'|
 type DecisionCode = 'GO'|'CONDITIONAL'|'HOLD'|'NO_GO';
 const RULESET_VERSION = '15D-MISSION-INTEGRITY-1.0';
 const rows = <T,>(value: T[] | null | undefined): T[] => Array.isArray(value) ? value : [];
+export function resolveCoreIdentityOutcome(
+  subjectKind: string | undefined,
+  verificationCases: Array<{
+    capability_code?: string | null;
+    status?: string | null;
+    decision?: string | null;
+    expires_at?: string | null;
+    created_at?: string | null;
+  }>,
+  nowMs = Date.now(),
+): DomainStatus {
+  const requiredCapability=subjectKind==='LEGAL_ENTITY'
+    ? 'BUSINESS_VERIFICATION'
+    : 'IDENTITY_DOCUMENT_VERIFICATION';
+  const latest=verificationCases
+    .filter(item=>item.capability_code===requiredCapability)
+    .sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime())[0];
+  if(!latest)return 'PENDING';
+  if(latest.status==='REJECTED'||latest.decision==='FAIL')return 'REJECTED';
+  if(latest.status==='PENDING_REVIEW'||latest.decision==='REFER'||latest.decision==='INCONCLUSIVE')return 'EXCEPTION';
+  if(latest.status==='VERIFIED'&&latest.decision==='PASS'&&
+     (!latest.expires_at||new Date(latest.expires_at).getTime()>nowMs))return 'VERIFIED';
+  return 'PENDING';
+}
+
 export function resolveAmlTransactionOutcome(
   observation: { status?: string | null } | null | undefined,
   review: { status?: string | null; risk_level?: string | null } | null | undefined,
@@ -60,21 +85,8 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const cases=rows(caseQ.data);
   let identity:DomainStatus='NOT_STARTED';
   if(parties.length){
-    const checks=parties.map(p=>{
-      const subjectKind=subjectKindById.get(p.subject_id);
-      // A liveness, face-match or government lookup result cannot stand in for
-      // the core identity proof. Legal entities require business verification;
-      // people (including beneficial owners) require identity-document verification.
-      const requiredCapability=subjectKind==='LEGAL_ENTITY'
-        ? 'BUSINESS_VERIFICATION'
-        : 'IDENTITY_DOCUMENT_VERIFICATION';
-      const c=cases.filter(x=>x.subject_id===p.subject_id&&x.capability_code===requiredCapability)
-        .sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime())[0];
-      if(c?.status==='REJECTED'||c?.decision==='FAIL') return 'REJECTED';
-      if(c?.status==='PENDING_REVIEW'||c?.decision==='REFER'||c?.decision==='INCONCLUSIVE') return 'EXCEPTION';
-      if(c?.status==='VERIFIED'&&c?.decision==='PASS'&&(!c.expires_at||new Date(c.expires_at).getTime()>Date.now())) return 'VERIFIED';
-      return 'PENDING';
-    });
+    const checks=parties.map(p=>resolveCoreIdentityOutcome(subjectKindById.get(p.subject_id),
+      cases.filter(item=>item.subject_id===p.subject_id)));
     identity=checks.includes('REJECTED')?'REJECTED':checks.includes('EXCEPTION')?'EXCEPTION':checks.every(x=>x==='VERIFIED')?'VERIFIED':'PENDING';
   }
 
