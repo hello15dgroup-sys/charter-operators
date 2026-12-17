@@ -73,7 +73,8 @@ async function updatePendingCaseProvider(
   item:ScreeningCase,
   providerId:string,
   reference:string,
- ):Promise<ScreeningCase>{
+  actorId:string,
+):Promise<ScreeningCase>{
   const {data,error}=await admin.from('mission_aml_screening_cases')
     .update({provider_id:providerId,provider_reference:reference,updated_at:new Date().toISOString()})
     .eq('id',item.id).eq('status','PENDING')
@@ -81,6 +82,13 @@ async function updatePendingCaseProvider(
     .maybeSingle();
   if(error) throw error;
   if(!data) throw new Error('AML_SCREENING_CASE_CHANGED_DURING_PROVIDER_ASSIGNMENT');
+  const {error:auditError}=await admin.from('mission_aml_audit_events').insert({
+    mission_id:data.mission_id,screening_case_id:data.id,event_type:'SCREENING_PROVIDER_ASSIGNED',
+    actor_type:'ICC_COMPLIANCE',actor_id:actorId,new_status:'PENDING',
+    reason_code:'AML_SCREENING_PROVIDER_ROUTED',
+    event_metadata:{provider_id:providerId,provider_reference:reference},
+  });
+  if(auditError) throw auditError;
   return data as ScreeningCase;
 }
 
@@ -229,7 +237,7 @@ export async function runMissionAmlScreenings(
       if(capabilityReady&&party.verification_status==='VERIFIED'){
         reference=reference||(current.provider_id===provider.id?current.provider_reference:null)||providerReference();
         if(current.provider_id!==provider.id||current.provider_reference!==reference){
-          current=await updatePendingCaseProvider(admin,current,provider.id,reference);
+          current=await updatePendingCaseProvider(admin,current,provider.id,reference,options.actorId);
         }
         needsProviderRun.push(screeningType);
       }
