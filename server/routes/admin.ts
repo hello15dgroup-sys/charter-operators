@@ -1328,7 +1328,7 @@ adminRouter.post('/mission-integrity/refund-destinations', async (req: Authentic
     return sendError(res,400,'PROVIDER_DESTINATION_REFERENCE_REQUIRED','A provider code and provider-issued destination reference are required.',req.requestId);
   }
   const {data:party,error:partyError}=await client.from('mission_party_roles')
-    .select('id,verification_status').eq('mission_id',missionId).eq('subject_id',beneficiarySubjectId).maybeSingle();
+    .select('id,verification_status').eq('mission_id',missionId).eq('subject_id',beneficiarySubjectId).eq('verification_status','VERIFIED').limit(1).maybeSingle();
   if(partyError) return sendError(res,503,'MISSION_PARTY_LOOKUP_FAILED','Refund beneficiary identity could not be loaded.',req.requestId);
   if(!party||party.verification_status!=='VERIFIED') return sendError(res,409,'VERIFIED_REFUND_BENEFICIARY_REQUIRED','Refund destination beneficiary must be a verified mission party.',req.requestId);
 
