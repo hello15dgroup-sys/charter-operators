@@ -36,6 +36,34 @@ describe('Dojah EasyOnboard result normalisation', () => {
     expect(result?.decision).toBe('FAIL');
   });
 
+  test('rejects a completed KYC flow when the separate top-level AML step fails', () => {
+    const result=normalizeDojahKycPayload({
+      verification_status:'Completed',status:true,
+      data:{identity_document:{status:true},liveness:{status:true}},
+      aml:{status:false},
+    });
+    expect(result?.status).toBe('REJECTED');
+    expect(result?.decision).toBe('FAIL');
+    expect(result?.steps.some(step=>step.code==='AML'&&step.passed===false)).toBe(true);
+  });
+
+  test('routes an ambiguous top-level AML result to manual review', () => {
+    const result=normalizeDojahKycPayload({
+      verification_status:'Completed',status:true,
+      data:{identity_document:{status:true}},
+      aml:{message:'screening result pending'},
+    });
+    expect(result?.status).toBe('PENDING_REVIEW');
+    expect(result?.decision).toBe('REFER');
+  });
+
+  test('does not mistake an absent optional AML block for an AML failure', () => {
+    expect(normalizeDojahKycPayload({
+      verification_status:'Completed',status:true,
+      data:{identity_document:{status:true}},
+    })?.status).toBe('VERIFIED');
+  });
+
   test('sends ambiguous completed payloads to manual review', () => {
     expect(normalizeDojahKycPayload({
       verification_status:'Completed',status:true,data:{identity_document:{}},
