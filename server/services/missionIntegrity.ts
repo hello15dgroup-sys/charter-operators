@@ -29,6 +29,32 @@ export function resolveCoreIdentityOutcome(
   return 'PENDING';
 }
 
+export function resolveAmlScreeningOutcome(
+  screening: { status?: string | null; risk_level?: string | null; expires_at?: string | null } | null | undefined,
+  nowMs = Date.now(),
+): DomainStatus {
+  if (!screening) return 'PENDING';
+  if (screening.status === 'CONFIRMED_MATCH') return 'REJECTED';
+  if (screening.risk_level === 'PROHIBITED') return 'RESTRICTED';
+  if (screening.status === 'REVIEW_REQUIRED' || screening.risk_level === 'HIGH') return 'EXCEPTION';
+  if (screening.status === 'EXPIRED' ||
+      (screening.expires_at && new Date(screening.expires_at).getTime() <= nowMs)) return 'EXPIRED';
+  if (screening.status === 'CLEAR' &&
+      screening.expires_at && new Date(screening.expires_at).getTime() > nowMs &&
+      ['LOW','MEDIUM'].includes(String(screening.risk_level || ''))) return 'VERIFIED';
+  return 'PENDING';
+}
+
+export function resolveOverallRiskLevel(riskLevels: Array<string | null | undefined>): string {
+  const assessed=riskLevels.map(value=>String(value||'UNASSESSED').toUpperCase())
+    .filter(value=>value!=='UNASSESSED');
+  if (assessed.includes('PROHIBITED')) return 'PROHIBITED';
+  if (assessed.includes('HIGH')) return 'HIGH';
+  if (assessed.includes('MEDIUM')) return 'MEDIUM';
+  if (assessed.includes('LOW')) return 'LOW';
+  return 'UNASSESSED';
+}
+
 export function resolvePayerOwnershipOutcome(
   expectedPayerSubjectId: string | null | undefined,
   review: { status?: string | null; payer_subject_id?: string | null } | null | undefined,
@@ -191,13 +217,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     for(const screeningType of requiredScreeningsForParty(party)){
       const screening=amlCases.filter(item=>item.subject_id===party.subject_id&&item.screening_type===screeningType)
         .sort((a,b)=>Number(b.screening_version)-Number(a.screening_version))[0];
-      if(!screening){screeningOutcomes.push('PENDING');continue;}
-      if(screening.status==='CONFIRMED_MATCH'){screeningOutcomes.push('REJECTED');continue;}
-      if(screening.risk_level==='PROHIBITED'){screeningOutcomes.push('RESTRICTED');continue;}
-      if(screening.status==='REVIEW_REQUIRED'||screening.risk_level==='HIGH'){screeningOutcomes.push('EXCEPTION');continue;}
-      if(screening.status==='EXPIRED'||(screening.expires_at&&new Date(screening.expires_at).getTime()<=Date.now())){screeningOutcomes.push('EXPIRED');continue;}
-      if(screening.status==='CLEAR'&&screening.expires_at&&new Date(screening.expires_at).getTime()>Date.now()){screeningOutcomes.push('VERIFIED');continue;}
-      screeningOutcomes.push('PENDING');
+      screeningOutcomes.push(resolveAmlScreeningOutcome(screening));
     }
   }
   const activePaymentEvidence=declaration?allPaymentEvidence.filter(item=>item.declaration_id===declaration.id):[];
@@ -273,7 +293,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   }
   const risks=[...latestIdentityRiskCases.values(),...latestAmlRiskCases.values(),...latestReviewByEvidence.values()]
     .map(item=>String(item.risk_level||'UNASSESSED').toUpperCase());
-  const riskLevel=risks.includes('PROHIBITED')?'PROHIBITED':risks.includes('HIGH')?'HIGH':risks.includes('MEDIUM')?'MEDIUM':risks.length>0&&risks.every(value=>value==='LOW')?'LOW':'UNASSESSED';
+  const riskLevel=resolveOverallRiskLevel(risks);
   const activationDomains:DomainStatus[]=[identity,commercial,payment,aml,mcf];
   const rejected=activationDomains.some(s=>s==='REJECTED'||s==='RESTRICTED')||riskLevel==='PROHIBITED';
   const clear=activationDomains.every(s=>s==='VERIFIED'||s==='NOT_APPLICABLE');
