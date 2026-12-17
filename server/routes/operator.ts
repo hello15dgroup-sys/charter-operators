@@ -2356,7 +2356,7 @@ operatorRouter.post('/sle/accept', async (req: AuthenticatedRequest, res) => {
   const signatureDataUrl = String(req.body?.signature_data_url || '');
   const idempotencyKey = String(req.headers['idempotency-key'] || req.body?.idempotency_key || '').trim();
   const rawCc = Array.isArray(req.body?.notification_cc) ? req.body.notification_cc : String(req.body?.notification_cc || '').split(',');
-  const ccEmails = [...new Set(rawCc.map((v: unknown) => String(v || '').trim().toLowerCase()).filter((v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)))].slice(0, 5);
+  const ccEmails: string[] = Array.from(new Set<string>(rawCc.map((v: unknown): string => String(v || '').trim().toLowerCase()).filter((v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)))).slice(0, 5);
   if (!signerName || !signerTitle || !acceptanceConfirmed || !['DRAWN','UPLOADED'].includes(signatureMethod) || idempotencyKey.length < 12 || idempotencyKey.length > 128) {
     sendError(res, 422, 'SLE_ACCEPTANCE_INCOMPLETE', 'Enter the authorised signatory details, confirm acceptance, provide a signature and submit a valid request reference.', req.requestId);
     return;
