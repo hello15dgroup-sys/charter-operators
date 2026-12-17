@@ -43,3 +43,42 @@ describe('AML transaction integrity decision', () => {
     )).toBe('EXCEPTION');
   });
 });
+
+import { resolveCoreIdentityOutcome } from './missionIntegrity.ts';
+
+describe('core identity proof decision', () => {
+  test('does not treat liveness or face match alone as identity-document verification', () => {
+    expect(resolveCoreIdentityOutcome('PERSON', [
+      { capability_code: 'LIVENESS', status: 'VERIFIED', decision: 'PASS' },
+      { capability_code: 'FACE_MATCH', status: 'VERIFIED', decision: 'PASS' },
+    ])).toBe('PENDING');
+  });
+
+  test('requires business verification for legal entities', () => {
+    expect(resolveCoreIdentityOutcome('LEGAL_ENTITY', [
+      { capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS' },
+    ])).toBe('PENDING');
+    expect(resolveCoreIdentityOutcome('LEGAL_ENTITY', [
+      { capability_code: 'BUSINESS_VERIFICATION', status: 'VERIFIED', decision: 'PASS' },
+    ])).toBe('VERIFIED');
+  });
+
+  test('requires identity-document verification for people and beneficial owners', () => {
+    expect(resolveCoreIdentityOutcome('PERSON', [
+      { capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS' },
+    ])).toBe('VERIFIED');
+  });
+
+  test('uses the newest core-proof case so a failed retry invalidates an older pass', () => {
+    expect(resolveCoreIdentityOutcome('PERSON', [
+      { capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS', created_at: '2026-12-16T10:00:00Z' },
+      { capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'REJECTED', decision: 'FAIL', created_at: '2026-12-17T10:00:00Z' },
+    ])).toBe('REJECTED');
+  });
+
+  test('does not accept an expired core identity result', () => {
+    expect(resolveCoreIdentityOutcome('PERSON', [
+      { capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS', expires_at: '2026-12-16T00:00:00Z' },
+    ], Date.parse('2026-12-17T00:00:00Z'))).toBe('PENDING');
+  });
+});
