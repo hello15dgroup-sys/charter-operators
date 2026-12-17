@@ -55,6 +55,32 @@ function sendReadinessError(res: Response, code: string, requestId?: string) {
   sendError(res, 403, code, messages[code] || 'ORM readiness could not be confirmed.', requestId);
 }
 
+operatorEmptyLegsRouter.get('/notifications', async (req: AuthenticatedRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  if (!admin) return sendError(res, 503, 'MTLEG_NOTIFICATIONS_UNAVAILABLE', 'MTLEG notifications are unavailable.', req.requestId);
+  const auth = req.auth!;
+  const { data, error } = await admin.from('mtleg_notifications')
+    .select('id,event_type,recipient_type,title,message,action_path,resource_type,resource_id,read_at,created_at')
+    .eq('recipient_user_id', auth.userId)
+    .in('recipient_type', ['OPERATOR','BROKER','TREASURY','STRATEGIC_AUTHORITY'])
+    .order('created_at', { ascending: false }).limit(100);
+  if (error) return sendError(res, 503, 'MTLEG_NOTIFICATIONS_LOOKUP_FAILED', 'MTLEG notifications could not be loaded.', req.requestId);
+  return sendSuccess(res, 200, data || [], req.requestId);
+});
+
+operatorEmptyLegsRouter.post('/notifications/:notificationId/read', async (req: AuthenticatedRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  if (!admin) return sendError(res, 503, 'MTLEG_NOTIFICATIONS_UNAVAILABLE', 'MTLEG notifications are unavailable.', req.requestId);
+  const { data, error } = await admin.from('mtleg_notifications')
+    .update({ read_at: new Date().toISOString() })
+    .eq('id', req.params.notificationId)
+    .eq('recipient_user_id', req.auth!.userId)
+    .is('read_at', null)
+    .select('id,read_at').maybeSingle();
+  if (error || !data) return sendError(res, 404, 'MTLEG_NOTIFICATION_NOT_FOUND', 'Unread MTLEG notification was not found for this operator account.', req.requestId);
+  return sendSuccess(res, 200, data, req.requestId);
+});
+
 operatorEmptyLegsRouter.get('/eligibility', async (req: AuthenticatedRequest, res: Response) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_QUOTE') || !['ORG_OWNER', 'ADMIN', 'OPS_MANAGER'].includes(auth.role)) {
