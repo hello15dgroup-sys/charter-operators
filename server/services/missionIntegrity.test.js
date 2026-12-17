@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { resolveAmlTransactionOutcome, resolveCoreIdentityOutcome } from './missionIntegrity.ts';
+import { resolveAmlTransactionOutcome, resolveCoreIdentityOutcome, resolvePayerOwnershipOutcome } from './missionIntegrity.ts';
 
 describe('AML transaction integrity decision', () => {
   test('does not allow a cleared reviewer decision to override a suspicious raw observation', () => {
@@ -79,5 +79,29 @@ describe('core identity proof decision', () => {
     expect(resolveCoreIdentityOutcome('PERSON', [
       { capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS', expires_at: '2026-12-16T00:00:00Z' },
     ], Date.parse('2026-12-17T00:00:00Z'))).toBe('PENDING');
+  });
+});
+
+describe('payer account ownership decision', () => {
+  test('requires a separate verified ownership review for the declared remitter', () => {
+    expect(resolvePayerOwnershipOutcome('subject-remitter', null)).toBe('PENDING');
+    expect(resolvePayerOwnershipOutcome('subject-remitter', {
+      status: 'VERIFIED', payer_subject_id: 'subject-remitter',
+    })).toBe('VERIFIED');
+  });
+
+  test('does not accept a review for a different payer identity', () => {
+    expect(resolvePayerOwnershipOutcome('subject-remitter', {
+      status: 'VERIFIED', payer_subject_id: 'different-subject',
+    })).toBe('PENDING');
+  });
+
+  test('preserves rejected and exception outcomes', () => {
+    expect(resolvePayerOwnershipOutcome('subject-remitter', {
+      status: 'REJECTED', payer_subject_id: 'subject-remitter',
+    })).toBe('REJECTED');
+    expect(resolvePayerOwnershipOutcome('subject-remitter', {
+      status: 'EXCEPTION', payer_subject_id: 'subject-remitter',
+    })).toBe('EXCEPTION');
   });
 });
