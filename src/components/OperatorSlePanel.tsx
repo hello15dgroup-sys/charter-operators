@@ -115,8 +115,8 @@ export const OperatorSlePanel: React.FC<{
 
   const uploadSignature = (file?: File) => {
     if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 3 * 1024 * 1024) {
-      setError('Upload a PNG, JPG or WEBP signature image under 3 MB.');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 1 * 1024 * 1024) {
+      setError('Upload a PNG, JPG or WEBP signature image under 1 MB.');
       return;
     }
     const reader = new FileReader();
