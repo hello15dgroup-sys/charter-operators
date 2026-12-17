@@ -16,7 +16,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     admin.from('identity_verification_cases').select('id,status,decision,risk_level,expires_at,subject_id,created_at').eq('mission_id',missionId),
     admin.from('mission_commercial_engagements').select('id,status,principal_confirmation_status,signatory_authority_status,effective_from,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
     admin.from('mission_payment_declarations').select('id,declaration_status,expected_payer_subject_id,expected_recipient_subject_id,expected_amount,currency_code,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
-    admin.from('mission_refund_entitlements').select('id,status,entitled_subject_id,original_payer_subject_id,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
+    admin.from('mission_refund_entitlements').select('id,status,entitled_subject_id,original_payer_subject_id,basis_evidence_id,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
   ]);
   for (const q of [partyQ,caseQ,engagementQ,declarationQ,entitlementQ]) if(q.error) throw q.error;
 
@@ -28,7 +28,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
       const c=cases.filter(x=>x.subject_id===p.subject_id).sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime())[0];
       if(p.verification_status==='REJECTED'||c?.status==='REJECTED') return 'REJECTED';
       if(p.verification_status==='EXCEPTION'||c?.status==='PENDING_REVIEW') return 'EXCEPTION';
-      if(p.verification_status==='VERIFIED'&&c?.status==='VERIFIED'&&(!c.expires_at||new Date(c.expires_at).getTime()>Date.now())) return 'VERIFIED';
+      if(p.verification_status==='VERIFIED'&&c?.status==='VERIFIED'&&c?.decision==='PASS'&&(!c.expires_at||new Date(c.expires_at).getTime()>Date.now())) return 'VERIFIED';
       return 'PENDING';
     });
     identity=checks.includes('REJECTED')?'REJECTED':checks.includes('EXCEPTION')?'EXCEPTION':checks.every(x=>x==='VERIFIED')?'VERIFIED':'PENDING';
@@ -69,7 +69,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     if(entitlement.status==='DISPUTED') mcf='EXCEPTION';
     else if(['REVOKED','SUPERSEDED'].includes(entitlement.status)) mcf='REJECTED';
     else if(entitlement.effective_until&&new Date(entitlement.effective_until).getTime()<=Date.now()) mcf='EXPIRED';
-    else if(entitlement.status==='VERIFIED'&&entitlement.original_payer_subject_id&&entitlement.entitled_subject_id) mcf='VERIFIED';
+    else if(entitlement.status==='VERIFIED'&&entitlement.original_payer_subject_id&&entitlement.entitled_subject_id&&entitlement.basis_evidence_id) mcf='VERIFIED';
     else mcf='PENDING';
   }
 
