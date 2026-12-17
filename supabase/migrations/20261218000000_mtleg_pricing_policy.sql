@@ -38,7 +38,7 @@ create or replace function public.mtleg_calculate_pricing(
   p_processing_rate numeric
 ) returns jsonb
 language plpgsql
-immutable
+stable
 set search_path = ''
 as $function$
 declare
