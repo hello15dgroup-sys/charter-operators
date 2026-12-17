@@ -1154,3 +1154,82 @@ adminRouter.post('/mission-integrity/refund-entitlements', async (req: Authentic
   }
   return sendSuccess(res,201,data,req.requestId);
 });
+
+
+adminRouter.post('/mission-integrity/missions/:missionId/aml/screenings', async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'AML_SERVICE_UNAVAILABLE','AML monitoring database is unavailable.',req.requestId);
+  const missionId = String(req.params.missionId || '').trim();
+  const subjectId = String(req.body?.subject_id || '').trim();
+  const screeningType = String(req.body?.screening_type || '').toUpperCase();
+  if (!missionId || !subjectId || !['SANCTIONS','PEP','ADVERSE_MEDIA'].includes(screeningType)) {
+    return sendError(res,400,'AML_SCREENING_INPUT_INVALID','Mission, mission-party subject and screening type are required.',req.requestId);
+  }
+  const { data: party, error: partyError } = await client.from('mission_party_roles')
+    .select('id').eq('mission_id',missionId).eq('subject_id',subjectId).maybeSingle();
+  if (partyError) return sendError(res,503,'MISSION_PARTY_LOOKUP_FAILED','Mission party could not be verified.',req.requestId);
+  if (!party) return sendError(res,404,'MISSION_PARTY_NOT_FOUND','Subject is not a declared party to this mission.',req.requestId);
+
+  const { data: prior, error: priorError } = await client.from('mission_aml_screening_cases')
+    .select('id,status,risk_level,expires_at,screening_version').eq('mission_id',missionId)
+    .eq('subject_id',subjectId).eq('screening_type',screeningType)
+    .order('screening_version',{ascending:false}).limit(1).maybeSingle();
+  if (priorError) return sendError(res,503,'AML_SCREENING_LOOKUP_FAILED','Existing screening state could not be loaded.',req.requestId);
+  if (prior && prior.status==='PENDING') {
+    return sendSuccess(res,200,{screening_case:prior,replayed:true,provider_adapter_ready:false,next_action:'WAIT_FOR_CONFIGURED_SCREENING_PROVIDER'},req.requestId);
+  }
+  if (prior && prior.status==='CLEAR' && prior.expires_at && new Date(prior.expires_at).getTime()>Date.now()) {
+    return sendSuccess(res,200,{screening_case:prior,replayed:true,provider_adapter_ready:false,next_action:'NO_RESCREEN_REQUIRED'},req.requestId);
+  }
+  const screeningVersion = Number(prior?.screening_version || 0)+1;
+  const { data: screeningCase, error } = await client.from('mission_aml_screening_cases').insert({
+    mission_id:missionId,subject_id:subjectId,screening_type:screeningType,
+    status:'PENDING',risk_level:'UNASSESSED',screening_version:screeningVersion,
+  }).select('id,mission_id,subject_id,screening_type,status,risk_level,screening_version,created_at').single();
+  if (error) return sendError(res,503,'AML_SCREENING_CASE_CREATE_FAILED','AML screening case could not be created.',req.requestId);
+  return sendSuccess(res,202,{screening_case:screeningCase,provider_adapter_ready:false,next_action:'CONFIGURE_AND_CONNECT_VERIFIED_AML_PROVIDER'},req.requestId);
+});
+
+adminRouter.post('/mission-integrity/aml/screenings/:caseId/decision', async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'AML_SERVICE_UNAVAILABLE','AML monitoring database is unavailable.',req.requestId);
+  const status = String(req.body?.status || '').toUpperCase();
+  const riskLevel = String(req.body?.risk_level || 'UNASSESSED').toUpperCase();
+  const reasonCode = String(req.body?.reason_code || '').trim();
+  const evidenceReference = String(req.body?.evidence_reference || '').trim();
+  if (!['CLEAR','REVIEW_REQUIRED','CONFIRMED_MATCH','ERROR','EXPIRED'].includes(status) ||
+      !['UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED'].includes(riskLevel) ||
+      !reasonCode || !evidenceReference) {
+    return sendError(res,400,'AML_DECISION_INPUT_INVALID','Status, risk level, reason code and evidence reference are required.',req.requestId);
+  }
+  const { data, error } = await client.rpc('record_mission_aml_screening_decision',{
+    p_case_id:req.params.caseId,p_status:status,p_risk_level:riskLevel,
+    p_provider_decision_code:reasonCode,p_provider_reference:evidenceReference,
+    p_normalized_result:{reviewed_by:'ICC_COMPLIANCE',review_basis:reasonCode},
+    p_result_hash:null,p_signature_verified:false,p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'AML_SCREENING_DECISION_FAILED','AML screening decision could not be recorded.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/aml-review', async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'AML_SERVICE_UNAVAILABLE','AML monitoring database is unavailable.',req.requestId);
+  const status = String(req.body?.status || '').toUpperCase();
+  const riskLevel = String(req.body?.risk_level || 'UNASSESSED').toUpperCase();
+  const reasonCode = String(req.body?.reason_code || '').trim();
+  const evidenceReference = String(req.body?.evidence_reference || '').trim();
+  const indicators = Array.isArray(req.body?.risk_indicators) ? req.body.risk_indicators.slice(0,30) : [];
+  if (!['CLEARED','REVIEW_REQUIRED','ESCALATED','CONFIRMED_SUSPICIOUS'].includes(status) ||
+      !['UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED'].includes(riskLevel) ||
+      !reasonCode || !evidenceReference) {
+    return sendError(res,400,'AML_TRANSACTION_REVIEW_INPUT_INVALID','Status, risk level, reason code and evidence reference are required.',req.requestId);
+  }
+  const { data, error } = await client.rpc('record_mission_aml_transaction_review',{
+    p_payment_evidence_id:req.params.evidenceId,p_status:status,p_risk_level:riskLevel,
+    p_risk_indicators:indicators,p_reason_code:reasonCode,p_evidence_reference:evidenceReference,
+    p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'AML_TRANSACTION_REVIEW_FAILED','AML transaction review could not be recorded.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
