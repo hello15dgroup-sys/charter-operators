@@ -78,9 +78,10 @@ describe('Dojah AML v2 response normalization',()=>{
 });
 
 describe('Dojah AML decision mapping',()=>{
+  /** @type {import('./dojahAml.ts').DojahAmlNormalized} */
   const noMatch={
-    providerReference:'15D-AML-REF',entityType:'individual' as const,matchStatus:'NO_MATCH' as const,
-    riskLevel:'LOW' as const,totalResults:0,totalArticles:0,sourceTypes:[],matchedCategories:[],
+    providerReference:'15D-AML-REF',entityType:'individual',matchStatus:'NO_MATCH',
+    riskLevel:'LOW',totalResults:0,totalArticles:0,sourceTypes:[],matchedCategories:[],
     providerDate:null,resultHash:'a'.repeat(64),normalizedResult:{},
   };
 
@@ -98,7 +99,9 @@ describe('Dojah AML decision mapping',()=>{
   });
 
   test('routes PEP, sanctions and adverse media hits to human review, never automatic prohibition',()=>{
-    for(const category of ['SANCTIONS','PEP','ADVERSE_MEDIA'] as const){
+    /** @type {Array<'SANCTIONS'|'PEP'|'ADVERSE_MEDIA'>} */
+    const categories=['SANCTIONS','PEP','ADVERSE_MEDIA'];
+    for(const category of categories){
       const result=resolveDojahAmlCategoryOutcome(category,{...noMatch,matchedCategories:[category],matchStatus:'CONFIRMED_MATCH',riskLevel:'HIGH'},30);
       expect(result.status).toBe('REVIEW_REQUIRED');
       expect(result.riskLevel).toBe('HIGH');
