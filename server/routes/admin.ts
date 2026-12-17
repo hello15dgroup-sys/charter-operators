@@ -1447,3 +1447,31 @@ adminRouter.post('/mission-integrity/identity-cases/:caseId/decision', async (re
   if(error) return sendError(res,409,'IDENTITY_DECISION_FAILED','Identity verification decision could not be recorded.',req.requestId);
   return sendSuccess(res,200,data,req.requestId);
 });
+
+
+adminRouter.post('/mission-integrity/missions/:missionId/flight-assurance/:pillar/review', async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'FLIGHT_ASSURANCE_UNAVAILABLE','Flight assurance database is unavailable.',req.requestId);
+  const missionId=String(req.params.missionId||'').trim();
+  const pillar=String(req.params.pillar||'').toUpperCase();
+  const status=String(req.body?.assurance_status||'').toUpperCase();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  const reasonCode=String(req.body?.reason_code||'').trim();
+  if(!missionId||!['AIRCRAFT','PERMIT','SLOT','FUEL'].includes(pillar)||
+      !['VERIFIED','FAILED','NOT_APPLICABLE','AT_RISK','OVERDUE','DISPUTED','RECEIVED','PENDING'].includes(status)||
+      !evidenceReference||!reasonCode){
+    return sendError(res,400,'FLIGHT_ASSURANCE_REVIEW_INPUT_INVALID','Provide a supported assurance pillar, status, reason and evidence reference.',req.requestId);
+  }
+  const {data:mission,error:missionError}=await client.from('missions').select('id,operator_id').eq('id',missionId).maybeSingle();
+  if(missionError||!mission?.operator_id) return sendError(res,404,'ASSIGNED_OPERATOR_REQUIRED','Mission must have an assigned operator before flight assurance review.',req.requestId);
+  const {data,error}=await client.rpc('record_mission_flight_assurance',{
+    p_mission_id:missionId,p_operator_id:mission.operator_id,p_pillar:pillar,
+    p_assurance_status:status,p_evidence_type:String(req.body?.evidence_type||'ICC_OPERATIONAL_REVIEW').slice(0,80),
+    p_evidence_reference:evidenceReference,
+    p_evidence_payload:{reason_code:reasonCode,notes:String(req.body?.notes||'').slice(0,1000)},
+    p_source_channel:'ICC',p_source_identity:req.auth!.userId,
+    p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,p_operator_user_id:null,p_valid_until:null,
+  });
+  if(error) return sendError(res,409,'FLIGHT_ASSURANCE_REVIEW_FAILED','Flight assurance review could not be recorded.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
