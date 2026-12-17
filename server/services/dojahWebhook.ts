@@ -39,6 +39,15 @@ export function normalizeDojahKycPayload(payload:unknown):DojahDecision|null {
     const code=key.toUpperCase().replace(/[^A-Z0-9_]/g,'_').slice(0,80)||'UNKNOWN_STEP';
     stepMap.set(code,{code,status:passed===true?'PASS':passed===false?'FAIL':'REFER',passed});
   }
+  // Dojah can return AML separately from the configured KYC data steps.
+  // It must participate in the same fail-closed decision.
+  const aml=asRecord(root.aml);
+  if(aml && typeof aml.status==='boolean'){
+    const passed=aml.status;
+    stepMap.set('AML',{code:'AML',status:passed?'PASS':'FAIL',passed});
+  } else if(aml) {
+    stepMap.set('AML',{code:'AML',status:'REFER',passed:null});
+  }
   const steps=[...stepMap.values()];
   if(verificationStatus==='ongoing'){
     return {status:'IN_PROGRESS',decision:null,decisionCode:'DOJAH_ONGOING',verificationStatus,topLevelPassed,steps};
