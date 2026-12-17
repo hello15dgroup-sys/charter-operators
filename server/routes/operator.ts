@@ -3871,15 +3871,14 @@ operatorRouter.post('/missions/:mission_reference/flight-assurance/pic-final-dec
   const {data:personnel,error:personnelError}=await client.from('operator_personnel')
     .select('id,role,status').eq('organisation_id',auth.organisationId).in('id',personnelIds);
   if(personnelError) { sendError(res,503,'PIC_PERSONNEL_LOOKUP_FAILED','PIC personnel identity could not be verified.',req.requestId); return; }
-  const pic=personnel?.find(person=>person.role==='PIC_CAPTAIN'&&person.status==='VERIFIED');
-  if(!pic) { sendError(res,403,'VERIFIED_PIC_ROLE_REQUIRED','Only the authenticated, verified PIC assigned to the operator account may submit the final decision.',req.requestId); return; }
-
   const {data:mission,error:missionError}=await client.from('missions').select('id,operator_id').eq('id',missionId).maybeSingle();
   if(missionError||!mission||mission.operator_id!==auth.organisationId) { sendError(res,404,'MISSION_NOT_ASSIGNED_TO_OPERATOR','Mission is not assigned to this operator organisation.',req.requestId); return; }
   const {data:crew,error:crewError}=await client.from('mission_operator_assurance')
     .select('assurance_status,evidence_payload,version').eq('mission_id',missionId)
     .eq('operator_id',auth.organisationId).eq('pillar','CREW').order('version',{ascending:false}).limit(1).maybeSingle();
-  if(crewError||!crew||crew.assurance_status!=='VERIFIED'||crew.evidence_payload?.pic_personnel_id!==pic.id) {
+  const assignedPicId=String(crew?.evidence_payload?.pic_personnel_id||'');
+  const pic=personnel?.find(person=>person.id===assignedPicId&&person.role==='PIC_CAPTAIN'&&person.status==='VERIFIED');
+  if(crewError||!crew||crew.assurance_status!=='VERIFIED'||!pic) {
     sendError(res,409,'PIC_NOT_ASSIGNED_TO_MISSION_CREW','The authenticated PIC is not the verified PIC in the latest accepted crew manifest.',req.requestId); return;
   }
 
