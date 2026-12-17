@@ -145,6 +145,14 @@ export async function runDojahAmlScreening(input:{
   uniqueReference:string;
 }):Promise<{ok:true;result:DojahAmlNormalized}|{ok:false;errorCode:string;httpStatus?:number}>{
   if(!input.endpoint||!input.appId||!input.apiKey) return {ok:false,errorCode:'DOJAH_AML_CONFIGURATION_REQUIRED'};
+  try{
+    const endpoint=new URL(input.endpoint);
+    if(endpoint.protocol!=='https:'||endpoint.username||endpoint.password) {
+      return {ok:false,errorCode:'DOJAH_AML_ENDPOINT_MUST_BE_HTTPS'};
+    }
+  }catch{
+    return {ok:false,errorCode:'DOJAH_AML_ENDPOINT_INVALID'};
+  }
   const body=buildDojahAmlRequest(input.subject,input.uniqueReference);
   try{
     const response=await fetch(input.endpoint,{
