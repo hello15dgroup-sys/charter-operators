@@ -39,6 +39,7 @@ const partyPurpose: Record<string, string> = {
   AUTHORISED_REPRESENTATIVE: 'AUTHORISED_REPRESENTATIVE',
   PAYER: 'PAYER',
   REFUND_BENEFICIARY: 'REFUND_BENEFICIARY',
+  BENEFICIAL_OWNER: 'BENEFICIAL_OWNER',
 };
 
 function reply(res: Response, status: number, payload: Record<string, unknown>) {
@@ -193,7 +194,7 @@ verificationRouter.post('/cases', async (req: VerificationRequest, res: Response
       }
     }
 
-    if (!canonicalName || !['PERSON','LEGAL_ENTITY'].includes(subjectKind)) {
+    if (!canonicalName || !['PERSON','LEGAL_ENTITY'].includes(subjectKind) || (partyRole==='BENEFICIAL_OWNER'&&subjectKind!=='PERSON')) {
       return reply(res, 400, { success: false, error: 'SUBJECT_IDENTITY_REQUIRED' });
     }
 
