@@ -94,3 +94,17 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   if(error) throw error;
   return {...data,...payload,assessed_at:new Date().toISOString()};
 }
+
+export async function assertMissionIntegrityAction(input: {
+  admin: SupabaseClient;
+  missionId: string;
+  action: 'MISSION_ACTIVATION'|'PROVIDER_SETTLEMENT'|'REFUND_DISBURSEMENT'|'BENEFICIARY_CHANGE';
+}) {
+  const { data, error } = await input.admin.rpc('assert_mission_integrity_action', {
+    p_mission_id: input.missionId,
+    p_action: input.action,
+    p_max_age_seconds: 300,
+  });
+  if (error || data !== true) throw new Error(error?.message || 'MISSION_INTEGRITY_ACTION_BLOCKED');
+  return true;
+}
