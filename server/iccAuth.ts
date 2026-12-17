@@ -112,6 +112,10 @@ export async function requireIccStaffAuth(
       sendError(res, 401, 'ICC_SESSION_INVALID', 'The ICC staff session is invalid or expired.', requestId);
       return;
     }
+    if (!authData.user.email_confirmed_at) {
+      sendError(res, 403, 'ICC_EMAIL_VERIFICATION_REQUIRED', 'Verified staff email is required for ICC access.', requestId);
+      return;
+    }
     const { data: staff, error: staffError } = await client.from('admin')
       .select('id,role,full_name,email')
       .eq('id', authData.user.id)
@@ -120,7 +124,7 @@ export async function requireIccStaffAuth(
       sendError(res, 503, 'ICC_STAFF_LOOKUP_FAILED', 'ICC staff authority could not be verified.', requestId);
       return;
     }
-    if (!staff || !(staff.role in ROLE_PERMISSIONS)) {
+    if (!staff || !Object.prototype.hasOwnProperty.call(ROLE_PERMISSIONS, staff.role)) {
       sendError(res, 403, 'ICC_STAFF_ACCESS_REQUIRED', 'An active ICC staff role is required for this resource.', requestId);
       return;
     }
@@ -202,7 +206,9 @@ export function requireIccMissionRead(req: AuthenticatedRequest, res: Response, 
       ? ['ARCHITECT_LEAD', 'ARCHITECT_SUPPORT']
       : staff.role === 'operations_admin'
         ? ['ARCHITECT_LEAD', 'ARCHITECT_SUPPORT']
-        : [];
+        : staff.role === 'support_admin'
+          ? ['ARCHITECT_SUPPORT']
+          : [];
     if (!allowedTypes.length) {
       sendError(res, 403, 'MISSION_ASSIGNMENT_REQUIRED', 'This staff role requires an explicit mission assignment.', req.requestId);
       return;
