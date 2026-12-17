@@ -77,6 +77,75 @@ async function getIccInventory(admin: NonNullable<ReturnType<typeof getSupabaseA
   return inventory;
 }
 
+
+iccEmptyLegsRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const staff = req.iccGovernance;
+  if (!admin || !staff) return sendError(res, 503, 'MTLEG_QUEUE_UNAVAILABLE', 'ICC MTLEG queue is unavailable.', req.requestId);
+  const allowedStatuses = ['SUBMITTED','VALIDATING','VALIDATED','COMMERCIAL_REVIEW','APPROVED','PUBLISHED','INTEREST_RECEIVED','OPERATOR_RECONFIRMATION','OFFERED','CONVERTED','REJECTED','WITHDRAWN','EXPIRED'];
+  const requestedStatus = String(req.query.status || '').trim().toUpperCase();
+  if (requestedStatus && !allowedStatuses.includes(requestedStatus)) {
+    return sendError(res, 400, 'MTLEG_STATUS_FILTER_INVALID', 'Unsupported MTLEG status filter.', req.requestId);
+  }
+  const { data, error } = await admin.from('empty_leg_inventory')
+    .select('id,public_reference,organisation_id,operator_id,aircraft_authorization_id,operator_sector_reference,aircraft_type,aircraft_registration,departure_icao,arrival_icao,departure_window_start,departure_window_end,available_seats,operator_net_amount,currency_code,fifteen_d_fee_amount,customer_amount,pricing_policy_version,pricing_snapshot,status,expires_at,operator_confirmed_at,public_description,internal_notes,created_at,updated_at,region_id')
+    .in('status', requestedStatus ? [requestedStatus] : allowedStatuses)
+    .order('created_at', { ascending: false }).limit(200);
+  if (error) return sendError(res, 503, 'MTLEG_QUEUE_LOOKUP_FAILED', 'MTLEG inventory could not be loaded.', req.requestId);
+
+  const scoped = await Promise.all((data || []).map(async item => {
+    const { data: permitted, error: permissionError } = await admin.rpc('icc_user_has_permission', {
+      p_user_id: staff.authUserId, p_permission_code: 'empty_leg.manage', p_region_id: item.region_id,
+    });
+    return !permissionError && permitted === true ? item : null;
+  }));
+  return sendSuccess(res, 200, scoped.filter(Boolean), req.requestId);
+});
+
+iccEmptyLegsRouter.get('/notifications', async (req: AuthenticatedRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const staff = req.iccGovernance;
+  if (!admin || !staff) return sendError(res, 503, 'MTLEG_NOTIFICATIONS_UNAVAILABLE', 'ICC MTLEG notifications are unavailable.', req.requestId);
+  const { data, error } = await admin.from('mtleg_notifications')
+    .select('id,event_type,title,message,action_path,resource_type,resource_id,read_at,created_at')
+    .eq('recipient_user_id', staff.authUserId).eq('recipient_type','ICC')
+    .order('created_at',{ascending:false}).limit(100);
+  if (error) return sendError(res, 503, 'MTLEG_NOTIFICATIONS_LOOKUP_FAILED', 'ICC MTLEG notifications could not be loaded.', req.requestId);
+  return sendSuccess(res, 200, data || [], req.requestId);
+});
+
+iccEmptyLegsRouter.post('/notifications/:notificationId/read', async (req: AuthenticatedRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const staff = req.iccGovernance;
+  if (!admin || !staff) return sendError(res, 503, 'MTLEG_NOTIFICATIONS_UNAVAILABLE', 'ICC MTLEG notifications are unavailable.', req.requestId);
+  const { data, error } = await admin.from('mtleg_notifications')
+    .update({read_at:new Date().toISOString()})
+    .eq('id',req.params.notificationId).eq('recipient_user_id',staff.authUserId).eq('recipient_type','ICC')
+    .is('read_at',null).select('id,read_at').maybeSingle();
+  if (error || !data) return sendError(res,404,'MTLEG_NOTIFICATION_NOT_FOUND','Unread MTLEG notification was not found.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+iccEmptyLegsRouter.get('/:inventoryId', async (req: AuthenticatedRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const staff = req.iccGovernance;
+  if (!admin || !staff) return sendError(res,503,'MTLEG_DETAIL_UNAVAILABLE','ICC MTLEG detail is unavailable.',req.requestId);
+  try {
+    const inventory = await getIccInventory(admin,String(req.params.inventoryId),staff);
+    const [{data:events,error:eventError},{data:interests,error:interestError}] = await Promise.all([
+      admin.from('empty_leg_events').select('*').eq('inventory_id',inventory.id).order('created_at',{ascending:false}).limit(100),
+      admin.from('empty_leg_interests').select('id,requester_type,requester_name,requester_email,requested_seats,request_details,status,created_at,updated_at').eq('inventory_id',inventory.id).order('created_at',{ascending:false}).limit(100),
+    ]);
+    if(eventError||interestError) throw eventError||interestError;
+    return sendSuccess(res,200,{inventory,events:events||[],interests:interests||[]},req.requestId);
+  } catch(error) {
+    const code=error instanceof Error?error.message:'MTLEG_DETAIL_FAILED';
+    return sendError(res,code==='MTLEG_INVENTORY_NOT_FOUND'?404:code==='MTLEG_REGION_PERMISSION_REQUIRED'?403:503,
+      code==='MTLEG_INVENTORY_NOT_FOUND'?'MTLEG_INVENTORY_NOT_FOUND':code==='MTLEG_REGION_PERMISSION_REQUIRED'?'MTLEG_REGION_PERMISSION_REQUIRED':'MTLEG_DETAIL_FAILED',
+      code==='MTLEG_INVENTORY_NOT_FOUND'?'The MTLEG opportunity was not found.':code==='MTLEG_REGION_PERMISSION_REQUIRED'?'Your ICC identity does not have authority for this MTLEG region.':'MTLEG details could not be loaded.',req.requestId);
+  }
+});
+
 iccEmptyLegsRouter.post('/:inventoryId/verify', async (req: AuthenticatedRequest, res: Response) => {
   const admin = getSupabaseAdmin();
   const staff = req.iccGovernance;
