@@ -527,11 +527,11 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     password_configured: true,
     onboarding_email: email,
     auth_source: 'ACCESS_CODE' as const,
-    email_verified: false,
+    email_verified: true,
     email_verify_token: null,
     password_reset_token: null,
     mfa_enabled: false,
-    account_status: 'EMAIL_VERIFICATION_PENDING',
+    account_status: 'ACTIVE',
     created_at: now,
   };
   const existingUserById = store.users.find((item) => item.id === userId);
@@ -565,7 +565,7 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     resource_id: orgId,
     event_type: 'OPERATOR_REGISTERED_WITH_ACCESS_CODE',
     previous_state: 'UNREGISTERED',
-    resulting_state: 'EMAIL_VERIFICATION_PENDING',
+    resulting_state: 'ACTIVE',
     outcome: 'SUCCESS',
     failure_reason: null,
   });
@@ -606,6 +606,22 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
     p_email: email,
   });
   if (registrationError) throw new Error('Atomic operator registration failed: ' + registrationError.message);
+
+  // Access-code redemption is the onboarding identity proof. Email verification
+  // is not an activation gate; password recovery remains email-based.
+  const { error: activateIdentityError } = await registrationClient
+    .from('operator_users')
+    .update({ email_verified: true, account_status: 'ACTIVE' })
+    .eq('id', userId);
+  if (activateIdentityError) throw new Error('Could not activate the access-code verified operator identity: ' + activateIdentityError.message);
+  const { error: activateCredentialError } = await registrationClient
+    .from('occ_auth_credentials')
+    .update({ email_verified_at: now, updated_at: now })
+    .eq('user_id', userId);
+  if (activateCredentialError) throw new Error('Could not finalize operator credentials: ' + activateCredentialError.message);
+  registrationUser.email_verified = true;
+  registrationUser.account_status = 'ACTIVE';
+
   registrationStage = 'retire_invitation';
   const invitationRetired = await registrationStep('retire_invitation', () => finalizeOperatorAccessCode(userId, email));
   if (!invitationRetired) {
@@ -615,26 +631,15 @@ operatorRouter.post('/auth/register', async (req: AuthenticatedRequest, res) => 
   store.accessCodes.splice(0, store.accessCodes.length, ...store.accessCodes.filter((item) => item.code.toUpperCase() !== code.toUpperCase()));
   registrationStage = 'persist_account_snapshot';
   await registrationStep('persist_account_snapshot', () => persistStoreNow());
-  registrationStage = 'create_email_verification';
-  const verificationToken = await registrationStep('create_email_verification', () =>
-    createAuthToken(userId, 'EMAIL_VERIFY', { email }, 60 * 60));
-  const verificationMail = await registrationStep('send_email_verification', () =>
-    sendVerificationEmail({
-      to: email,
-      fullName,
-      organisationName: registrationOrg.legal_name,
-      verificationToken,
-    }), 25000);
   const body = {
     success: true,
     data: {
       user_id: userId,
       organisation_id: orgId,
       email,
-      verification_required: true,
-      email_dispatched: verificationMail.dispatched,
-      ...(verificationMail.dispatched ? {} : { mail_error: verificationMail.reason || 'Verification email could not be dispatched.' }),
-      account_status: 'EMAIL_VERIFICATION_PENDING',
+      verification_required: false,
+      email_dispatched: false,
+      account_status: 'ACTIVE',
     },
     meta: { request_id: 'req_reg', timestamp: now },
   };
@@ -753,9 +758,22 @@ operatorRouter.post('/auth/login', async (req, res) => {
       sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
       return;
     }
-    if (!user.email_verified) {
-      sendError(res, 403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify your email address before signing in. Use Resend Verification if needed.');
-      return;
+    if ((user as any).account_status === 'EMAIL_VERIFICATION_PENDING') {
+      const activationClient = getSupabaseAdmin();
+      if (!activationClient) throw new Error('Durable operator identity storage is unavailable.');
+      const { error: activationError } = await activationClient
+        .from('operator_users')
+        .update({ email_verified: true, account_status: 'ACTIVE' })
+        .eq('id', user.id);
+      if (activationError) throw new Error('Could not activate the existing access-code verified account.');
+      const { error: credentialError } = await activationClient
+        .from('occ_auth_credentials')
+        .update({ email_verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+        .eq('user_id', user.id);
+      if (credentialError) throw new Error('Could not finalize existing operator credentials.');
+      user.email_verified = true;
+      user.account_status = 'ACTIVE';
+      await persistStoreNow();
     }
     if ((user as any).account_status !== 'ACTIVE') {
       sendError(res, 403, 'ACCOUNT_NOT_ACTIVE', 'This operator account is not active. Contact 15D Operations.');
