@@ -1197,16 +1197,17 @@ adminRouter.post('/mission-integrity/aml/screenings/:caseId/decision', async (re
   const riskLevel = String(req.body?.risk_level || 'UNASSESSED').toUpperCase();
   const reasonCode = String(req.body?.reason_code || '').trim();
   const evidenceReference = String(req.body?.evidence_reference || '').trim();
+  const expiresAt = String(req.body?.expires_at || '').trim();
   if (!['CLEAR','REVIEW_REQUIRED','CONFIRMED_MATCH','ERROR','EXPIRED'].includes(status) ||
       !['UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED'].includes(riskLevel) ||
-      !reasonCode || !evidenceReference) {
+      !reasonCode || !evidenceReference || (status==='CLEAR' && (!expiresAt || !Number.isFinite(new Date(expiresAt).getTime()) || new Date(expiresAt).getTime()<=Date.now()))) {
     return sendError(res,400,'AML_DECISION_INPUT_INVALID','Status, risk level, reason code and evidence reference are required.',req.requestId);
   }
   const { data, error } = await client.rpc('record_mission_aml_screening_decision',{
     p_case_id:req.params.caseId,p_status:status,p_risk_level:riskLevel,
     p_provider_decision_code:reasonCode,p_provider_reference:evidenceReference,
     p_normalized_result:{reviewed_by:'ICC_COMPLIANCE',review_basis:reasonCode},
-    p_result_hash:null,p_signature_verified:false,p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+    p_result_hash:null,p_expires_at:expiresAt?new Date(expiresAt).toISOString():null,p_signature_verified:false,p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
   });
   if(error) return sendError(res,409,'AML_SCREENING_DECISION_FAILED','AML screening decision could not be recorded.',req.requestId);
   return sendSuccess(res,200,data,req.requestId);
