@@ -54,6 +54,7 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'DOJAH_EASYONBOARD_URL_TEMPLATE',
     'DOJAH_APP_ID',
     'DOJAH_API_KEY',
+    'DOJAH_KYC_WEBHOOK_SECRET',
   ];
 
   for (const key of keys) {
