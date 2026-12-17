@@ -13,7 +13,7 @@ import { missionIntelligenceRouter } from './routes/missionIntelligence.ts';
 import { verificationRouter } from './routes/verification.ts';
 import { iccComplianceRouter } from './routes/iccCompliance.ts';
 import { iccEmptyLegsRouter } from './routes/iccEmptyLegs.ts';
-import { publicMtlegRouter } from './routes/publicMtleg.ts';
+import { publicMtlegRouter } from './routes/publicMtleg.ts';\nimport { commsRouter } from './routes/comms.ts';
 
 export interface CreateOccAppOptions {
   onMutateSuccess?: () => void;
@@ -81,7 +81,7 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
 
   app.use('/v1/operator/mission-intelligence', missionIntelligenceRouter);
 
-  // Controlled Airline Operator API
+  // Communications identity assertion endpoint; the edge Worker forwards the resulting token\n  // to the shared communications Worker. No browser-supplied ORM identity is trusted.\n  app.use('/v1/icc/comms', commsRouter);\n\n  // Controlled Airline Operator API
   app.use('/v1/operator', operatorRouter);
 
   return app;
