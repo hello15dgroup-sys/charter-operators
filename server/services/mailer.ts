@@ -8,6 +8,12 @@ export interface MailDispatchResult {
   reason?: string;
 }
 
+export interface MailAttachment {
+  filename: string;
+  mime_type: string;
+  content_base64: string;
+}
+
 const DEFAULT_GAS_MAIL_WEBHOOK_URL =
   'https://script.google.com/macros/s/AKfycbxY9oQOJRkcKYVzqLo7TKEZsrisXp6qn6Iu6tVHs6ozPmy2JJE6-QsPeic4TQWmvG8Lzg/exec';
 const RETIRED_GAS_MAIL_WEBHOOK_URL =
@@ -116,6 +122,7 @@ export function buildGasMailPayload(params: {
   html: string;
   template: string;
   metadata?: Record<string, string>;
+  attachments?: MailAttachment[];
 }): {
   request_id: string;
   to: string[];
@@ -126,6 +133,7 @@ export function buildGasMailPayload(params: {
   text_body: string;
   from_address: string;
   template: string;
+  attachments?: MailAttachment[];
 } {
   const toList = normalizeEmailList(params.to);
   if (toList.length === 0) {
@@ -143,6 +151,16 @@ export function buildGasMailPayload(params: {
     AUTO_COPY_RECIPIENT,
   ]).filter((email) => !toSet.has(email.toLowerCase()) && !ccSet.has(email.toLowerCase()));
 
+  const attachments = (params.attachments || []).slice(0, 2).map((attachment) => {
+    const filename = String(attachment.filename || '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+    const mime_type = String(attachment.mime_type || '').toLowerCase();
+    const content_base64 = String(attachment.content_base64 || '');
+    if (!filename || !['text/html', 'application/pdf', 'image/png', 'image/jpeg'].includes(mime_type)
+      || !/^[A-Za-z0-9+/]*={0,2}$/.test(content_base64) || content_base64.length > 5_600_000) {
+      throw new Error('Invalid or oversized email attachment');
+    }
+    return { filename, mime_type, content_base64 };
+  });
   const rawUuid = (params.metadata?.request_id || crypto.randomUUID()).replace(/[^a-zA-Z0-9_-]/g, '');
   const requestId = (
     rawUuid.length >= 12 && rawUuid.length <= 120
@@ -160,6 +178,7 @@ export function buildGasMailPayload(params: {
     text_body: params.text || 'This message is best viewed in an HTML-capable email client.',
     from_address: 'ops@15dwings.com.ng',
     template: params.template,
+    ...(attachments.length ? { attachments } : {}),
   };
 }
 
@@ -172,6 +191,7 @@ export async function dispatchGasEmail(params: {
   html: string;
   template: string;
   metadata?: Record<string, string>;
+  attachments?: MailAttachment[];
 }): Promise<MailDispatchResult> {
   const safeUrl = validateSafeGasUrl(getGasWebhookUrl());
   if (!safeUrl) {
