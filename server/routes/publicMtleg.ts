@@ -285,6 +285,10 @@ function offerHtml(offer: Record<string, unknown>, inventory: Record<string, unk
   const currency = String(offer.offer_currency || '');
   const snapshot = (offer.pricing_snapshot || {}) as Record<string, unknown>;
   const instructions = (offer.payment_instructions || {}) as Record<string, unknown>;
+  const missionReference = String(offer.converted_mission_id || '').trim();
+  const missionReferenceNotice = missionReference
+    ? '<section class="panel"><div class="eyebrow">15D MISSION REFERENCE</div><div style="font-family:monospace;font-size:18px;color:#fff;margin-top:8px">' + esc(missionReference) + '</div><p class="muted" style="margin-top:8px">Your accepted offer now has a dedicated 15D mission record. Keep this reference for your Client Mission workspace and all follow-up communication.</p></section>'
+    : '';
   const tokenField = '<input type="hidden" name="token" value="' + esc(token) + '">';
   const breakdown = [
     ['Operator net', money(currency, offer.operator_net_amount)],
@@ -327,7 +331,7 @@ function offerHtml(offer: Record<string, unknown>, inventory: Record<string, unk
     esc(inventory.departure_icao) + ' → ' + esc(inventory.arrival_icao) + '</h1><p class="muted">' +
     esc(dateWindow(String(inventory.departure_window_start), String(inventory.departure_window_end))) + '</p>' +
     '<div class="price">' + esc(money(currency, offer.total_client_amount)) + '</div><p class="meta">Offer reference: ' + esc(offerId) + ' · Valid until ' + esc(new Date(String(offer.valid_until)).toLocaleString('en-GB', { timeZone: 'UTC' })) + ' UTC</p></section>' +
-    '<section class="panel"><div class="row"><div><div class="eyebrow">AIRCRAFT</div>' + esc(inventory.aircraft_type) + '</div><div><div class="eyebrow">PASSENGERS</div>' + esc(inventory.requested_seats || 'As requested') + '</div></div><div style="margin-top:20px">' + breakdown + '</div>' +
+    missionReferenceNotice + '<section class="panel"><div class="row"><div><div class="eyebrow">AIRCRAFT</div>' + esc(inventory.aircraft_type) + '</div><div><div class="eyebrow">PASSENGERS</div>' + esc(inventory.requested_seats || 'As requested') + '</div></div><div style="margin-top:20px">' + breakdown + '</div>' +
     '<p class="notice">The operator has reconfirmed availability for this customer-specific offer. Subsequent technical, weather, regulatory or operational events may still affect execution. Mission activation occurs only after payment verification and the required activation controls.</p></section>' + action;
   return pageShell('Your MTLEG Formal Offer | 15D Wings™',
     'Review your customer-specific empty-leg offer, price breakdown, validity and payment instructions.', body, undefined, undefined, true);
@@ -341,7 +345,7 @@ publicMtlegRouter.get('/mtleg/offer/:offerId', async (req, res) => {
   if (!access) return res.status(404).type('html').send(pageShell('Offer link unavailable | 15D Wings™',
     'This secure offer link is invalid or expired.', '<section class="hero"><h1>This offer link is unavailable.</h1><p class="muted">Request a fresh link from 15D Wings™.</p></section>', undefined, undefined, true));
   const { data: offer } = await admin.from('empty_leg_offers')
-    .select('id,inventory_id,interest_id,offer_currency,operator_net_amount,fifteen_d_fee_amount,total_client_amount,vat_amount,payment_processing_amount,pricing_snapshot,payment_method,payment_status,payment_instructions,status,valid_until')
+    .select('id,inventory_id,interest_id,converted_mission_id,offer_currency,operator_net_amount,fifteen_d_fee_amount,total_client_amount,vat_amount,payment_processing_amount,pricing_snapshot,payment_method,payment_status,payment_instructions,status,valid_until')
     .eq('id', req.params.offerId).maybeSingle();
   if (!offer) return res.status(404).type('html').send('Offer not found.');
   const { data: inventory } = await admin.from('empty_leg_inventory')
