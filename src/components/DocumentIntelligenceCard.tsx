@@ -104,7 +104,9 @@ export const DocumentIntelligenceCard: React.FC<DocumentIntelligenceCardProps> =
 
       <div className="text-[11px] text-[#9E9CB5]">
         {intelligence.authenticity_status === 'REGULATORY_AUTHORITY_VERIFIED'
-          ? 'Verified by aviation compliance review.'
+          ? 'Verified against the issuing regulatory authority.'
+          : intelligence.authenticity_status === 'MANUALLY_REVIEWED'
+          ? 'Reviewed and approved by an authorised ICC compliance reviewer.'
           : 'Document check complete — final compliance approval is handled by the review team.'}
       </div>
     </div>
