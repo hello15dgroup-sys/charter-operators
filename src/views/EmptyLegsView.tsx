@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Clock3, Loader2, Plane, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Clock3, Loader2, Plane, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
 import { occApi } from '../lib/api';
 import type { MeResponse, OnboardingReadiness } from '../types/occ';
 
@@ -173,7 +173,7 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
           </div>
           <div><label className={labelClass}>Aircraft type / model</label><input className={inputClass} value={form.aircraft_type} onChange={e => update('aircraft_type', e.target.value)} placeholder="e.g. Challenger 604" required /></div>
           <div><label className={labelClass}>Registration</label><input className={inputClass} value={form.aircraft_registration} onChange={e => update('aircraft_registration', e.target.value.toUpperCase())} placeholder="e.g. 5N-..." /></div>
-          <div><label className={labelClass}>Departure ICAO</label><input className={inputClass} maxLength={4} className={inputClass} value={form.departure_icao} onChange={e => update('departure_icao', e.target.value.toUpperCase())} placeholder="DNMM" required /></div>
+          <div><label className={labelClass}>Departure ICAO</label><input className={inputClass} maxLength={4} value={form.departure_icao} onChange={e => update('departure_icao', e.target.value.toUpperCase())} placeholder="DNMM" required /></div>
           <div><label className={labelClass}>Arrival ICAO</label><input className={inputClass} maxLength={4} value={form.arrival_icao} onChange={e => update('arrival_icao', e.target.value.toUpperCase())} placeholder="DSSS" required /></div>
           <div><label className={labelClass}>Departure window starts</label><input type="datetime-local" className={inputClass} value={form.departure_window_start} onChange={e => update('departure_window_start', e.target.value)} required /></div>
           <div><label className={labelClass}>Departure window ends</label><input type="datetime-local" className={inputClass} value={form.departure_window_end} onChange={e => update('departure_window_end', e.target.value)} required /></div>
