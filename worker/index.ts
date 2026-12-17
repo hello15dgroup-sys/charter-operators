@@ -73,7 +73,7 @@ function base64UrlText(value: string): string {
   const bytes = new TextEncoder().encode(value);
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
 async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Response> {
@@ -119,7 +119,7 @@ async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Re
   const assertion = `${header}.${body}.${await hmacSha256(env.COMMS_ISSUER_SECRET, `${header}.${body}`)}`;
 
   const url = new URL(request.url);
-  const targetPath = url.pathname.replace(/^\\/v1\\/operator\\/comms(?=\\/|$)/, '/v1');
+  const targetPath = url.pathname.replace(/^\/v1\/operator\/comms(?=\/|$)/, '/v1');
   const target = new URL(targetPath + url.search, 'https://comms.internal');
   const headers = new Headers(request.headers);
   headers.set('Authorization', `Bearer ${assertion}`);
