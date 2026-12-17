@@ -67,6 +67,7 @@ import {
   replaceDocumentMultipartOrJsonHandler,
   serveSignedPrivateFileHandler,
 } from './documents.ts';
+import { operatorEmptyLegsRouter } from './operatorEmptyLegs.ts';
 import type {
   HeartbeatStatus,
   KycApplication,
@@ -3984,3 +3985,7 @@ operatorRouter.delete('/personnel/:personnel_id/auth-link/:operator_user_id', as
   if(error||!data) { sendError(res,404,'ACTIVE_PERSONNEL_LINK_NOT_FOUND','Active personnel account link was not found.',req.requestId); return; }
   sendSuccess(res,200,{link:data},req.requestId);
 });
+
+
+// MTLEG operator submission workspace; inherits operator authentication and MFA gates.
+operatorRouter.use('/empty-legs', operatorEmptyLegsRouter);

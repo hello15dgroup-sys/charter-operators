@@ -1,0 +1,70 @@
+# MTLEG Public Surface, Customer Offer and Payment Configuration
+
+## Public HTML surface
+
+The Worker serves server-rendered HTML at:
+- `GET /empty-legs` — current public inventory directory.
+- `GET /empty-legs/{public_reference}` — public opportunity detail and interest form.
+- `GET /sitemap.xml` — indexable, active published opportunities.
+- `GET /robots.txt` — crawler rules and sitemap location.
+- `POST /empty-legs/{public_reference}/interest` — public customer interest intake.
+
+Opportunity pages are HTML-first, include canonical/Open Graph metadata and schema.org Offer structured data, and do not require client-side JavaScript to expose the opportunity details. Expired, withdrawn and unapproved inventory is not returned. Tokenised customer offer pages are noindex.
+
+The hostname configured in `MTLEG_PUBLIC_URL` must be routed to this same Cloudflare Worker. A dedicated public hostname is recommended, separate from the authenticated operator dashboard.
+
+## Customer offer workflow
+
+- `GET /mtleg/offer/{offer_id}?token=...` — secure, token-bound offer page.
+- `POST /mtleg/offer/{offer_id}/accept` — records explicit acceptance via `mtleg_customer_accept_offer`.
+- `POST /mtleg/offer/{offer_id}/payment-method` — issues configured bank/USDT instructions via `mtleg_select_payment_method`.
+- `POST /mtleg/offer/{offer_id}/payment-evidence` — records customer payment evidence via `mtleg_record_payment_evidence`.
+
+The offer access token is random, emailed to the customer, stored only as a SHA-256 hash, bound to the offer and expiry, and required for all customer actions. Mission activation does not occur on offer acceptance or evidence submission.
+
+## Required Cloudflare Worker variables
+
+Existing pricing variables:
+- `MTLEG_VAT_RATE` — fractional rate applied to the 15D platform fee (e.g. `0.075` only where legally applicable).
+- `MTLEG_PROCESSING_RATE_BANK_TRANSFER` — fractional processor rate for bank transfer (e.g. `0.025` only where contractually applicable).
+- `MTLEG_USD_PER_NGN` — USD value of one NGN, captured when the opportunity is priced.
+
+Public and notification variables:
+- `MTLEG_PUBLIC_URL` — canonical HTTPS public Empty Leg hostname.
+- `APP_URL` — authenticated operator dashboard base URL.
+- `MTLEG_ICC_WORKSPACE_URL` — authenticated ICC workspace URL.
+- `MTLEG_STRATEGIC_AUTHORITY_NOTIFICATION_EMAILS` — semicolon- or comma-separated Strategic Authority notification recipients.
+- `MTLEG_STRATEGIC_AUTHORITY_WORKSPACE_URL` — authenticated Strategic Authority workspace URL.
+
+Payment instruction variables are JSON strings and must contain real, verified settlement details before the associated method is enabled:
+- `MTLEG_PAYMENT_INSTRUCTIONS_USD`: `{"bank_name":"...","account_name":"...","account_number":"...","bank_address":"..."}`
+- `MTLEG_PAYMENT_INSTRUCTIONS_NGN`: `{"bank_name":"...","account_name":"...","account_number":"...","bank_code":"..."}`
+- `MTLEG_PAYMENT_INSTRUCTIONS_USDT`: `{"network":"...","wallet_address":"..."}`
+
+Do not commit real account or wallet details to the repository. The application will not show a payment method unless its corresponding instruction configuration is present and valid.
+
+## Payment controls and current boundaries
+
+- USD bank transfer is only available for USD-denominated offers.
+- NGN bank transfer is only available for NGN-denominated offers.
+- USDT is only available for USD-denominated offers; the configured network and wallet are displayed to the token-authenticated customer.
+- Customer-entered bank references or blockchain transaction hashes are evidence only. They do not verify settlement.
+- Strategic Authority must independently verify the underlying bank settlement or blockchain transaction before payment is marked VERIFIED and before mission activation.
+- Card payment is intentionally not enabled in this release. A real gateway adapter, checkout-session creation, signed callback verification, idempotency and reconciliation are required. A static checkout URL is not sufficient.
+- Automated blockchain confirmation is not included; the current USDT path is evidence submission for independent verification.
+
+## Event ownership
+
+| Event | Owner | Meaning |
+|---|---|---|
+| `MTLEG_OFFER_VERIFICATION` | ICC | Evidence verification of the operator-submitted inventory: ORM identity, eligibility, aircraft authorisation, repositioning evidence, route/time, current operator confirmation, pricing and public disclosure. |
+| `MTLEG_INVENTORY_APPROVED` | ICC | Separate commercial approval after validation. |
+| `PUBLISHED` | ICC | Controlled publication and distribution of approved inventory. |
+| `MTLEG_INTEREST_RECEIVED` | System / Operator / ICC | Customer interest recorded; operator and region-authorised ICC users notified. |
+| `MTLEG_FORMAL_OFFER_ISSUED` | Operator | Fresh operator reconfirmation and customer-specific offer issuance. |
+| `MTLEG_CUSTOMER_OFFER_ACCEPTED` | Customer | Customer accepts the issued terms; this is not mission activation. |
+| `MTLEG_PAYMENT_EVIDENCE_RECEIVED` | Customer / System | Payment reference or transaction hash received; Strategic Authority verification is pending. |
+| `MTLEG_PAYMENT_VERIFIED` | Strategic Authority | Independent settlement verification; must be added to the Authority API workflow before production activation. |
+| `MTLEG_MISSION_ACTIVATED` | Strategic Authority / System | The normal mission activation command is recorded after all required checks. |
+
+`MTLEG_OFFER_VERIFICATION` is the ICC inventory verification event. It is not the payment-verification event. Payment verification belongs to Strategic Authority, not ICC mission coordination.

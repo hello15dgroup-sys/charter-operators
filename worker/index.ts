@@ -6,6 +6,7 @@ import { initPersistence, persistStoreNow } from '../server/services/persistence
 import { store } from '../server/store.ts';
 import { getSupabaseAdmin } from '../server/services/supabase.ts';
 import { assessMissionIntelligence } from '../server/services/missionIntelligence.ts';
+import { dispatchMtlegNotificationOutbox } from '../server/services/mtlegOutbox.ts';
 import type { CloudflareExecutionContext, OccWorkerEnv } from './types.ts';
 
 const WORKER_LOGICAL_PORT = 3000;
@@ -18,6 +19,17 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
   const keys: Array<keyof OccWorkerEnv> = [
     'NODE_ENV',
     'APP_URL',
+    'MTLEG_PUBLIC_URL',
+    'MTLEG_VAT_RATE',
+    'MTLEG_PROCESSING_RATE_BANK_TRANSFER',
+    'MTLEG_USD_PER_NGN',
+    'MTLEG_ICC_NOTIFICATION_EMAILS',
+    'MTLEG_ICC_WORKSPACE_URL',
+    'MTLEG_STRATEGIC_AUTHORITY_NOTIFICATION_EMAILS',
+    'MTLEG_STRATEGIC_AUTHORITY_WORKSPACE_URL',
+    'MTLEG_PAYMENT_INSTRUCTIONS_USD',
+    'MTLEG_PAYMENT_INSTRUCTIONS_NGN',
+    'MTLEG_PAYMENT_INSTRUCTIONS_USDT',
     'SUPABASE_URL',
     'SUPABASE_STORAGE_BUCKET',
     'VITE_SUPABASE_URL',
@@ -114,6 +126,17 @@ export default {
       const client = getSupabaseAdmin();
       if (!client) throw new Error('Supabase service-role client is unavailable to the Mission Intelligence scheduler.');
 
+      try {
+        const mtlegMail = await dispatchMtlegNotificationOutbox(client, 40);
+        if (mtlegMail.claimed > 0) {
+          console.info('[15D MTLEG] Scheduled notification outbox processed.', mtlegMail);
+        }
+      } catch (error) {
+        console.error('[15D MTLEG] Scheduled notification outbox failed; queued messages remain retryable.', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+
       const now = controller.scheduledTime || Date.now();
       const dueMissions = store.missions
         .filter((mission) =>
@@ -196,9 +219,13 @@ export default {
     const url = new URL(request.url);
     const isApiRoute =
       url.pathname.startsWith('/v1/') || url.pathname.startsWith('/api/');
+    const isPublicMtlegPage =
+      url.pathname === '/empty-legs' || url.pathname.startsWith('/empty-legs/') ||
+      url.pathname === '/sitemap.xml' || url.pathname === '/robots.txt' ||
+      url.pathname.startsWith('/mtleg/offer/');
 
     // Distribute built SPA/static assets on GET/HEAD requests outside API routes
-    if (!isApiRoute && (request.method === 'GET' || request.method === 'HEAD')) {
+    if (!isApiRoute && !isPublicMtlegPage && (request.method === 'GET' || request.method === 'HEAD')) {
       if (env.ASSETS) {
         return env.ASSETS.fetch(request);
       }

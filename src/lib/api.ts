@@ -620,6 +620,53 @@ export const occApi = {
       `/mission-intelligence/${encodeURIComponent(missionReference)}/history?limit=${limit}`,
     ),
 
+  // MTLEG operator submission and pricing policy
+  getMtlegEligibility: () => request<{
+    enabled: boolean; orm_ready: boolean; aircraft_authorizations: Array<{
+      id: string; aircraft_id: string; authority_type: string; authority_reference: string | null;
+      valid_from: string; valid_until: string | null;
+    }>; pricing_configuration_ready: boolean; ngn_fx_configured: boolean;
+    pricing_policy: { version: string; floor_usd: number; rate: number; crossover_usd: number };
+  }>('/empty-legs/eligibility'),
+  getMtlegNotifications: () => request<Array<{
+    id: string; event_type: string; title: string; message: string; action_path: string | null;
+    resource_type: string; resource_id: string; read_at: string | null; created_at: string;
+  }>>('/empty-legs/notifications'),
+  markMtlegNotificationRead: (id: string) => request<{ id: string; read_at: string }>(
+    '/empty-legs/notifications/' + encodeURIComponent(id) + '/read', { method: 'POST' }
+  ),
+  getMtlegInventory: () => request<Array<{
+    id: string; public_reference: string; departure_icao: string; arrival_icao: string;
+    departure_window_start: string; departure_window_end: string; aircraft_type: string;
+    aircraft_registration: string | null; available_seats: number; operator_net_amount: number;
+    currency_code: string; fifteen_d_fee_amount: number; customer_amount: number;
+    status: string; expires_at: string; pricing_policy_version?: string;
+  }>>('/empty-legs'),
+  getMtlegInterests: () => request<Array<{
+    id: string; inventory_id: string; requester_type: string; requester_name: string | null;
+    requester_email: string; requested_seats: number; request_details: Record<string, unknown>;
+    status: string; created_at: string; inventory: {
+      public_reference: string; departure_icao: string; arrival_icao: string;
+      aircraft_type: string; available_seats: number; status: string; expires_at: string;
+    } | null;
+  }>>('/empty-legs/interests'),
+  issueMtlegOffer: (interestId: string, body: { operator_confirmation_reference: string; valid_hours: number }) =>
+    request<unknown>('/empty-legs/interests/' + encodeURIComponent(interestId) + '/offer', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': 'mtleg-offer-' + interestId + '-' + Date.now() },
+      body: JSON.stringify(body),
+    }),
+  submitMtleg: (body: {
+    aircraft_authorization_id: string; aircraft_type: string; aircraft_registration: string;
+    departure_icao: string; arrival_icao: string; departure_window_start: string;
+    departure_window_end: string; expires_at: string; available_seats: number;
+    operator_net_amount: number; currency_code: string; operator_confirmation_reference: string;
+    public_description: string; operator_confirms_availability: boolean;
+  }) => request<unknown>('/empty-legs', {
+    method: 'POST', headers: { 'Idempotency-Key': `mtleg-submit-${Date.now()}` },
+    body: JSON.stringify(body),
+  }),
+
   // Missions, Assurance, Heartbeat, Execution & Pivot (§7–§10)
   getEngagements: () => request<Array<ResourceControls<MissionEngagement>>>('/missions/engagements'),
   submitQuote: (

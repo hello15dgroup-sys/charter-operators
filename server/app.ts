@@ -2,6 +2,7 @@ import express, { type Express } from 'express';
 import { requireOperatorAuth } from './auth.ts';
 import { adminRouter, missionIntegrityRouter } from './routes/admin.ts';
 import { requireIccStaffAuth } from './iccAuth.ts';
+import { requireIccGovernanceAuth } from './iccGovernanceAuth.ts';
 import {
   analyzeCentralEndpointHandler,
   handleRequiredSingleFileUpload,
@@ -11,6 +12,8 @@ import { schedulePersist } from './services/persistence.ts';
 import { missionIntelligenceRouter } from './routes/missionIntelligence.ts';
 import { verificationRouter } from './routes/verification.ts';
 import { iccComplianceRouter } from './routes/iccCompliance.ts';
+import { iccEmptyLegsRouter } from './routes/iccEmptyLegs.ts';
+import { publicMtlegRouter } from './routes/publicMtleg.ts';
 
 export interface CreateOccAppOptions {
   onMutateSuccess?: () => void;
@@ -21,6 +24,7 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: false, limit: '32kb' }));
 
   if (options.ensureReady) {
     const ensureReady = options.ensureReady;
@@ -37,7 +41,7 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
   const onMutateSuccess = options.onMutateSuccess ?? (() => schedulePersist());
 
   // Persist every successful mutation across operator, admin, and document routes
-  app.use(['/v1/operator', '/v1/admin', '/v1/documents', '/v1/icc/compliance'], (req, res, next) => {
+  app.use(['/v1/operator', '/v1/admin', '/v1/documents', '/v1/icc/compliance', '/v1/icc/empty-legs'], (req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       res.on('finish', () => {
         if (res.statusCode < 400) {
@@ -47,6 +51,9 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
     }
     next();
   });
+
+  // Public, server-rendered MTLEG opportunity pages and customer interest intake.
+  app.use(publicMtlegRouter);
 
   // Central Document Intelligence Worker integration endpoint (authenticated & tenant-isolated)
   app.post(
@@ -60,6 +67,7 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
   // It is intentionally separate from OCC organisation membership and platform-admin credentials.
   app.use('/v1/icc/mission-integrity', requireIccStaffAuth, missionIntegrityRouter);
   app.use('/v1/icc/compliance', requireIccStaffAuth, iccComplianceRouter);
+  app.use('/v1/icc/empty-legs', requireIccGovernanceAuth, iccEmptyLegsRouter);
 
   // 15D Platform Control Desk API (for Access Codes, Approvals, Missions & Settlement)
   app.use('/v1/admin', adminRouter);
