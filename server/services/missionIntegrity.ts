@@ -4,6 +4,22 @@ type DomainStatus = 'NOT_STARTED'|'PENDING'|'VERIFIED'|'EXCEPTION'|'RESTRICTED'|
 type DecisionCode = 'GO'|'CONDITIONAL'|'HOLD'|'NO_GO';
 const RULESET_VERSION = '15D-MISSION-INTEGRITY-1.0';
 const rows = <T,>(value: T[] | null | undefined): T[] => Array.isArray(value) ? value : [];
+export function resolveAmlTransactionOutcome(
+  observation: { status?: string | null } | null | undefined,
+  review: { status?: string | null; risk_level?: string | null } | null | undefined,
+): DomainStatus {
+  if (!observation || !review) return 'PENDING';
+  if (observation.status === 'CONFIRMED_SUSPICIOUS' ||
+      review.status === 'CONFIRMED_SUSPICIOUS' ||
+      review.risk_level === 'PROHIBITED') return 'REJECTED';
+  if (['ESCALATED','REVIEW_REQUIRED'].includes(String(observation.status || '')) ||
+      ['ESCALATED','REVIEW_REQUIRED'].includes(String(review.status || '')) ||
+      review.risk_level === 'HIGH') return 'EXCEPTION';
+  return observation.status === 'CLEARED' && review.status === 'CLEARED'
+    ? 'VERIFIED'
+    : 'PENDING';
+}
+
 
 export async function assessMissionIntegrity(input: { admin: SupabaseClient; missionId: string; brokerId: string; actorId: string }) {
   const { admin, missionId, brokerId, actorId } = input;
@@ -142,10 +158,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const transactionOutcomes:DomainStatus[]=activePaymentEvidence.map(evidence=>{
     const observation=transactionByEvidence.get(evidence.id);
     const review=latestReviewByEvidence.get(evidence.id);
-    if(!observation||!review)return 'PENDING';
-    if(review.status==='CONFIRMED_SUSPICIOUS'||review.risk_level==='PROHIBITED')return 'REJECTED';
-    if(review.status==='ESCALATED'||review.status==='REVIEW_REQUIRED'||review.risk_level==='HIGH')return 'EXCEPTION';
-    return review.status==='CLEARED'?'VERIFIED':'PENDING';
+    return resolveAmlTransactionOutcome(observation,review);
   });
   let aml:DomainStatus='PENDING';
   if(!parties.length) aml='NOT_STARTED';
