@@ -3966,3 +3966,20 @@ operatorRouter.post('/missions/:mission_reference/flight-assurance/dispatcher-ac
   if(error) { sendError(res,409,'DISPATCHER_ACKNOWLEDGEMENT_FAILED','Licensed dispatcher acknowledgement could not be recorded.',req.requestId); return; }
   sendSuccess(res,200,data,req.requestId);
 });
+
+
+operatorRouter.delete('/personnel/:personnel_id/auth-link/:operator_user_id', async (req: AuthenticatedRequest, res) => {
+  const auth=req.auth!;
+  if(!hasPermission(auth,'MANAGE_PERSONNEL')) {
+    sendError(res,403,'FORBIDDEN_ROLE_PERMISSION','Role cannot revoke operator personnel account links.',req.requestId); return;
+  }
+  const client=getSupabaseAdmin();
+  if(!client) { sendError(res,503,'FLIGHT_ASSURANCE_UNAVAILABLE','Flight assurance database is unavailable.',req.requestId); return; }
+  const {data,error}=await client.from('operator_personnel_auth_links').update({
+    status:'REVOKED',revoked_at:new Date().toISOString(),
+  }).eq('organisation_id',auth.organisationId).eq('personnel_id',req.params.personnel_id)
+    .eq('operator_user_id',req.params.operator_user_id).eq('status','ACTIVE')
+    .select('id,status,revoked_at').maybeSingle();
+  if(error||!data) { sendError(res,404,'ACTIVE_PERSONNEL_LINK_NOT_FOUND','Active personnel account link was not found.',req.requestId); return; }
+  sendSuccess(res,200,{link:data},req.requestId);
+});
