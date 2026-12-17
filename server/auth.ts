@@ -293,7 +293,6 @@ protected resource email gate      const profile = (dbUser.payload || {}) as Rec
     if (process.env.NODE_ENV === 'production') { sendError(res,503,'AUTHENTICATION_STORAGE_UNAVAILABLE','Durable authentication storage is unavailable.',requestId); return; }
     const user = store.users.find((u) => u.id === payload.uid);
     if (!user) { sendError(res,401,'USER_NOT_FOUND','Authenticated user record does not exist.',requestId); return; }
-    if (!user.email_verified) { sendError(res,403,'EMAIL_VERIFICATION_REQUIRED','Verified email is required before accessing protected operator resources.',requestId); return; }
     if (payload.orgId === '__PLATFORM__' && user.is_platform_admin) {
       req.auth = { sessionId:payload.sid,userId:user.id,organisationId:'__PLATFORM__',role:'ORG_OWNER',permissions:ROLE_PERMISSIONS.ORG_OWNER,email:user.email,fullName:user.full_name,isPlatformAdmin:true };
       next(); return;
