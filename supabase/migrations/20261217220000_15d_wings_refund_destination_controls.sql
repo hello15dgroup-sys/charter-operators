@@ -100,7 +100,7 @@ begin
 
   select * into v_destination from public.mission_refund_destinations where id=p_destination_id for update;
   if not found then raise exception 'REFUND_DESTINATION_NOT_FOUND'; end if;
-  if not exists(select 1 from public.mission_party_roles where mission_id=v_destination.mission_id and subject_id=v_destination.beneficiary_subject_id) then
+  if not exists(select 1 from public.mission_party_roles where mission_id=v_destination.mission_id and subject_id=v_destination.beneficiary_subject_id and verification_status='VERIFIED') then
     raise exception 'REFUND_DESTINATION_BENEFICIARY_NOT_A_MISSION_PARTY';
   end if;
 
@@ -146,8 +146,14 @@ begin
   if p_basis_type is null or p_basis_type not in ('ORIGINAL_FUNDING_SOURCE','COMMERCIAL_AGREEMENT','PRINCIPAL_INSTRUCTION','THIRD_PARTY_AUTHORITY','STRATEGIC_AUTHORITY_DECISION') then
     raise exception 'INVALID_REFUND_ENTITLEMENT_BASIS';
   end if;
-  if p_mission_id is null or p_principal_subject_id is null or p_original_payer_subject_id is null or p_entitled_subject_id is null then
-    raise exception 'REFUND_ENTITLEMENT_PARTIES_REQUIRED';
+  if p_mission_id is null or p_principal_subject_id is null or p_original_payer_subject_id is null or p_entitled_subject_id is null
+     or nullif(btrim(p_verification_reason),'') is null then
+    raise exception 'REFUND_ENTITLEMENT_PARTIES_AND_REASON_REQUIRED';
+  end if;
+  if not exists(select 1 from public.mission_party_roles where mission_id=p_mission_id and subject_id=p_principal_subject_id and verification_status='VERIFIED')
+     or not exists(select 1 from public.mission_party_roles where mission_id=p_mission_id and subject_id=p_original_payer_subject_id and verification_status='VERIFIED')
+     or not exists(select 1 from public.mission_party_roles where mission_id=p_mission_id and subject_id=p_entitled_subject_id and verification_status='VERIFIED') then
+    raise exception 'VERIFIED_REFUND_PARTIES_REQUIRED';
   end if;
 
   if p_basis_type='ORIGINAL_FUNDING_SOURCE' then
@@ -190,6 +196,19 @@ begin
       raise exception 'REFUND_DESTINATION_ROUTE_TYPE_MISMATCH';
     end if;
   end if;
+
+  if exists (
+    select 1 from public.refund_records r
+    join public.mission_refund_entitlements e on e.id=r.entitlement_id
+    where e.mission_id=p_mission_id and e.status='VERIFIED'
+      and r.status not in ('SETTLED','REJECTED','CANCELLED','FAILED','VOIDED','COMPLETED')
+  ) then
+    raise exception 'OPEN_REFUND_REQUEST_PREVENTS_ENTITLEMENT_REPLACEMENT';
+  end if;
+  update public.mission_refund_entitlements
+  set status='SUPERSEDED',effective_until=coalesce(effective_until,now()),updated_at=now()
+  where mission_id=p_mission_id and status='VERIFIED'
+    and (effective_until is null or effective_until>now());
 
   insert into public.mission_refund_entitlements
     (mission_id,principal_subject_id,original_payer_subject_id,entitled_subject_id,basis_type,
