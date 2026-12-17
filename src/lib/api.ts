@@ -620,6 +620,32 @@ export const occApi = {
       `/mission-intelligence/${encodeURIComponent(missionReference)}/history?limit=${limit}`,
     ),
 
+  // MTLEG operator submission and pricing policy
+  getMtlegEligibility: () => request<{
+    enabled: boolean; orm_ready: boolean; aircraft_authorizations: Array<{
+      id: string; aircraft_id: string; authority_type: string; authority_reference: string | null;
+      valid_from: string; valid_until: string | null;
+    }>; pricing_configuration_ready: boolean;
+    pricing_policy: { version: string; floor_usd: number; rate: number; crossover_usd: number };
+  }>('/empty-legs/eligibility'),
+  getMtlegInventory: () => request<Array<{
+    id: string; public_reference: string; departure_icao: string; arrival_icao: string;
+    departure_window_start: string; departure_window_end: string; aircraft_type: string;
+    aircraft_registration: string | null; available_seats: number; operator_net_amount: number;
+    currency_code: string; fifteen_d_fee_amount: number; customer_amount: number;
+    status: string; expires_at: string; pricing_policy_version?: string;
+  }>>('/empty-legs'),
+  submitMtleg: (body: {
+    aircraft_authorization_id: string; aircraft_type: string; aircraft_registration: string;
+    departure_icao: string; arrival_icao: string; departure_window_start: string;
+    departure_window_end: string; expires_at: string; available_seats: number;
+    operator_net_amount: number; currency_code: string; operator_confirmation_reference: string;
+    public_description: string; operator_confirms_availability: boolean;
+  }) => request<unknown>('/empty-legs', {
+    method: 'POST', headers: { 'Idempotency-Key': `mtleg-submit-${Date.now()}` },
+    body: JSON.stringify(body),
+  }),
+
   // Missions, Assurance, Heartbeat, Execution & Pivot (§7–§10)
   getEngagements: () => request<Array<ResourceControls<MissionEngagement>>>('/missions/engagements'),
   submitQuote: (
