@@ -212,7 +212,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     decision==='CONDITIONAL'?'Required domains are resolved with medium residual risk; restricted actions require additional authority.':
     'One or more required identity, commercial, payment, AML or MCF evidence domains remain incomplete or unresolved.';
   const blockedActions=decision==='GO'
-    ? [...(flight==='VERIFIED'||flight==='NOT_APPLICABLE'?[]:['FLIGHT_EXECUTION']),'BENEFICIARY_CHANGE']
+    ? [...(flight==='VERIFIED'?[]:['FLIGHT_EXECUTION']),'BENEFICIARY_CHANGE']
     : ['MISSION_ACTIVATION','PROVIDER_SETTLEMENT','REFUND_DISBURSEMENT','FLIGHT_EXECUTION','BENEFICIARY_CHANGE'];
   const payload={
     identity_status:identity,commercial_status:commercial,payment_status:payment,aml_status:aml,mcf_status:mcf,flight_status:flight,
