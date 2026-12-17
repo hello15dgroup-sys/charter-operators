@@ -11,7 +11,12 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   if (missionError) throw missionError;
   if (!mission || mission.broker_id !== brokerId) throw new Error('MISSION_NOT_FOUND');
 
-  const [partyQ, caseQ, engagementQ, declarationQ, entitlementQ, amlCaseQ, amlAlertQ, amlTransactionQ, amlReviewQ] = await Promise.all([
+  const {data:missionRecord,error:missionRecordError}=await admin.from('missions')
+    .select('id,operator_id,operator_aircraft,permit_required,fuel_supplier,fuel_release_number,fuel_status')
+    .eq('id',missionId).maybeSingle();
+  if(missionRecordError) throw missionRecordError;
+  const [partyQ, caseQ, engagementQ, declarationQ, entitlementQ, amlCaseQ, amlAlertQ, amlTransactionQ, amlReviewQ,
+    operatorAssuranceQ,missionDocsQ,operatorDocsQ,aircraftDocsQ,operatorEngagementQ] = await Promise.all([
     admin.from('mission_party_roles').select('id,party_role,verification_status,subject_id').eq('mission_id',missionId),
     admin.from('identity_verification_cases').select('id,status,decision,risk_level,expires_at,subject_id,created_at').eq('mission_id',missionId),
     admin.from('mission_commercial_engagements').select('id,status,principal_confirmation_status,signatory_authority_status,effective_from,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
@@ -21,8 +26,13 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     admin.from('mission_aml_alerts').select('id,status,severity,reason_code').eq('mission_id',missionId).in('status',['OPEN','UNDER_REVIEW','CONFIRMED','ESCALATED']),
     admin.from('mission_aml_transaction_observations').select('payment_evidence_id,status').eq('mission_id',missionId),
     admin.from('mission_aml_transaction_reviews').select('payment_evidence_id,status,risk_level,created_at').eq('mission_id',missionId).order('created_at',{ascending:false}),
+    admin.from('mission_operator_assurance').select('operator_id,pillar,assurance_status,version,due_at,evidence_payload').eq('mission_id',missionId).order('version',{ascending:false}),
+    admin.from('orm_mission_document_readiness').select('mission_document_readiness,mandatory_documents_required,mandatory_documents_satisfied').eq('mission_id',missionId).maybeSingle(),
+    missionRecord?.operator_id ? admin.from('orm_operator_document_readiness').select('document_readiness,mandatory_documents_required,mandatory_documents_satisfied').eq('operator_id',missionRecord.operator_id).maybeSingle() : Promise.resolve({data:null,error:null}),
+    missionRecord?.operator_aircraft ? admin.from('orm_aircraft_document_readiness').select('document_readiness,mandatory_documents_required,mandatory_documents_satisfied').eq('tail_number',missionRecord.operator_aircraft).maybeSingle() : Promise.resolve({data:null,error:null}),
+    missionRecord?.operator_id ? admin.from('operator_mission_engagements').select('status').eq('mission_reference',missionId).eq('organisation_id',missionRecord.operator_id).order('updated_at',{ascending:false}).limit(1).maybeSingle() : Promise.resolve({data:null,error:null}),
   ]);
-  for (const q of [partyQ,caseQ,engagementQ,declarationQ,entitlementQ,amlCaseQ,amlAlertQ,amlTransactionQ,amlReviewQ]) if(q.error) throw q.error;
+  for (const q of [partyQ,caseQ,engagementQ,declarationQ,entitlementQ,amlCaseQ,amlAlertQ,amlTransactionQ,amlReviewQ,operatorAssuranceQ,missionDocsQ,operatorDocsQ,aircraftDocsQ,operatorEngagementQ]) if(q.error) throw q.error;
 
   const parties=rows(partyQ.data).filter(p=>p.party_role!=='OPERATOR_CONTACT');
   const cases=rows(caseQ.data);
@@ -97,6 +107,11 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const amlAlerts=rows(amlAlertQ.data);
   const amlTransactions=rows(amlTransactionQ.data);
   const amlTransactionReviews=rows(amlReviewQ.data);
+  const operatorAssurance=rows(operatorAssuranceQ.data).filter(item=>item.operator_id===missionRecord?.operator_id);
+  const missionDocs=missionDocsQ.data;
+  const operatorDocs=operatorDocsQ.data;
+  const aircraftDocs=aircraftDocsQ.data;
+  const operatorEngagement=operatorEngagementQ.data;
   const requiredScreenings=['SANCTIONS','PEP','ADVERSE_MEDIA'];
   const screeningOutcomes:DomainStatus[]=[];
   for(const party of parties){
@@ -134,7 +149,47 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
       combined.length>0&&combined.every(status=>status==='VERIFIED')?'VERIFIED':'PENDING';
   }
   // Flight assurance remains fail-closed until operator readiness and PIC handoff evidence is integrated.
-  const flight:DomainStatus='PENDING';
+  const latestAssurance=new Map<string,typeof operatorAssurance[number]>();
+  for(const item of [...operatorAssurance].sort((a,b)=>Number(b.version)-Number(a.version))){
+    if(!latestAssurance.has(item.pillar)) latestAssurance.set(item.pillar,item);
+  }
+  const assuranceOutcome=(pillar:string,allowNotApplicable=false):DomainStatus=>{
+    const item=latestAssurance.get(pillar);
+    if(!item)return 'PENDING';
+    if(item.assurance_status==='FAILED')return 'REJECTED';
+    if(['DISPUTED','AT_RISK','OVERDUE'].includes(item.assurance_status))return 'EXCEPTION';
+    if(item.assurance_status==='VERIFIED'){
+      if(pillar==='PIC_FINAL_GO_NO_GO'&&(!item.due_at||new Date(item.due_at).getTime()<=Date.now()))return 'PENDING';
+      return 'VERIFIED';
+    }
+    if(allowNotApplicable&&item.assurance_status==='NOT_APPLICABLE')return 'NOT_APPLICABLE';
+    return 'PENDING';
+  };
+  const documentOutcome=(row:any,readinessField:string):DomainStatus=>{
+    if(!row)return 'PENDING';
+    if(row[readinessField]==='READY'&&Number(row.mandatory_documents_required)>0&&Number(row.mandatory_documents_satisfied)>=Number(row.mandatory_documents_required))return 'VERIFIED';
+    if(['BLOCKED','REJECTED','FAILED'].includes(String(row[readinessField])))return 'REJECTED';
+    if(row[readinessField]==='REVIEW_REQUIRED')return 'EXCEPTION';
+    return 'PENDING';
+  };
+  const flightChecks:DomainStatus[]=[];
+  flightChecks.push(operatorEngagement?.status==='ACCEPTED'?'VERIFIED':
+    ['DECLINED','REJECTED','EXPIRED'].includes(String(operatorEngagement?.status||''))?'REJECTED':'PENDING');
+  flightChecks.push(documentOutcome(missionDocs,'mission_document_readiness'));
+  flightChecks.push(documentOutcome(operatorDocs,'document_readiness'));
+  flightChecks.push(documentOutcome(aircraftDocs,'document_readiness'));
+  flightChecks.push(assuranceOutcome('AIRCRAFT'));
+  flightChecks.push(assuranceOutcome('CREW'));
+  flightChecks.push(assuranceOutcome('PIC_ACKNOWLEDGEMENT'));
+  flightChecks.push(assuranceOutcome('PIC_FINAL_GO_NO_GO'));
+  flightChecks.push(assuranceOutcome('SLOT',true));
+  if(missionRecord?.permit_required)flightChecks.push(assuranceOutcome('PERMIT'));
+  else if(latestAssurance.has('PERMIT'))flightChecks.push(assuranceOutcome('PERMIT',true));
+  if(missionRecord?.fuel_supplier||missionRecord?.fuel_release_number||missionRecord?.fuel_status)flightChecks.push(assuranceOutcome('FUEL',true));
+  if(latestAssurance.has('LICENSED_DISPATCHER_ACKNOWLEDGEMENT'))flightChecks.push(assuranceOutcome('LICENSED_DISPATCHER_ACKNOWLEDGEMENT',true));
+  const flight:DomainStatus=flightChecks.some(s=>s==='REJECTED'||s==='RESTRICTED')?'REJECTED':
+    flightChecks.some(s=>s==='EXCEPTION')?'EXCEPTION':
+    flightChecks.every(s=>s==='VERIFIED'||s==='NOT_APPLICABLE')?'VERIFIED':'PENDING';
   const domains:[string,DomainStatus][]=[['IDENTITY',identity],['COMMERCIAL',commercial],['PAYMENT',payment],['AML',aml],['MCF',mcf],['FLIGHT',flight]];
   const reasons=domains.filter(([,s])=>s!=='VERIFIED'&&s!=='NOT_APPLICABLE').map(([d,s])=>({code:d+'_'+s,domain:d,detail:d+' evidence is '+s.toLowerCase().replaceAll('_',' ')+'.'}));
   const latestIdentityRiskCases=new Map<string,typeof cases[number]>();
