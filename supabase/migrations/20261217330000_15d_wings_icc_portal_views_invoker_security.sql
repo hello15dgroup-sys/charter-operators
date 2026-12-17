@@ -148,11 +148,10 @@ select
   fa.balance_status,
   je.amount as journal_amount,
   je.type as journal_type,
-  pm.surname as passenger_surname
+  null::text as passenger_surname
 from public.missions m
 left join public.financial_accounts fa on m.id=fa.mission_id
 left join public.journal_entries je on m.id=je.mission_id
-left join public.passenger_manifest pm on m.id=pm.mission_id
 where public.is_strategic_lead()
    or exists (
      select 1 from public.mission_staff_assignments msa
