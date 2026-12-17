@@ -1234,3 +1234,67 @@ adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/aml-review', a
   if(error) return sendError(res,409,'AML_TRANSACTION_REVIEW_FAILED','AML transaction review could not be recorded.',req.requestId);
   return sendSuccess(res,200,data,req.requestId);
 });
+
+
+adminRouter.post('/mission-integrity/source-of-funds-evidence/:evidenceId/review', async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'PAYMENT_EVIDENCE_UNAVAILABLE','Payment evidence database is unavailable.',req.requestId);
+  const status=String(req.body?.status||'').toUpperCase();
+  const reasonCode=String(req.body?.reason_code||'').trim();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  if(!['VERIFIED','EXCEPTION','REJECTED'].includes(status)||!reasonCode||!evidenceReference){
+    return sendError(res,400,'SOURCE_OF_FUNDS_REVIEW_INPUT_INVALID','Status, reason code and independent review evidence reference are required.',req.requestId);
+  }
+  const {data,error}=await client.rpc('record_mission_source_of_funds_evidence_review',{
+    p_source_evidence_id:req.params.evidenceId,p_status:status,p_reason_code:reasonCode,
+    p_evidence_reference:evidenceReference,p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'SOURCE_OF_FUNDS_REVIEW_FAILED','Source-of-funds evidence could not be independently reviewed.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
+
+adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/verify-bank-evidence', async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'PAYMENT_EVIDENCE_UNAVAILABLE','Payment evidence database is unavailable.',req.requestId);
+  const bankEvidenceId=String(req.body?.bank_transaction_evidence_id||'').trim();
+  if(!bankEvidenceId) return sendError(res,400,'BANK_TRANSACTION_EVIDENCE_REQUIRED','A trusted bank transaction evidence reference is required.',req.requestId);
+  const {data:evidence,error:evidenceError}=await client.from('mission_payment_evidence')
+    .select('id,mission_id,declaration_id,evidence_leg,external_transaction_reference,amount,currency_code')
+    .eq('id',req.params.evidenceId).maybeSingle();
+  if(evidenceError) return sendError(res,503,'PAYMENT_EVIDENCE_LOOKUP_FAILED','Payment evidence could not be loaded.',req.requestId);
+  if(!evidence||evidence.evidence_leg!=='PAYMENT_TO_15D') return sendError(res,404,'PAYMENT_EVIDENCE_NOT_FOUND','Payment-to-15D evidence was not found.',req.requestId);
+  const {data:declaration,error:declarationError}=await client.from('mission_payment_declarations')
+    .select('expected_payer_subject_id,expected_remitter_subject_id,expected_recipient_subject_id')
+    .eq('id',evidence.declaration_id).maybeSingle();
+  if(declarationError||!declaration) return sendError(res,503,'PAYMENT_DECLARATION_LOOKUP_FAILED','Payment declaration could not be loaded.',req.requestId);
+  const remitterSubjectId=declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id;
+  const {data:subject,error:subjectError}=await client.from('identity_subjects')
+    .select('canonical_name').eq('id',remitterSubjectId).maybeSingle();
+  if(subjectError||!subject?.canonical_name) return sendError(res,409,'VERIFIED_REMITTER_IDENTITY_REQUIRED','The declared remitter identity is not sufficiently resolved.',req.requestId);
+  const {data:bank,error:bankError}=await client.from('bank_transaction_evidence')
+    .select('id,provider_code,provider_reference,bank_reference,external_transaction_id,source_account_name,destination_payment_account_id,amount,currency,transaction_status')
+    .eq('id',bankEvidenceId).maybeSingle();
+  if(bankError) return sendError(res,503,'BANK_EVIDENCE_LOOKUP_FAILED','Trusted bank evidence could not be loaded.',req.requestId);
+  if(!bank) return sendError(res,404,'BANK_EVIDENCE_NOT_FOUND','Trusted bank evidence was not found.',req.requestId);
+  const normalizeName=(value:string)=>value.toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim().replace(/\s+/g,' ');
+  const nameMatches=normalizeName(String(bank.source_account_name||''))===normalizeName(subject.canonical_name);
+  const referenceMatches=[bank.provider_reference,bank.bank_reference,bank.external_transaction_id]
+    .some(value=>String(value||'').trim()===evidence.external_transaction_reference);
+  if(!nameMatches||!referenceMatches||!bank.destination_payment_account_id||
+      !['SETTLED','SUCCESS','COMPLETED'].includes(String(bank.transaction_status||'').toUpperCase())||
+      Math.abs(Number(bank.amount)-Number(evidence.amount))>0.01||
+      String(bank.currency||'').toUpperCase()!==String(evidence.currency_code).toUpperCase()){
+    return sendError(res,409,'BANK_EVIDENCE_RECONCILIATION_FAILED','The bank record does not reconcile with the declared remitter, transaction reference, destination account, amount and currency.',req.requestId);
+  }
+  const {data,error}=await client.rpc('record_mission_payment_evidence_verification',{
+    p_evidence_id:evidence.id,p_verification_status:'VERIFIED',p_transaction_status:'SETTLED',
+    p_verified_payer_subject_id:remitterSubjectId,p_funding_source_subject_id:declaration.expected_payer_subject_id,
+    p_recipient_subject_id:declaration.expected_recipient_subject_id||null,
+    p_bank_transaction_evidence_id:bank.id,p_collection_transaction_id:null,p_payment_transaction_id:null,
+    p_provider_code:bank.provider_code,p_provider_reference:bank.provider_reference||bank.bank_reference||bank.external_transaction_id,
+    p_provider_signature_verified:false,p_payer_ownership_verified:true,
+    p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'PAYMENT_EVIDENCE_VERIFICATION_FAILED','Payment evidence could not be verified against the trusted bank record.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
