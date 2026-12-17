@@ -29,6 +29,11 @@ type Inventory = {
   expires_at: string;
   pricing_policy_version?: string;
 };
+type Interest = {
+  id: string; requester_name: string | null; requester_email: string; requested_seats: number;
+  request_details: Record<string, unknown>; status: string; created_at: string;
+  inventory: { public_reference: string; departure_icao: string; arrival_icao: string; aircraft_type: string; available_seats: number; status: string; expires_at: string } | null;
+};
 type Eligibility = {
   enabled: boolean;
   orm_ready: boolean;
@@ -49,6 +54,9 @@ function localIso(value: string): string {
 export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingReadiness }> = ({ me, onboarding }) => {
   const [eligibility, setEligibility] = useState<Eligibility | null>(null);
   const [items, setItems] = useState<Inventory[]>([]);
+  const [interests, setInterests] = useState<Interest[]>([]);
+  const [offerRefs, setOfferRefs] = useState<Record<string, string>>({});
+  const [issuingOffer, setIssuingOffer] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<Array<{
     id: string; event_type: string; title: string; message: string; action_path: string | null;
     resource_type: string; resource_id: string; read_at: string | null; created_at: string;
@@ -78,9 +86,10 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
     setLoading(true);
     setError('');
     try {
-      const [access, inventory, inbox] = await Promise.all([occApi.getMtlegEligibility(), occApi.getMtlegInventory(), occApi.getMtlegNotifications()]);
+      const [access, inventory, inbox, interestRows] = await Promise.all([occApi.getMtlegEligibility(), occApi.getMtlegInventory(), occApi.getMtlegNotifications(), occApi.getMtlegInterests()]);
       setEligibility(access);
       setItems(inventory);
+      setInterests(interestRows);
       setNotifications(inbox);
       if (!form.aircraft_authorization_id && access.aircraft_authorizations.length) {
         setForm(current => ({ ...current, aircraft_authorization_id: access.aircraft_authorizations[0].id }));
@@ -124,6 +133,27 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
       setError(e instanceof Error ? e.message : 'MTLEG submission failed.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const issueOffer = async (interestId: string) => {
+    const confirmationReference = String(offerRefs[interestId] || '').trim();
+    if (!confirmationReference) {
+      setError('Enter the operator’s fresh availability reconfirmation reference before issuing an offer.');
+      return;
+    }
+    setIssuingOffer(interestId);
+    setError('');
+    setSuccess('');
+    try {
+      await occApi.issueMtlegOffer(interestId, { operator_confirmation_reference: confirmationReference, valid_hours: 12 });
+      setSuccess('Formal offer issued. The customer has been sent a secure offer link and the notification is recorded.');
+      setOfferRefs(current => ({ ...current, [interestId]: '' }));
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Formal MTLEG offer could not be issued.');
+    } finally {
+      setIssuingOffer(null);
     }
   };
 
@@ -171,6 +201,31 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
             <div className="min-w-0"><div className="text-xs text-white">{item.title}</div><p className="mt-1 text-[11px] leading-5 text-[#9E9CB5]">{item.message}</p><div className="mt-1 text-[9px] text-[#6F7786]">{new Date(item.created_at).toLocaleString()}</div></div>
             {!item.read_at && <button type="button" onClick={async () => { await occApi.markMtlegNotificationRead(item.id); await load(); }} className="shrink-0 rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] text-slate-300 hover:bg-white/5">Mark read</button>}
           </article>)}</div>}
+      </section>
+
+      <section className="rounded-2xl border border-white/10 bg-[#10131B] p-5 sm:p-6">
+        <div className="mb-4 flex items-center justify-between gap-3"><h3 className="text-sm text-white">Customer interest inbox</h3><span className="text-[10px] text-[#9E9CB5]">{interests.filter(item => ['RECEIVED','QUALIFYING','OPERATOR_RECONFIRMATION'].includes(item.status)).length} awaiting response</span></div>
+        {interests.length === 0 ? <p className="py-3 text-xs text-[#9E9CB5]">No customer interests have arrived for your published opportunities.</p> :
+          <div className="space-y-3">{interests.map(item => (
+            <article key={item.id} className="rounded-xl border border-white/10 bg-[#090C12] p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div><div className="text-sm text-white">{item.inventory?.departure_icao || '—'} → {item.inventory?.arrival_icao || '—'}</div>
+                  <div className="mt-1 text-[11px] text-[#9E9CB5]">{item.requester_name || 'Customer'} · {item.requester_email} · {item.requested_seats} passenger(s)</div>
+                  <div className="mt-1 text-[10px] text-[#737E90]">{new Date(item.created_at).toLocaleString()} · {item.status.replaceAll('_',' ')}</div>
+                </div>
+                <span className="rounded-full border border-white/10 px-2.5 py-1 text-[10px] text-slate-200">{item.inventory?.status || 'UNKNOWN'}</span>
+              </div>
+              {typeof item.request_details?.flexibility === 'string' && <div className="mt-2 text-[10px] text-[#AEB7C5]">Flexibility: {String(item.request_details.flexibility).replaceAll('_',' ')}</div>}
+              {typeof item.request_details?.requirements === 'string' && item.request_details.requirements && <p className="mt-2 text-xs leading-5 text-[#AEB7C5]">{item.request_details.requirements}</p>}
+              {['RECEIVED','QUALIFYING','OPERATOR_RECONFIRMATION'].includes(item.status) && item.inventory?.status !== 'EXPIRED' && (
+                <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                  <input className={inputClass} value={offerRefs[item.id] || ''} onChange={e => setOfferRefs(current => ({ ...current, [item.id]: e.target.value }))} placeholder="Fresh operator availability confirmation reference" aria-label="Operator confirmation reference" />
+                  <button type="button" disabled={issuingOffer === item.id || !offerRefs[item.id]?.trim()} onClick={() => void issueOffer(item.id)} className="shrink-0 rounded-xl bg-[#1877F2] px-4 py-3 text-xs font-semibold text-white disabled:opacity-40">{issuingOffer === item.id ? 'Issuing…' : 'Reconfirm & issue offer'}</button>
+                </div>
+              )}
+            </article>
+          ))}</div>}
+        <p className="mt-3 text-[10px] leading-5 text-[#858DA0]">Issuing an offer requires a fresh operator reconfirmation. The server validates the inventory, recalculates the locked price, creates the secure customer offer link and queues stakeholder email/dashboard notifications.</p>
       </section>
 
       <section className="rounded-2xl border border-white/10 bg-[#10131B] p-5 sm:p-6">
