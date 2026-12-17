@@ -173,7 +173,7 @@ adminRouter.get('/orm/operators', async (req: AuthenticatedRequest, res: Respons
   try {
     const [{ data: operators, error: operatorError }, { data: organisations, error: organisationError }] = await Promise.all([
       client.from('operators')
-        .select('id,operator_id,company_name,contact_email,status,is_active,is_verified,compliance_status,role_state,score_band,integrity_index')
+        .select('id,operator_id,company_name,contact_email,status,is_active,is_verified,compliance_status,role_state,score_band,integrity_index,academic_score,academic_status,academic_completed_at,academic_assessment_version')
         .order('operator_id', { ascending: true }),
       client.from('organisations').select('id,legal_name,business_email,orm_operator_id'),
     ]);
@@ -200,6 +200,10 @@ adminRouter.get('/orm/operators', async (req: AuthenticatedRequest, res: Respons
         role_state: String(operator.role_state || 'UNASSIGNED'),
         score_band: String(operator.score_band || 'UNASSESSED'),
         integrity_index: operator.integrity_index == null ? null : Number(operator.integrity_index),
+        academic_score: operator.academic_score == null ? null : Number(operator.academic_score),
+        academic_status: String(operator.academic_status || 'NOT_STARTED'),
+        academic_completed_at: operator.academic_completed_at ? String(operator.academic_completed_at) : null,
+        academic_assessment_version: operator.academic_assessment_version ? String(operator.academic_assessment_version) : null,
         is_orm_eligible: eligible === true,
         linked_organisation_id: linkedByOperator.get(String(operator.id)) || null,
       };
