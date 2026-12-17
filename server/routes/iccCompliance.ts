@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.ts';
 import { sendError, sendSuccess } from '../auth.ts';
