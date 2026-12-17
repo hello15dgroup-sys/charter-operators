@@ -1273,7 +1273,7 @@ adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/verify-bank-ev
     .select('canonical_name').eq('id',remitterSubjectId).maybeSingle();
   if(subjectError||!subject?.canonical_name) return sendError(res,409,'VERIFIED_REMITTER_IDENTITY_REQUIRED','The declared remitter identity is not sufficiently resolved.',req.requestId);
   const {data:bank,error:bankError}=await client.from('bank_transaction_evidence')
-    .select('id,provider_code,provider_reference,bank_reference,external_transaction_id,source_account_name,destination_payment_account_id,amount,currency,transaction_status')
+    .select('id,session_id,provider_code,provider_reference,bank_reference,external_transaction_id,source_account_name,destination_payment_account_id,amount,currency,transaction_status')
     .eq('id',bankEvidenceId).maybeSingle();
   if(bankError) return sendError(res,503,'BANK_EVIDENCE_LOOKUP_FAILED','Trusted bank evidence could not be loaded.',req.requestId);
   if(!bank) return sendError(res,404,'BANK_EVIDENCE_NOT_FOUND','Trusted bank evidence was not found.',req.requestId);
@@ -1281,7 +1281,7 @@ adminRouter.post('/mission-integrity/payment-evidence/:evidenceId/verify-bank-ev
   const nameMatches=normalizeName(String(bank.source_account_name||''))===normalizeName(subject.canonical_name);
   const referenceMatches=[bank.provider_reference,bank.bank_reference,bank.external_transaction_id]
     .some(value=>String(value||'').trim()===evidence.external_transaction_reference);
-  if(!nameMatches||!referenceMatches||!bank.destination_payment_account_id||
+  if(!nameMatches||!referenceMatches||(bank.session_id&&bank.session_id!==evidence.mission_id)||!bank.destination_payment_account_id||
       !['SETTLED','SUCCESS','COMPLETED'].includes(String(bank.transaction_status||'').toUpperCase())||
       Math.abs(Number(bank.amount)-Number(evidence.amount))>0.01||
       String(bank.currency||'').toUpperCase()!==String(evidence.currency_code).toUpperCase()){
