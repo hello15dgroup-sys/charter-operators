@@ -341,15 +341,16 @@ publicMtlegRouter.get('/mtleg/offer/:offerId', async (req, res) => {
   if (!access) return res.status(404).type('html').send(pageShell('Offer link unavailable | 15D Wings™',
     'This secure offer link is invalid or expired.', '<section class="hero"><h1>This offer link is unavailable.</h1><p class="muted">Request a fresh link from 15D Wings™.</p></section>', undefined, undefined, true));
   const { data: offer } = await admin.from('empty_leg_offers')
-    .select('id,inventory_id,offer_currency,operator_net_amount,fifteen_d_fee_amount,total_client_amount,vat_amount,payment_processing_amount,pricing_snapshot,payment_method,payment_status,payment_instructions,status,valid_until')
+    .select('id,inventory_id,interest_id,offer_currency,operator_net_amount,fifteen_d_fee_amount,total_client_amount,vat_amount,payment_processing_amount,pricing_snapshot,payment_method,payment_status,payment_instructions,status,valid_until')
     .eq('id', req.params.offerId).maybeSingle();
   if (!offer) return res.status(404).type('html').send('Offer not found.');
   const { data: inventory } = await admin.from('empty_leg_inventory')
     .select('departure_icao,arrival_icao,departure_window_start,departure_window_end,aircraft_type,expires_at')
     .eq('id', offer.inventory_id).maybeSingle();
   if (!inventory) return res.status(404).type('html').send('Opportunity not found.');
+  const { data: interest } = await admin.from('empty_leg_interests').select('requested_seats').eq('id', offer.interest_id).maybeSingle();
   return res.type('html').send(offerHtml(offer as unknown as Record<string, unknown>,
-    inventory as unknown as Record<string, unknown>, token, req.params.offerId));
+    { ...inventory, requested_seats: interest?.requested_seats } as unknown as Record<string, unknown>, token, req.params.offerId));
 });
 
 publicMtlegRouter.post('/mtleg/offer/:offerId/accept', async (req, res) => {
