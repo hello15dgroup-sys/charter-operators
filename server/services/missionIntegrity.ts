@@ -173,7 +173,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     return 'PENDING';
   };
   const flightChecks:DomainStatus[]=[];
-  flightChecks.push(operatorEngagement?.status==='ACCEPTED'?'VERIFIED':
+  flightChecks.push(['ACCEPTED','CONCLUDED'].includes(String(operatorEngagement?.status||''))?'VERIFIED':
     ['DECLINED','REJECTED','EXPIRED'].includes(String(operatorEngagement?.status||''))?'REJECTED':'PENDING');
   flightChecks.push(documentOutcome(missionDocs,'mission_document_readiness'));
   flightChecks.push(documentOutcome(operatorDocs,'document_readiness'));
@@ -184,8 +184,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   flightChecks.push(assuranceOutcome('PIC_FINAL_GO_NO_GO'));
   flightChecks.push(assuranceOutcome('SLOT',true));
   if(missionRecord?.permit_required)flightChecks.push(assuranceOutcome('PERMIT'));
-  else if(latestAssurance.has('PERMIT'))flightChecks.push(assuranceOutcome('PERMIT',true));
-  if(missionRecord?.fuel_supplier||missionRecord?.fuel_release_number||missionRecord?.fuel_status)flightChecks.push(assuranceOutcome('FUEL',true));
+  if(missionRecord?.fuel_supplier||missionRecord?.fuel_release_number||(missionRecord?.fuel_status&&missionRecord.fuel_status!=='NOT_REQUIRED'))flightChecks.push(assuranceOutcome('FUEL',true));
   if(latestAssurance.has('LICENSED_DISPATCHER_ACKNOWLEDGEMENT'))flightChecks.push(assuranceOutcome('LICENSED_DISPATCHER_ACKNOWLEDGEMENT',true));
   const flight:DomainStatus=flightChecks.some(s=>s==='REJECTED'||s==='RESTRICTED')?'REJECTED':
     flightChecks.some(s=>s==='EXCEPTION')?'EXCEPTION':
