@@ -1,8 +1,17 @@
 -- Commercial relationship confirmation and payment-role separation.
 alter table public.mission_payment_declarations
-  add column if not exists expected_remitter_subject_id uuid references public.identity_subjects(id);
+  add column if not exists expected_remitter_subject_id uuid references public.identity_subjects(id),
+  add column if not exists submission_idempotency_key text;
+alter table public.mission_commercial_engagements
+  add column if not exists submission_idempotency_key text;
+alter table public.mission_payment_evidence
+  add column if not exists submission_idempotency_key text;
 alter table public.mission_payment_evidence
   add column if not exists funding_source_subject_id uuid references public.identity_subjects(id);
+
+create unique index if not exists mission_commercial_engagement_idempotency_uidx on public.mission_commercial_engagements (submission_idempotency_key) where submission_idempotency_key is not null;
+create unique index if not exists mission_payment_declaration_idempotency_uidx on public.mission_payment_declarations (submission_idempotency_key) where submission_idempotency_key is not null;
+create unique index if not exists mission_payment_evidence_idempotency_uidx on public.mission_payment_evidence (submission_idempotency_key) where submission_idempotency_key is not null;
 
 create table if not exists public.mission_commercial_engagement_confirmations (
   id uuid primary key default gen_random_uuid(),
