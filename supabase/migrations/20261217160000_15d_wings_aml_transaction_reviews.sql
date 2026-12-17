@@ -147,4 +147,4 @@ begin
 end;
 $function$;
 revoke all on function public.record_mission_aml_transaction_review(uuid,text,text,jsonb,text,text,text,text) from public,anon,authenticated;
-grant execute on function public.record_mission_aml_transaction_review(uuid,text,jsonb,text,text,text,text) to service_role;
+grant execute on function public.record_mission_aml_transaction_review(uuid,text,text,jsonb,text,text,text,text) to service_role;
