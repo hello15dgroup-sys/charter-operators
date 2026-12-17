@@ -70,7 +70,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
 
   const canSubmitDoc = permissions.includes('SUBMIT_DOCUMENTS');
   const docRestrictions = onboarding.restrictions.filter((r) =>
-    ['AVIATION', 'FLEET'].includes(r.domain) && r.code.startsWith('DOC_'),
+    r.domain === 'AVIATION' && r.code.startsWith('DOC_'),
   );
   const operatorDocs = documents.filter((d) => d.data.scope === 'operator' && d.data.stakeholder_type === 'operator');
   const coreCompanyRequirements = requirements.filter((req) =>
