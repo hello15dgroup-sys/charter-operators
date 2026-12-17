@@ -387,6 +387,13 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                 </NeoInset>
               )}
 
+              {(isOffer || isActive) && (
+                <MissionIntelligencePanel
+                  missionReference={m.mission_reference}
+                  aircraftId={m.assigned_aircraft_id || selectedAircraft[m.id] || ''}
+                />
+              )}
+
               {/* Confirmed Active Mission */}
               {isActive && (
                 <div className="space-y-4">
@@ -429,11 +436,6 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                       </div>
                     </NeoInset>
                   )}
-
-                  <MissionIntelligencePanel
-                    missionReference={m.mission_reference}
-                    aircraftId={m.assigned_aircraft_id || selectedAircraft[m.id] || ''}
-                  />
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {/* Required Mission Documents (Real Multipart Upload) */}
