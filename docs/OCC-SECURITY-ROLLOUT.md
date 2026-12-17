@@ -36,11 +36,20 @@ Do not leave the old relay deployment active if it accepts requests with an abse
 ## Authentication controls
 
 - Passwords are stored as PBKDF2-SHA-256 hashes using 310,000 iterations and a per-password random salt.
-- Password recovery and email verification tokens are random, hashed at rest, expire, and are consumed once.
+- Password recovery tokens are random, hashed at rest, expire, and are consumed once. Operator account activation is based on successful access-code redemption and password setup; email verification is not a sign-in prerequisite.
 - Email changes remain pending until the new address confirms its code; existing sessions are revoked after the identity change.
 - Access-code redemption updates the upstream `operator_access_codes` row and inserts the OCC claim ledger in one Postgres transaction; redeemed invitation codes cannot be used as a returning-user login credential.
-- Password login, registration, verification, recovery and MFA have persistent database-backed throttling/lockout.
+- Password login, registration, recovery and MFA have persistent database-backed throttling/lockout.
 - Sessions are signed and also stored in `occ_auth_sessions`; every protected request checks session revocation/expiry and current database membership.
+
+## Document Intelligence fallback
+
+- Document files are first persisted to private storage. If storage fails, the upload remains blocked and is not placed in the review queue because ICC would have no durable evidence to inspect.
+- If the Document Intelligence Worker or its AI extraction provider is unavailable, the stored file is marked `UNDER_REVIEW` and appears in the authenticated ICC manual-review queue.
+- Inconclusive deterministic validation is also routed to manual review.
+- ICC review endpoints are `GET /v1/icc/compliance/manual-review-queue` and `POST /v1/icc/compliance/manual-review/:resourceType/:resourceId/decision`. They require ICC staff authentication and the `DOCUMENT_REVIEW` permission.
+- Manual decisions require a reviewer note and are audit logged with the authenticated ICC reviewer ID and role. Manual approval is labelled `MANUALLY_REVIEWED`; it does not claim independent confirmation from a regulator.
+- Operator, crew and mission evidence are supported. Manual approval/rejection does not bypass unrelated operational or mission-integrity gates.
 
 ## Authenticator enrollment
 
@@ -54,7 +63,7 @@ The additive migrations create the OCC core schema and protected auth/MFA/mail t
 
 ## Still required before production
 
-- Complete an end-to-end test against a disposable OCC operator account: registration, email verification, password login, TOTP challenge, recovery code, logout, refresh, password reset and email change.
+- Complete an end-to-end test against a disposable OCC operator account: access-code registration, password login without an email-verification step, TOTP challenge, recovery code, logout, refresh and password reset. Test email-change confirmation separately if that workflow remains enabled.
 - Run a concurrent end-to-end redemption test against the actual external `operator_access_codes` source. The upstream row update and OCC claim ledger are now atomic in one Postgres function; verify the application path and mail/onboarding flow with a disposable invitation.
 - Add QR enrollment and explicit recovery-code acknowledgement/download UI. The current setup works with authenticator apps using the manual TOTP secret and one-time recovery codes.
 - Configure the Cloudflare secrets and GAS Script Property, deploy the updated GAS script, and run a test-recipient email delivery check. No live email has been sent by this work.
