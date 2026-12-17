@@ -578,17 +578,17 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
     }
     if (action === 'APPROVE_DOCUMENT') {
       doc.status = 'ACCEPTED';
-      doc.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+      doc.authenticity_status = 'MANUALLY_REVIEWED';
       doc.rejection_reason = null;
       const latest = doc.versions[doc.versions.length - 1];
       if (latest) {
         latest.status = 'ACCEPTED';
-        latest.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+        latest.authenticity_status = 'MANUALLY_REVIEWED';
         latest.reviewed_at = now;
         latest.reviewer_decision_reason = note || 'Approved by 15D Aviation Compliance Desk.';
       }
       if (doc.latest_intelligence) {
-        doc.latest_intelligence.authenticity_status = 'REGULATORY_AUTHORITY_VERIFIED';
+        doc.latest_intelligence.authenticity_status = 'MANUALLY_REVIEWED';
       }
     } else {
       doc.status = 'REQUIRES_RESUBMISSION';
@@ -618,7 +618,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
       subject: `15D Wings™ OCC — ${doc.document_type} ${action === 'APPROVE_DOCUMENT' ? 'Approved' : 'Action Required'}`,
       summaryLines: [
         action === 'APPROVE_DOCUMENT'
-          ? `Your compliance document (${doc.document_type}) has been verified by the 15D Aviation Compliance Desk.`
+          ? `Your compliance document (${doc.document_type}) has been reviewed and approved by the 15D ICC Compliance Desk.`
           : `Your compliance document (${doc.document_type}) requires resubmission before compliance clearance.`,
       ],
       details: [
@@ -645,12 +645,12 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
     cdoc.status = action === 'APPROVE_CREW_DOCUMENT' ? 'ACCEPTED' : 'REQUIRES_RESUBMISSION';
     cdoc.authenticity_status =
       action === 'APPROVE_CREW_DOCUMENT'
-        ? 'REGULATORY_AUTHORITY_VERIFIED'
+        ? 'MANUALLY_REVIEWED'
         : 'NOT_INDEPENDENTLY_VERIFIED';
     cdoc.rejection_reason = action === 'REJECT_CREW_DOCUMENT' ? note || 'Needs replacement.' : null;
     if (cdoc.latest_intelligence) {
       cdoc.latest_intelligence.authenticity_status =
-        cdoc.authenticity_status as 'NOT_INDEPENDENTLY_VERIFIED' | 'REGULATORY_AUTHORITY_VERIFIED';
+        cdoc.authenticity_status as 'NOT_INDEPENDENTLY_VERIFIED' | 'MANUALLY_REVIEWED' | 'REGULATORY_AUTHORITY_VERIFIED';
     }
     cdoc.updated_at = now;
     const crew = store.personnel.find((p) => p.id === cdoc.stakeholder_id);
@@ -668,7 +668,7 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
       subject: `15D Wings™ OCC — Crew Document ${action === 'APPROVE_CREW_DOCUMENT' ? 'Approved' : 'Resubmission Required'}`,
       summaryLines: [
         action === 'APPROVE_CREW_DOCUMENT'
-          ? `A crew credential (${cdoc.document_type}) has been verified for dispatch readiness.`
+          ? `A crew credential (${cdoc.document_type}) has been reviewed and approved for dispatch readiness.`
           : `A crew credential (${cdoc.document_type}) requires a valid replacement.`,
       ],
       details: [
