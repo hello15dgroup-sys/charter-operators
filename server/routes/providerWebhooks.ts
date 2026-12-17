@@ -1,4 +1,4 @@
-import { Router, express, type Request, type Response } from 'express';
+import express, { Router, type Request, type Response } from 'express';
 import { getSupabaseAdmin } from '../services/supabase.ts';
 import { hashDojahPayload, normalizeDojahKycPayload, verifyDojahSignature } from '../services/dojahWebhook.ts';
 
