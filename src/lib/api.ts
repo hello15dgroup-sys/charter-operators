@@ -310,6 +310,10 @@ export const occApi = {
       role_state: string;
       score_band: string;
       integrity_index: number | null;
+      academic_score: number | null;
+      academic_status: string;
+      academic_completed_at: string | null;
+      academic_assessment_version: string | null;
       is_orm_eligible: boolean;
       linked_organisation_id: string | null;
     }>; organisations: Array<{ id: string; legal_name: string; business_email: string; orm_operator_id: string | null }> }>('/orm/operators'),
@@ -419,6 +423,37 @@ export const occApi = {
 
   // Identity, Organisation, Sessions & Security (§3.6, §3.7, §18)
   getMe: () => request<MeResponse>('/me'),
+  getAcademyAssessment: () => request<{
+    assessment_version: string;
+    pass_score: number;
+    required: boolean;
+    status: string;
+    academic_score: number | null;
+    completed_at: string | null;
+    oii_score: number | null;
+    oii_band: string | null;
+    latest_attempt: { attempt_number: number; score: number; passed: boolean; created_at: string } | null;
+    questions: Array<{ id: string; question: string; options: string[] }>;
+  }>('/academy/assessment'),
+  submitAcademyAssessment: (answers: Record<string, number>, idempotencyKey: string) =>
+    request<{
+      status: string;
+      attempt_number?: number;
+      score?: number;
+      passed: boolean;
+      academic_score?: number | null;
+      feedback: Array<{
+        question_id: string;
+        selected_option_index: number;
+        correct_option_index: number;
+        correct: boolean;
+        explanation: string;
+      }>;
+    }>('/academy/assessment/submit', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify({ answers }),
+    }),
   getOrganisation: () => request<ResourceControls<OrganisationProfile>>('/organisation'),
   updateOrganisation: (patch: Partial<OrganisationProfile>) =>
     request<OrganisationProfile>('/organisation', {
@@ -597,9 +632,14 @@ export const occApi = {
     request<{
       integrity_status: string;
       integrity_band: string;
-      score: number;
+      score: number | null;
       last_evaluated_at: string;
       factors: Record<string, string>;
+      academic_score?: number | null;
+      academic_status?: string;
+      academic_completed_at?: string | null;
+      academic_assessment_version?: string | null;
+      orm_eligible?: boolean;
       events: IntegrityEvent[];
       disputes: IntegrityDispute[];
     }>('/integrity'),

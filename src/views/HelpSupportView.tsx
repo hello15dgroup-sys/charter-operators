@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { occApi } from '../lib/api';
 import { BookOpen, CircleHelp, Mail, Phone, Search, ShieldCheck } from 'lucide-react';
 
 type Article = { id: string; title: string; intro: string; sections: Array<{ heading: string; body?: string[]; bullets?: string[] }> };
@@ -123,27 +124,65 @@ const articles: Article[] = [
   },
 ];
 
-const quiz = [
-  { q: 'What does a funded mission invitation mean?', options: ['The aircraft is already cleared to depart.', 'The applicable mission funding requirement has been satisfied before the operator invitation.', 'Every extra expense is automatically approved.'], correct: 1, explain: 'Funding establishes the commercial foundation. It does not replace readiness, permits or operational approval.' },
-  { q: 'Does 100% payout security mean the entire payout is immediately withdrawable?', options: ['Yes, always.', 'No. Release follows the applicable milestones and conditions.', 'Only if the operator is primary in ORM.'], correct: 1, explain: 'Secured allocation and withdrawable balance are separate financial states.' },
-  { q: 'What is the key difference between a Standard and Sub-72 mission?', options: ['Sub-72 removes technical checks.', 'Sub-72 uses the same core workflow with a compressed timeline.', 'Sub-72 is always an empty leg.'], correct: 1, explain: 'Urgency compresses the clock; it does not waive readiness gates.' },
-  { q: 'A mission-intelligence check identifies a mission-critical maintenance incompatibility. What should happen?', options: ['Proceed and upload a permit later.', 'Treat it as a hard stop for that aircraft and consider a suitable alternative.', 'Ignore it if the client has paid.'], correct: 1, explain: 'Funding cannot make an aircraft technically suitable.' },
-  { q: 'Can an operator be primary for one mission and secondary or shadow for another?', options: ['Yes. ORM roles are mission-specific and rotate.', 'No. Primary status is permanent.', 'Only after changing organisation.'], correct: 0, explain: 'There is no permanent primary position.' },
-  { q: 'What does Sky Party permit?', options: ['Unrestricted party behaviour.', 'A curated social-networking experience subject to aircraft, crew and safety rules.', 'An exemption from operator policies.'], correct: 1, explain: 'It is a name for a controlled social experience, not a safety exemption.' },
-];
+type AcademyFeedbackItem = {
+  question_id: string;
+  selected_option_index: number;
+  correct_option_index: number;
+  correct: boolean;
+  explanation: string;
+};
 
-export const HelpSupportView: React.FC = () => {
+export const HelpSupportView: React.FC<{
+  academyRequired?: boolean;
+  onAcademyCompleted?: (score: number) => void;
+}> = ({ academyRequired = false, onAcademyCompleted }) => {
   const [activeArticle, setActiveArticle] = useState(articles[0].id);
   const [query, setQuery] = useState('');
-  const [answers, setAnswers] = useState<Record<number, number>>({});
+  const [answers, setAnswers] = useState<Record<string, number>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [assessmentLoading, setAssessmentLoading] = useState(true);
+  const [assessmentError, setAssessmentError] = useState<string | null>(null);
+  const [assessment, setAssessment] = useState<Awaited<ReturnType<typeof occApi.getAcademyAssessment>> | null>(null);
+  const [feedback, setFeedback] = useState<AcademyFeedbackItem[]>([]);
+  const [result, setResult] = useState<{ score: number; passed: boolean; attempt_number?: number } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    occApi.getAcademyAssessment()
+      .then((data) => { if (active) { setAssessment(data); if (data.status === 'PASSED') onAcademyCompleted?.(Number(data.academic_score || 0)); } })
+      .catch((error) => { if (active) setAssessmentError(error instanceof Error ? error.message : 'Academy assessment could not be loaded.'); })
+      .finally(() => { if (active) setAssessmentLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const quiz = assessment?.questions || [];
+  const allAnswered = quiz.length > 0 && quiz.every((item) => answers[item.id] !== undefined);
+
+  const submitAssessment = async () => {
+    if (!allAnswered || submitting) return;
+    setSubmitting(true);
+    setAssessmentError(null);
+    try {
+      const response = await occApi.submitAcademyAssessment(answers, crypto.randomUUID());
+      const score = Number(response.score ?? response.academic_score ?? 0);
+      setSubmitted(true);
+      setResult({ score, passed: response.passed, attempt_number: response.attempt_number });
+      setFeedback(response.feedback || []);
+      if (response.passed) onAcademyCompleted?.(Number(response.academic_score ?? score));
+      const refreshed = await occApi.getAcademyAssessment();
+      setAssessment(refreshed);
+    } catch (error) {
+      setAssessmentError(error instanceof Error ? error.message : 'Your assessment could not be recorded. Please retry.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
   const filtered = useMemo(() => articles.filter((article) => {
     const haystack = [article.title, article.intro, ...article.sections.flatMap((s) => [s.heading, ...(s.body || []), ...(s.bullets || [])])].join(' ').toLowerCase();
     return haystack.includes(query.trim().toLowerCase());
   }), [query]);
   const current = articles.find((article) => article.id === activeArticle) || articles[0];
-  const score = quiz.reduce((total, item, index) => total + (answers[index] === item.correct ? 1 : 0), 0);
-  const allAnswered = quiz.every((_, index) => answers[index] !== undefined);
 
   return (
     <div className="min-h-screen -m-4 sm:-m-6 lg:-m-8 bg-white text-slate-900 p-4 sm:p-6 lg:p-8" style={{ fontFamily: 'Lexend, sans-serif' }}>
@@ -184,27 +223,48 @@ export const HelpSupportView: React.FC = () => {
             </article>
 
             <section className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-5 sm:p-7">
-              <div className="flex items-center gap-2 text-[#1877F2]"><ShieldCheck size={18}/><span className="text-[10px] tracking-widest font-semibold">KNOWLEDGE CHECK</span></div>
-              <h3 className="font-display-syncopate text-sm text-slate-950 mt-3">TEST YOUR UNDERSTANDING</h3>
-              <p className="text-xs text-slate-500 leading-6 mt-2">A short practice check covering the Academy’s core operating principles.</p>
-              <div className="space-y-5 mt-5">
-                {quiz.map((item, index) => <div key={item.q} className="bg-white rounded-xl border border-slate-200 p-4">
-                  <p className="text-sm font-medium text-slate-900">{index + 1}. {item.q}</p>
-                  <div className="grid gap-2 mt-3">
-                    {item.options.map((option, optionIndex) => <label key={option} className={`flex gap-2 items-start text-xs leading-5 rounded-lg border p-3 cursor-pointer ${answers[index] === optionIndex ? 'border-[#1877F2] bg-[#EFF6FF]' : 'border-slate-200 hover:bg-slate-50'}`}>
-                      <input type="radio" name={`academy-${index}`} checked={answers[index] === optionIndex} onChange={() => { setAnswers((prev) => ({ ...prev, [index]: optionIndex })); setSubmitted(false); }} className="mt-0.5 accent-[#1877F2]"/>
-                      <span className="text-slate-700">{option}</span>
-                    </label>)}
+              <div className="flex items-center gap-2 text-[#1877F2]"><ShieldCheck size={18}/><span className="text-[10px] tracking-widest font-semibold">OPERATOR VERIFICATION / KNOWLEDGE ASSESSMENT</span></div>
+              <h3 className="font-display-syncopate text-sm text-slate-950 mt-3">OPERATOR ACADEMY ASSESSMENT</h3>
+              {assessment?.status === 'PASSED' ? (
+                <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                  <div className="text-sm font-semibold text-emerald-800">Assessment completed</div>
+                  <p className="text-xs leading-6 text-emerald-700 mt-1">Your organisation has passed this Academy assessment. Recorded academic score: {assessment.academic_score ?? result?.score ?? '—'}%. The academic component contributes 10% of the OII calculation.</p>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500 leading-6 mt-2">Complete this assessment to satisfy the Operator Academy verification requirement. A passing result is recorded against your organisation’s permanent ORM operator identity and contributes 10% to its OII.</p>
+              )}
+              {academyRequired && assessment?.status !== 'PASSED' && (
+                <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">
+                  Required verification outstanding. This remains on your dashboard and your organisation is not ORM-eligible until the assessment is passed.
+                </div>
+              )}
+              {assessmentLoading && <p className="text-xs text-slate-500 mt-4">Loading your official assessment…</p>}
+              {assessmentError && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{assessmentError}</div>}
+              {!assessmentLoading && assessment && assessment.status !== 'PASSED' && (
+                <>
+                  <div className="space-y-5 mt-5">
+                    {quiz.map((item, index) => {
+                      const itemFeedback = feedback.find((entry) => entry.question_id === item.id);
+                      return <div key={item.id} className="bg-white rounded-xl border border-slate-200 p-4">
+                        <p className="text-sm font-medium text-slate-900">{index + 1}. {item.question}</p>
+                        <div className="grid gap-2 mt-3">
+                          {item.options.map((option, optionIndex) => <label key={option} className={`flex gap-2 items-start text-xs leading-5 rounded-lg border p-3 cursor-pointer ${answers[item.id] === optionIndex ? 'border-[#1877F2] bg-[#EFF6FF]' : 'border-slate-200 hover:bg-slate-50'}`}>
+                            <input type="radio" name={`academy-${item.id}`} checked={answers[item.id] === optionIndex} disabled={Boolean(result?.passed) || submitting} onChange={() => { setAnswers((prev) => ({ ...prev, [item.id]: optionIndex })); setSubmitted(false); setResult(null); setFeedback([]); }} className="mt-0.5 accent-[#1877F2]"/>
+                            <span className="text-slate-700">{option}</span>
+                          </label>)}
+                        </div>
+                        {submitted && itemFeedback && <p className={`text-xs mt-3 leading-5 ${itemFeedback.correct ? 'text-emerald-700' : 'text-amber-700'}`}>{itemFeedback.correct ? 'Correct. ' : 'Not quite. '}{itemFeedback.explanation}</p>}
+                      </div>;
+                    })}
                   </div>
-                  {submitted && <p className={`text-xs mt-3 leading-5 ${answers[index] === item.correct ? 'text-emerald-700' : 'text-amber-700'}`}>{answers[index] === item.correct ? 'Correct. ' : 'Not quite. '}{item.explain}</p>}
-                </div>)}
-              </div>
-              <div className="flex flex-wrap items-center gap-3 mt-5">
-                <button disabled={!allAnswered} onClick={() => setSubmitted(true)} className="rounded-lg bg-[#1877F2] text-white px-4 py-2.5 text-xs font-medium disabled:opacity-40">Check answers</button>
-                <button onClick={() => { setAnswers({}); setSubmitted(false); }} className="rounded-lg border border-slate-300 text-slate-600 px-4 py-2.5 text-xs">Reset</button>
-                {submitted && <span className="text-xs font-semibold text-slate-700">Practice result: {score} / {quiz.length}</span>}
-              </div>
-              <p className="text-[11px] leading-5 text-slate-500 mt-4">This is a practice knowledge check only. It does not change your official OII or mission-readiness status. Official Academy scoring will be recorded by the authenticated server after the assessment and OII scoring integration is enabled.</p>
+                  <div className="flex flex-wrap items-center gap-3 mt-5">
+                    <button disabled={!allAnswered || submitting} onClick={submitAssessment} className="rounded-lg bg-[#1877F2] text-white px-4 py-2.5 text-xs font-medium disabled:opacity-40">{submitting ? 'Recording assessment…' : 'Submit official assessment'}</button>
+                    <button disabled={submitting || Boolean(result?.passed)} onClick={() => { setAnswers({}); setSubmitted(false); setFeedback([]); setResult(null); }} className="rounded-lg border border-slate-300 text-slate-600 px-4 py-2.5 text-xs disabled:opacity-40">Reset answers</button>
+                    {result && <span className={`text-xs font-semibold ${result.passed ? 'text-emerald-700' : 'text-amber-700'}`}>{result.passed ? 'Passed' : 'Not yet passed'} · {result.score}%</span>}
+                  </div>
+                  <p className="text-[11px] leading-5 text-slate-500 mt-4">Pass mark: {assessment.pass_score}%. Your answers are graded by the authenticated server. Attempts are recorded in an append-only assessment history; browser-side score changes cannot alter your official result. You may retry if you do not pass.</p>
+                </>
+              )}
             </section>
 
             <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-7">

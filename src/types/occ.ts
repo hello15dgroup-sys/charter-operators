@@ -40,6 +40,10 @@ export interface MeResponse {
   orm_operator_uuid?: string | null;
   orm_operator_code?: string | null;
   orm_identity_linked?: boolean;
+  academy_required?: boolean;
+  academy_status?: string | null;
+  academic_score?: number | null;
+  academy_completed_at?: string | null;
   organisation_name: string;
   email: string;
   onboarding_email?: string | null;
@@ -175,7 +179,7 @@ export interface OnboardingReadiness {
   oii_operator_summary: {
     integrity_status: string;
     integrity_band: string;
-    score: number;
+    score: number | null;
     last_evaluated_at: string;
     factors: Record<string, string>;
     appeal_available: boolean;
