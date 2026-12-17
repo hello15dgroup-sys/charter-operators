@@ -194,7 +194,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   flightChecks.push(assuranceOutcome('SLOT',true));
   if(missionRecord?.permit_required)flightChecks.push(assuranceOutcome('PERMIT'));
   if(missionRecord?.fuel_supplier||missionRecord?.fuel_release_number||(missionRecord?.fuel_status&&missionRecord.fuel_status!=='NOT_REQUIRED'))flightChecks.push(assuranceOutcome('FUEL',true));
-  if(latestAssurance.has('LICENSED_DISPATCHER_ACKNOWLEDGEMENT'))flightChecks.push(assuranceOutcome('LICENSED_DISPATCHER_ACKNOWLEDGEMENT',true));
+  flightChecks.push(assuranceOutcome('LICENSED_DISPATCHER_ACKNOWLEDGEMENT',true));
   const flight:DomainStatus=flightChecks.some(s=>s==='REJECTED'||s==='RESTRICTED')?'REJECTED':
     flightChecks.some(s=>s==='EXCEPTION')?'EXCEPTION':
     flightChecks.every(s=>s==='VERIFIED'||s==='NOT_APPLICABLE')?'VERIFIED':'PENDING';
