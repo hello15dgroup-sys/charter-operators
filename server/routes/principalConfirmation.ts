@@ -89,7 +89,7 @@ principalConfirmationRouter.get('/:token',async(req:Request,res:Response)=>{
       payment_declaration:declarationQ.data?{
         funding_method:declarationQ.data.funding_method,
         payer_name:subjectNames.get(declarationQ.data.expected_payer_subject_id)||null,
-        remitter_name:subjectNames.get(declarationQ.data.expected_remitter_subject_id)||null,
+        remitter_name:declarationQ.data.expected_remitter_subject_id?subjectNames.get(declarationQ.data.expected_remitter_subject_id)||null:null,
         recipient_name:declarationQ.data.expected_recipient_subject_id?subjectNames.get(declarationQ.data.expected_recipient_subject_id)||null:null,
         payer_relationship:declarationQ.data.payer_relationship,
         third_party_reason:declarationQ.data.third_party_reason,
@@ -128,11 +128,11 @@ principalConfirmationRouter.post('/:token/decision',async(req:Request,res:Respon
       return reply(res,400,{success:false,error:'PAYMENT_DECLARATION_ACKNOWLEDGEMENT_REQUIRED'});
     }
 
-    const {data,resultError}=await admin.rpc('consume_mission_principal_confirmation_invitation',{
+    const {data,error:decisionError}=await admin.rpc('consume_mission_principal_confirmation_invitation',{
       p_token_hash:hash,p_decision:decision,
-    }).then(({data,error})=>({data,resultError:error}));
-    if(resultError){
-      const message=String(resultError.message||'');
+    });
+    if(decisionError){
+      const message=String(decisionError.message||'');
       const code=message.includes('ALREADY_USED')?'INVITATION_ALREADY_USED':
         message.includes('NOT_FOUND')?'INVITATION_NOT_FOUND':'PRINCIPAL_CONFIRMATION_FAILED';
       return reply(res,code==='INVITATION_NOT_FOUND'?404:409,{success:false,error:code});
