@@ -48,7 +48,7 @@ bindings = []
 [vars]
 NODE_ENV = "production"
 APP_URL = "https://charter-operator.15dwingsltd.workers.dev"
-MTLEG_PUBLIC_URL = ""
+MTLEG_PUBLIC_URL = "https://vip.15dwings.com.ng"
 MTLEG_VAT_RATE = ""
 MTLEG_PROCESSING_RATE_BANK_TRANSFER = ""
 MTLEG_USD_PER_NGN = ""
