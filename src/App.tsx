@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  BookOpen,
   Briefcase,
   Building2,
   FileCheck2,
@@ -62,6 +63,7 @@ import { EmptyLegsView } from './views/EmptyLegsView';
 import { FleetView } from './views/FleetView';
 import { MissionsPivotView } from './views/MissionsPivotView';
 import { PlatformDeskView } from './views/PlatformDeskView';
+import { HelpSupportView } from './views/HelpSupportView';
 
 type TabId =
   | 'overview'
@@ -71,7 +73,8 @@ type TabId =
   | 'empty-legs'
   | 'missions'
   | 'finance'
-  | 'activity';
+  | 'activity'
+  | 'help';
 
 interface ToastState {
   title: string;
@@ -657,6 +660,7 @@ export default function App() {
     { id: 'missions', label: 'Missions', icon: <Briefcase className="w-4 h-4" /> },
     { id: 'finance', label: 'Finance', icon: <Landmark className="w-4 h-4" /> },
     { id: 'activity', label: 'Activity', icon: <Activity className="w-4 h-4" /> },
+    { id: 'help', label: 'Help & Support', icon: <BookOpen className="w-4 h-4" /> },
   ];
 
   const tabTitles: Record<TabId, string> = {
@@ -668,6 +672,7 @@ export default function App() {
     missions: 'Missions',
     finance: 'Finance & Payments',
     activity: 'Activity & Updates',
+    help: 'Help & Support',
   };
 
   return (
@@ -1212,6 +1217,8 @@ export default function App() {
               }}
             />
           )}
+
+          {activeTab === 'help' && <HelpSupportView />}
 
           {activeTab === 'activity' && (
             <ActivityView
