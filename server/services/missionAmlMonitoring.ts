@@ -10,7 +10,7 @@ import {
 type PartyRow={subject_id:string;party_role:string;verification_status:string};
 type SubjectRow={id:string;subject_kind:string;canonical_name:string;country_code:string|null};
 type ScreeningCase={
-  id:string;subject_id:string;screening_type:string;status:string;risk_level:string;
+  id:string;mission_id:string;subject_id:string;screening_type:string;status:string;risk_level:string;
   expires_at:string|null;screening_version:number;provider_reference:string|null;provider_id:string|null;
 };
 
@@ -62,7 +62,7 @@ async function createCase(
   const caseId=String(data?.case_id||'');
   if(!caseId) throw new Error('AML_SCREENING_CASE_CREATE_RETURNED_NO_ID');
   const {data:created,error:readError}=await admin.from('mission_aml_screening_cases')
-    .select('id,subject_id,screening_type,status,risk_level,expires_at,screening_version,provider_reference,provider_id')
+    .select('id,mission_id,subject_id,screening_type,status,risk_level,expires_at,screening_version,provider_reference,provider_id')
     .eq('id',caseId).single();
   if(readError||!created) throw readError||new Error('AML_SCREENING_CASE_READ_FAILED');
   return created as ScreeningCase;
