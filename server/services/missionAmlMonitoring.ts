@@ -9,12 +9,27 @@ import {
 
 type PartyRow={subject_id:string;party_role:string;verification_status:string};
 type SubjectRow={id:string;subject_kind:string;canonical_name:string;country_code:string|null};
+type IdentityCase={id:string;subject_id:string;capability_code:string;status:string;decision:string;expires_at:string|null;created_at:string};
 type ScreeningCase={
   id:string;mission_id:string;subject_id:string;screening_type:string;status:string;risk_level:string;
   expires_at:string|null;screening_version:number;provider_reference:string|null;provider_id:string|null;
 };
 
 const AML_CATEGORIES:DojahAmlCategory[]=['SANCTIONS','PEP','ADVERSE_MEDIA'];
+
+export function hasVerifiedCoreIdentity(
+  subjectKind:string,
+  cases:IdentityCase[],
+  now:number,
+):boolean{
+  if(subjectKind!=='PERSON'&&subjectKind!=='LEGAL_ENTITY') return false;
+  const requiredCapability=subjectKind==='LEGAL_ENTITY'?'BUSINESS_VERIFICATION':'IDENTITY_DOCUMENT_VERIFICATION';
+  const latest=cases.filter(item=>item.capability_code===requiredCapability)
+    .sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime()||
+      String(b.id||'').localeCompare(String(a.id||'')))[0];
+  return Boolean(latest&&latest.status==='VERIFIED'&&latest.decision==='PASS'&&
+    (!latest.expires_at||new Date(latest.expires_at).getTime()>now));
+}
 
 export function deduplicateAmlScreeningParties(parties:PartyRow[],subjectId?:string):PartyRow[]{
   const grouped=new Map<string,PartyRow[]>();
@@ -162,20 +177,30 @@ export async function runMissionAmlScreenings(
   if(!selectedParties.length) return {success:false,error:'NO_SCREENABLE_MISSION_PARTIES'};
 
   const subjectIds=[...new Set(selectedParties.map(item=>item.subject_id))];
-  const [subjectsQ,casesQ,providerQ]=await Promise.all([
+  const [subjectsQ,casesQ,identityCasesQ,providerQ]=await Promise.all([
     admin.from('identity_subjects').select('id,subject_kind,canonical_name,country_code').in('id',subjectIds),
     admin.from('mission_aml_screening_cases')
       .select('id,subject_id,screening_type,status,risk_level,expires_at,screening_version,provider_reference,provider_id')
       .eq('mission_id',missionId).order('screening_version',{ascending:false}),
+    admin.from('identity_verification_cases')
+      .select('id,subject_id,capability_code,status,decision,expires_at,created_at')
+      .in('subject_id',subjectIds).order('created_at',{ascending:false}),
     environment?admin.from('verification_providers').select('id,provider_status,environment')
       .eq('provider_code','DOJAH').eq('environment',environment).maybeSingle()
       :Promise.resolve({data:null,error:null}),
   ]);
   if(subjectsQ.error) throw subjectsQ.error;
   if(casesQ.error) throw casesQ.error;
+  if(identityCasesQ.error) throw identityCasesQ.error;
   if(providerQ.error) throw providerQ.error;
 
   const subjectById=new Map((subjectsQ.data||[]).map(item=>[item.id,item as SubjectRow]));
+  const identityCasesBySubject=new Map<string,IdentityCase[]>();
+  for(const item of (identityCasesQ.data||[]) as IdentityCase[]){
+    const existing=identityCasesBySubject.get(item.subject_id)||[];
+    existing.push(item);
+    identityCasesBySubject.set(item.subject_id,existing);
+  }
   const latestByKey=new Map<string,ScreeningCase>();
   for(const item of (casesQ.data||[]) as ScreeningCase[]){
     const key=item.subject_id+'|'+item.screening_type;
@@ -209,6 +234,8 @@ export async function runMissionAmlScreenings(
       continue;
     }
     const isLegalEntity=subject.subject_kind==='LEGAL_ENTITY';
+    const coreIdentityVerified=hasVerifiedCoreIdentity(subject.subject_kind,identityCasesBySubject.get(subject.id)||[],now);
+    const identityReady=party.verification_status==='VERIFIED'&&coreIdentityVerified;
     const requiredTypes=[...AML_CATEGORIES,...(isLegalEntity?['BENEFICIAL_OWNERSHIP']:[])];
     const casesForSubject=new Map<string,ScreeningCase>();
     const needsProviderRun:string[]=[];
@@ -253,7 +280,7 @@ export async function runMissionAmlScreenings(
           actorId:options.actorId,
         });
       }
-      if(activeProvider&&capabilityReady&&party.verification_status==='VERIFIED'){
+      if(activeProvider&&capabilityReady&&identityReady){
         reference=reference||(current.provider_id===activeProvider.id?current.provider_reference:null)||providerReference();
         if(current.provider_id!==activeProvider.id||current.provider_reference!==reference){
           current=await updatePendingCaseProvider(admin,current,activeProvider.id,reference,options.actorId);
@@ -265,7 +292,7 @@ export async function runMissionAmlScreenings(
     }
 
     const eligibleForProvider=Boolean(activeProvider&&capabilityIsActive(providerCapabilityRows,subject.country_code,now)&&endpoint&&appId&&apiKey);
-    if(needsProviderRun.length&&activeProvider&&eligibleForProvider&&party.verification_status==='VERIFIED'&&reference){
+    if(needsProviderRun.length&&activeProvider&&eligibleForProvider&&identityReady&&reference){
       const subjectInput:DojahAmlSubject={
         id:subject.id,subjectKind:isLegalEntity?'LEGAL_ENTITY':'PERSON',
         canonicalName:subject.canonical_name,countryCode:subject.country_code,
@@ -313,7 +340,7 @@ export async function runMissionAmlScreenings(
     } else {
       outcomes.push({
         subject_id:subject.id,
-        status:party.verification_status!=='VERIFIED'?'IDENTITY_VERIFICATION_REQUIRED':
+        status:!identityReady?'IDENTITY_VERIFICATION_REQUIRED':
           !eligibleForProvider?'PROVIDER_CONFIGURATION_REQUIRED':'SCREENINGS_ALREADY_CURRENT_OR_AWAITING_REVIEW',
         screening_types:requiredTypes,
         cases:[...casesForSubject.entries()].map(([screening_type,item])=>({screening_type,case_id:item.id,status:item.status,screening_version:item.screening_version})),
