@@ -190,6 +190,8 @@ begin
   v_snapshot := jsonb_build_object(
     'engagement',case when p_engagement_id is null then null else jsonb_build_object(
       'id',v_engagement.id,'mission_id',v_engagement.mission_id,'principal_subject_id',v_engagement.principal_subject_id,
+      'status',v_engagement.status,'principal_confirmation_status',v_engagement.principal_confirmation_status,
+      'signatory_authority_status',v_engagement.signatory_authority_status,
       'agreement_type',v_engagement.agreement_type,'agreement_version',v_engagement.agreement_version,
       'document_sha256',v_engagement.document_sha256,'external_agreement_reference',v_engagement.external_agreement_reference,
       'terms_snapshot',v_engagement.terms_snapshot,'signed_at',v_engagement.signed_at,
@@ -200,6 +202,7 @@ begin
       'expected_payer_subject_id',v_declaration.expected_payer_subject_id,
       'expected_remitter_subject_id',v_declaration.expected_remitter_subject_id,
       'expected_recipient_subject_id',v_declaration.expected_recipient_subject_id,
+      'declaration_status',v_declaration.declaration_status,
       'funding_method',v_declaration.funding_method,'payer_relationship',v_declaration.payer_relationship,
       'third_party_reason',v_declaration.third_party_reason,'collection_channel',v_declaration.collection_channel,
       'expected_amount',v_declaration.expected_amount,'currency_code',v_declaration.currency_code,
