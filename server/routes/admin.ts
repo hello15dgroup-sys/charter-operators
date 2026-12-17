@@ -1338,6 +1338,7 @@ adminRouter.post('/mission-integrity/refund-destinations', async (req: Authentic
     provider_destination_reference:String(body.provider_destination_reference||'').trim()||null,
     masked_account_reference:String(body.masked_account_reference||'').trim()||null,
     beneficiary_name:beneficiaryName.slice(0,180),bank_code:String(body.bank_code||'').trim()||null,status:'PENDING',
+    created_by_actor_type:'STRATEGIC_LEAD',created_by_actor_id:req.auth!.userId,
   }).select('id,mission_id,beneficiary_subject_id,destination_type,asset_code,provider_code,masked_account_reference,beneficiary_name,status,created_at').single();
   if(error) return sendError(res,503,'REFUND_DESTINATION_CREATE_FAILED','Refund destination could not be registered.',req.requestId);
   return sendSuccess(res,201,{destination,next_action:'INDEPENDENT_DESTINATION_VERIFICATION_REQUIRED'},req.requestId);
@@ -1393,7 +1394,7 @@ adminRouter.post('/mission-integrity/refund-records/:refundId/assign-entitlement
     .select('canonical_name').eq('id',entitlement.entitled_subject_id).maybeSingle();
   if(subjectError||!subject?.canonical_name) return sendError(res,409,'REFUND_BENEFICIARY_IDENTITY_REQUIRED','Refund beneficiary identity is unresolved.',req.requestId);
 
-  let payoutSnapshot:any={refund_route_type:entitlement.refund_route_type,beneficiary_subject_id:entitlement.entitled_subject_id,beneficiary_name:subject.canonical_name};
+  let payoutSnapshot:Record<string,unknown>={refund_route_type:entitlement.refund_route_type,beneficiary_subject_id:entitlement.entitled_subject_id,beneficiary_name:subject.canonical_name};
   if(entitlement.refund_destination_id){
     const {data:destination,error:destinationError}=await client.from('mission_refund_destinations')
       .select('id,destination_type,asset_code,provider_code,provider_destination_reference,masked_account_reference,bank_code,status,beneficiary_name')
