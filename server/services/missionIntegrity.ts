@@ -35,6 +35,12 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   for (const q of [partyQ,caseQ,engagementQ,declarationQ,entitlementQ,amlCaseQ,amlAlertQ,amlTransactionQ,amlReviewQ,operatorAssuranceQ,missionDocsQ,operatorDocsQ,aircraftDocsQ,operatorEngagementQ]) if(q.error) throw q.error;
 
   const parties=rows(partyQ.data).filter(p=>p.party_role!=='OPERATOR_CONTACT');
+  const partySubjectIds=parties.map(p=>p.subject_id);
+  const {data:partySubjectsData,error:partySubjectsError}=partySubjectIds.length
+    ? await admin.from('identity_subjects').select('id,subject_kind').in('id',partySubjectIds)
+    : {data:[],error:null};
+  if(partySubjectsError) throw partySubjectsError;
+  const subjectKindById=new Map(rows(partySubjectsData).map(subject=>[subject.id,subject.subject_kind] as const));
   const cases=rows(caseQ.data);
   let identity:DomainStatus='NOT_STARTED';
   if(parties.length){
@@ -112,10 +118,12 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const operatorDocs=operatorDocsQ.data;
   const aircraftDocs=aircraftDocsQ.data;
   const operatorEngagement=operatorEngagementQ.data;
-  const requiredScreenings=['SANCTIONS','PEP','ADVERSE_MEDIA'];
+  const requiredScreeningsForParty=(party:{subject_id:string})=>subjectKindById.get(party.subject_id)==='LEGAL_ENTITY'
+    ? ['SANCTIONS','PEP','ADVERSE_MEDIA','BENEFICIAL_OWNERSHIP']
+    : ['SANCTIONS','PEP','ADVERSE_MEDIA'];
   const screeningOutcomes:DomainStatus[]=[];
   for(const party of parties){
-    for(const screeningType of requiredScreenings){
+    for(const screeningType of requiredScreeningsForParty(party)){
       const screening=amlCases.filter(item=>item.subject_id===party.subject_id&&item.screening_type===screeningType)
         .sort((a,b)=>Number(b.screening_version)-Number(a.screening_version))[0];
       if(!screening){screeningOutcomes.push('PENDING');continue;}
