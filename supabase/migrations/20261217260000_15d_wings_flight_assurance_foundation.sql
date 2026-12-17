@@ -291,3 +291,19 @@ end;
 $function$;
 revoke all on function public.record_mission_flight_assurance(text,text,text,text,text,text,jsonb,text,text,text,text,text,timestamptz) from public,anon,authenticated;
 grant execute on function public.record_mission_flight_assurance(text,text,text,text,text,text,jsonb,text,text,text,text,text,timestamptz) to service_role;
+
+create or replace function private.mark_mission_operator_assignment_dirty()
+returns trigger language plpgsql set search_path=''
+as $function$
+begin
+  update public.mission_integrity_assessments
+  set assessment_dirty=true,updated_at=now()
+  where mission_id=new.id;
+  return new;
+end;
+$function$;
+drop trigger if exists trg_flight_dirty_mission_assignment on public.missions;
+create trigger trg_flight_dirty_mission_assignment
+after update of operator_id,operator_aircraft,permit_required,fuel_supplier,fuel_release_number,fuel_status
+on public.missions
+for each row execute function private.mark_mission_operator_assignment_dirty();
