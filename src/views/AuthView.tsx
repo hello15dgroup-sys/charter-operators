@@ -972,11 +972,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </div>
           )}
           </NeoCard>
-        </div>
-
-        </div>
-
-
+      </div>
     </div>
   );
 };
