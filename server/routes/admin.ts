@@ -1379,7 +1379,7 @@ adminRouter.post('/mission-integrity/refund-records/:refundId/assign-entitlement
   const entitlementId=String(req.body?.entitlement_id||'').trim();
   if(!entitlementId) return sendError(res,400,'REFUND_ENTITLEMENT_REQUIRED','A verified refund entitlement is required.',req.requestId);
   const {data:refund,error:refundError}=await client.from('refund_records')
-    .select('id,mission_id,status,entitlement_id').eq('id',req.params.refundId).maybeSingle();
+    .select('id,mission_id,status,entitlement_id,currency').eq('id',req.params.refundId).maybeSingle();
   if(refundError) return sendError(res,503,'REFUND_RECORD_LOOKUP_FAILED','Refund request could not be loaded.',req.requestId);
   if(!refund) return sendError(res,404,'REFUND_RECORD_NOT_FOUND','Refund request was not found.',req.requestId);
   if(refund.entitlement_id) return sendError(res,409,'REFUND_ENTITLEMENT_ALREADY_ASSIGNED','A refund entitlement is already assigned; beneficiary rewrites are not permitted.',req.requestId);
@@ -1401,6 +1401,7 @@ adminRouter.post('/mission-integrity/refund-records/:refundId/assign-entitlement
       .eq('id',entitlement.refund_destination_id).eq('mission_id',refund.mission_id)
       .eq('beneficiary_subject_id',entitlement.entitled_subject_id).maybeSingle();
     if(destinationError||!destination||destination.status!=='VERIFIED') return sendError(res,409,'VERIFIED_REFUND_DESTINATION_REQUIRED','The alternate payout destination is not verified.',req.requestId);
+    if(String(destination.asset_code).toUpperCase()!==String(refund.currency).trim().toUpperCase()) return sendError(res,409,'REFUND_DESTINATION_CURRENCY_MISMATCH','The verified destination asset must match the refund currency; conversion is not enabled in this flow.',req.requestId);
     payoutSnapshot={refund_route_type:entitlement.refund_route_type,destination_type:destination.destination_type,
       asset_code:destination.asset_code,provider_code:destination.provider_code,
       provider_destination_reference:destination.provider_destination_reference,
