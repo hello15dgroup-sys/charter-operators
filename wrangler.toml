@@ -32,6 +32,10 @@ run_worker_first = ["/v1/*", "/api/*"]
 binding = "DOCUMENT_INTELLIGENCE"
 service = "document-api"
 
+[[services]]
+binding = "COMMS_SERVICE"
+service = "15d-comms"
+
 [triggers]
 crons = ["*/15 * * * *"]
 
