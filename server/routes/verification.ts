@@ -389,6 +389,14 @@ verificationRouter.post('/missions/:missionId/commercial-engagements', handleReq
   if (!idempotencyKey) return reply(res, 400, { success: false, error: 'IDEMPOTENCY_KEY_REQUIRED' });
   const principalSubjectId = String(req.body?.principal_subject_id || '').trim();
   const agreementType = String(req.body?.agreement_type || 'EXTERNAL_AGREEMENT').trim().toUpperCase();
+  const optionalDates = ['signed_at','effective_from','effective_until'].map(key => String(req.body?.[key] || '').trim()).filter(Boolean);
+  if (optionalDates.some(value => !Number.isFinite(new Date(value).getTime()))) {
+    return reply(res, 400, { success: false, error: 'COMMERCIAL_ENGAGEMENT_DATE_INVALID' });
+  }
+  if (req.body?.effective_from && req.body?.effective_until &&
+      new Date(String(req.body.effective_until)).getTime() <= new Date(String(req.body.effective_from)).getTime()) {
+    return reply(res, 400, { success: false, error: 'COMMERCIAL_ENGAGEMENT_DATE_RANGE_INVALID' });
+  }
   if (!principalSubjectId || !['15D_STANDARD','EXTERNAL_AGREEMENT','CORPORATE_MANDATE','OTHER'].includes(agreementType)) {
     return reply(res, 400, { success: false, error: 'COMMERCIAL_ENGAGEMENT_INPUT_INVALID' });
   }
@@ -563,7 +571,7 @@ verificationRouter.post('/missions/:missionId/payment-evidence', handleRequiredS
     }
     const mismatch = payerSubjectId !== String(declaration.expected_remitter_subject_id || declaration.expected_payer_subject_id) ||
       currency !== String(declaration.currency_code).toUpperCase() ||
-      (declaration.expected_amount != null && Math.abs(amount - Number(declaration.expected_amount)) > 0.01);
+      (declaration.expected_amount != null && amount - Number(declaration.expected_amount) > 0.01);
     const { data: evidence, error } = await admin.from('mission_payment_evidence').insert({
       mission_id: missionId,
       declaration_id: declarationId,
@@ -580,7 +588,7 @@ verificationRouter.post('/missions/:missionId/payment-evidence', handleRequiredS
       evidence_storage_key: storageKey,
       evidence_sha256: fileHash,
       verification_status: mismatch ? 'EXCEPTION' : 'PENDING',
-      verification_metadata: { submitted_by_actor: actor.teamMemberId || actor.authUserId, declared_payer_match: !mismatch, independent_confirmation: false },
+      verification_metadata: { submitted_by_actor: actor.teamMemberId || actor.authUserId, declaration_match: !mismatch, independent_confirmation: false },
       submission_idempotency_key: idempotencyKey,
     }).select('id,verification_status,transaction_status,amount,currency_code,created_at').single();
     if (error) throw error;
