@@ -138,7 +138,7 @@ export const HelpSupportView: React.FC = () => {
   const [answers, setAnswers] = useState<Record<number, number>>({});
   const [submitted, setSubmitted] = useState(false);
   const filtered = useMemo(() => articles.filter((article) => {
-    const haystack = [article.title, article.intro, ...article.sections.flatMap((s) => [s.heading, ...s.body, ...(s.bullets || [])])].join(' ').toLowerCase();
+    const haystack = [article.title, article.intro, ...article.sections.flatMap((s) => [s.heading, ...(s.body || []), ...(s.bullets || [])])].join(' ').toLowerCase();
     return haystack.includes(query.trim().toLowerCase());
   }), [query]);
   const current = articles.find((article) => article.id === activeArticle) || articles[0];
