@@ -44,7 +44,7 @@ begin
   end if;
 
   v_decision := p_payload->>'decision_code';
-  if v_decision not in ('GO','CONDITIONAL','HOLD','NO_GO') then
+  if v_decision is null or v_decision not in ('GO','CONDITIONAL','HOLD','NO_GO') then
     raise exception 'INVALID_MISSION_INTEGRITY_DECISION';
   end if;
   if coalesce(p_payload->>'risk_level','UNASSESSED') not in ('UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED') then
