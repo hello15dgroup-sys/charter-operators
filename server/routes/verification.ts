@@ -1,5 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { handleRequiredSingleFileUpload } from './documents.ts';
+import { ALLOWED_DOCUMENT_MIMES, validateFileMagicBytes } from '../services/documentIntelligence.ts';
+import { getSupabaseBucket, uploadPrivateObject } from '../services/supabase.ts';
 import { getSupabaseAdmin } from '../services/supabase.ts';
 import { assessMissionIntegrity } from '../services/missionIntegrity.ts';
 import {
@@ -352,4 +355,238 @@ verificationRouter.get('/missions/:missionId/integrity', async (req: Verificatio
   if (error) return reply(res, 503, { success: false, error: 'MISSION_INTEGRITY_LOOKUP_FAILED' });
   if (!data) return reply(res, 200, { success: true, assessment: null });
   return reply(res, 200, { success: true, assessment: data });
+});
+
+
+function validateIntegrityUpload(req: VerificationRequest, res: Response): Express.Multer.File | null {
+  const file = req.file;
+  if (!file?.buffer?.length) {
+    reply(res, 400, { success: false, error: 'EVIDENCE_FILE_REQUIRED' });
+    return null;
+  }
+  const mime = String(file.mimetype || '').toLowerCase();
+  if (!ALLOWED_DOCUMENT_MIMES.has(mime) || !validateFileMagicBytes(file.buffer, mime)) {
+    reply(res, 400, { success: false, error: 'EVIDENCE_FILE_TYPE_INVALID' });
+    return null;
+  }
+  return file;
+}
+
+function integrityIdempotencyKey(req: Request, brokerId: string, missionId: string): string | null {
+  const key = String(req.headers['idempotency-key'] || req.body?.idempotency_key || '').trim();
+  if (key.length < 12 || key.length > 128) return null;
+  return createHash('sha256').update(brokerId + ':' + missionId + ':' + key).digest('hex');
+}
+
+verificationRouter.post('/missions/:missionId/commercial-engagements', handleRequiredSingleFileUpload, async (req: VerificationRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const actor = req.brokerActor;
+  const missionId = String(req.params.missionId || '').trim();
+  if (!admin || !actor) return reply(res, 503, { success: false, error: 'COMMERCIAL_SERVICE_UNAVAILABLE' });
+  const file = validateIntegrityUpload(req, res);
+  if (!file) return;
+  const idempotencyKey = integrityIdempotencyKey(req, actor.brokerId, missionId);
+  if (!idempotencyKey) return reply(res, 400, { success: false, error: 'IDEMPOTENCY_KEY_REQUIRED' });
+  const principalSubjectId = String(req.body?.principal_subject_id || '').trim();
+  const agreementType = String(req.body?.agreement_type || 'EXTERNAL_AGREEMENT').trim().toUpperCase();
+  if (!principalSubjectId || !['15D_STANDARD','EXTERNAL_AGREEMENT','CORPORATE_MANDATE','OTHER'].includes(agreementType)) {
+    return reply(res, 400, { success: false, error: 'COMMERCIAL_ENGAGEMENT_INPUT_INVALID' });
+  }
+  try {
+    const { data: mission, error: missionError } = await admin.from('missions').select('id,broker_id').eq('id', missionId).maybeSingle();
+    if (missionError) throw missionError;
+    if (!mission || mission.broker_id !== actor.brokerId) return reply(res, 404, { success: false, error: 'MISSION_NOT_FOUND' });
+    const { data: principalRole, error: principalError } = await admin.from('mission_party_roles')
+      .select('id').eq('mission_id', missionId).eq('subject_id', principalSubjectId).eq('party_role', 'PRINCIPAL').maybeSingle();
+    if (principalError) throw principalError;
+    if (!principalRole) return reply(res, 409, { success: false, error: 'VERIFIED_PRINCIPAL_PARTY_REQUIRED' });
+    const { data: existing, error: existingError } = await admin.from('mission_commercial_engagements')
+      .select('id,status,principal_confirmation_status,version').eq('submission_idempotency_key', idempotencyKey).maybeSingle();
+    if (existingError) throw existingError;
+    if (existing) return reply(res, 200, { success: true, replayed: true, engagement: existing });
+
+    const documentHash = createHash('sha256').update(file.buffer).digest('hex');
+    const storageKey = 'mission-integrity/' + missionId + '/commercial/' + randomUUID();
+    if (!await uploadPrivateObject(storageKey, file.buffer, file.mimetype)) {
+      return reply(res, 503, { success: false, error: 'COMMERCIAL_DOCUMENT_STORAGE_FAILED' });
+    }
+    const termsSnapshot = {
+      scope: String(req.body?.scope || '').slice(0, 2000),
+      payment_terms: String(req.body?.payment_terms || '').slice(0, 2000),
+      payment_source: String(req.body?.payment_source || '').slice(0, 1000),
+      refund_terms: String(req.body?.refund_terms || '').slice(0, 2000),
+      third_party_payer_disclosure: String(req.body?.third_party_payer_disclosure || '').slice(0, 1000),
+    };
+    const { data: engagement, error } = await admin.from('mission_commercial_engagements').insert({
+      mission_id: missionId,
+      broker_id: actor.brokerId,
+      broker_team_member_id: actor.teamMemberId,
+      principal_subject_id: principalSubjectId,
+      agreement_type: agreementType,
+      agreement_version: String(req.body?.agreement_version || '').slice(0, 80) || null,
+      document_storage_provider: 'supabase-private:' + getSupabaseBucket(),
+      document_storage_key: storageKey,
+      document_sha256: documentHash,
+      external_agreement_reference: String(req.body?.external_agreement_reference || '').slice(0, 160) || null,
+      status: 'SUBMITTED',
+      principal_confirmation_status: 'NOT_REQUESTED',
+      signatory_authority_status: 'PENDING',
+      signed_at: req.body?.signed_at ? new Date(String(req.body.signed_at)).toISOString() : null,
+      effective_from: req.body?.effective_from ? new Date(String(req.body.effective_from)).toISOString() : null,
+      effective_until: req.body?.effective_until ? new Date(String(req.body.effective_until)).toISOString() : null,
+      terms_snapshot: termsSnapshot,
+      submission_idempotency_key: idempotencyKey,
+      created_by_auth_user_id: actor.authUserId,
+    }).select('id,status,principal_confirmation_status,signatory_authority_status,version,created_at').single();
+    if (error) throw error;
+    return reply(res, 201, { success: true, engagement, principal_confirmation_required: true, next_action: 'INDEPENDENT_PRINCIPAL_CONFIRMATION' });
+  } catch (error) {
+    console.error('[Mission Integrity] Commercial engagement submission failed', error);
+    return reply(res, 503, { success: false, error: 'COMMERCIAL_ENGAGEMENT_SUBMISSION_FAILED' });
+  }
+});
+
+verificationRouter.post('/missions/:missionId/payment-declarations', async (req: VerificationRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const actor = req.brokerActor;
+  const missionId = String(req.params.missionId || '').trim();
+  if (!admin || !actor) return reply(res, 503, { success: false, error: 'PAYMENT_DECLARATION_SERVICE_UNAVAILABLE' });
+  const idempotencyKey = integrityIdempotencyKey(req, actor.brokerId, missionId);
+  if (!idempotencyKey) return reply(res, 400, { success: false, error: 'IDEMPOTENCY_KEY_REQUIRED' });
+  const body = req.body || {};
+  const engagementId = String(body.engagement_id || '').trim();
+  const principalSubjectId = String(body.principal_subject_id || '').trim();
+  const expectedPayerSubjectId = String(body.expected_payer_subject_id || '').trim();
+  const expectedRemitterSubjectId = String(body.expected_remitter_subject_id || expectedPayerSubjectId).trim();
+  const fundingMethod = String(body.funding_method || '').trim().toUpperCase();
+  const currency = String(body.currency_code || '').trim().toUpperCase();
+  const amount = Number(body.expected_amount);
+  const thirdPartyReason = String(body.third_party_reason || '').trim();
+  const collectionChannel = String(body.collection_channel || '').trim().toUpperCase();
+  if (!engagementId || !principalSubjectId || !expectedPayerSubjectId ||
+      !['DIRECT_PRINCIPAL','BROKER_COLLECTION','THIRD_PARTY'].includes(fundingMethod) ||
+      !['USD','NGN'].includes(currency) || !Number.isFinite(amount) || amount <= 0 ||
+      (fundingMethod === 'THIRD_PARTY' && !thirdPartyReason) ||
+      (collectionChannel && !['15D_VIRTUAL_ACCOUNT','BROKER_VIRTUAL_ACCOUNT','DIRECT_PROVIDER','EXTERNAL_BANK_TRANSFER','STABLECOIN_PROVIDER','OTHER'].includes(collectionChannel))) {
+    return reply(res, 400, { success: false, error: 'PAYMENT_DECLARATION_INPUT_INVALID' });
+  }
+  try {
+    const { data: mission, error: missionError } = await admin.from('missions').select('id,broker_id').eq('id', missionId).maybeSingle();
+    if (missionError) throw missionError;
+    if (!mission || mission.broker_id !== actor.brokerId) return reply(res, 404, { success: false, error: 'MISSION_NOT_FOUND' });
+    const { data: engagement, error: engagementError } = await admin.from('mission_commercial_engagements')
+      .select('id,principal_subject_id,status').eq('id', engagementId).eq('mission_id', missionId).eq('broker_id', actor.brokerId).maybeSingle();
+    if (engagementError) throw engagementError;
+    if (!engagement || engagement.principal_subject_id !== principalSubjectId || ['REJECTED','REVOKED','EXPIRED','SUPERSEDED'].includes(engagement.status)) {
+      return reply(res, 409, { success: false, error: 'ACTIVE_COMMERCIAL_ENGAGEMENT_REQUIRED' });
+    }
+    const { data: existing, error: existingError } = await admin.from('mission_payment_declarations')
+      .select('id,declaration_status,version').eq('submission_idempotency_key', idempotencyKey).maybeSingle();
+    if (existingError) throw existingError;
+    if (existing) return reply(res, 200, { success: true, replayed: true, declaration: existing });
+
+    const { data: partyRoles, error: partyError } = await admin.from('mission_party_roles')
+      .select('subject_id,party_role').eq('mission_id', missionId);
+    if (partyError) throw partyError;
+    const roles = new Map((partyRoles || []).map(item => [item.subject_id, item.party_role]));
+    if (!['PRINCIPAL','PAYER'].includes(String(roles.get(expectedPayerSubjectId) || '')) ||
+        !['PRINCIPAL','PAYER','BROKER'].includes(String(roles.get(expectedRemitterSubjectId) || ''))) {
+      return reply(res, 409, { success: false, error: 'PAYER_AND_REMITTER_PARTY_ROLES_REQUIRED' });
+    }
+    const expectedRecipientSubjectId = String(body.expected_recipient_subject_id || '').trim() || null;
+    if (expectedRecipientSubjectId && !roles.has(expectedRecipientSubjectId)) {
+      return reply(res, 409, { success: false, error: 'EXPECTED_RECIPIENT_PARTY_REQUIRED' });
+    }
+    const { data: declaration, error } = await admin.from('mission_payment_declarations').insert({
+      mission_id: missionId,
+      engagement_id: engagementId,
+      principal_subject_id: principalSubjectId,
+      expected_payer_subject_id: expectedPayerSubjectId,
+      expected_remitter_subject_id: expectedRemitterSubjectId,
+      expected_recipient_subject_id: expectedRecipientSubjectId,
+      funding_method: fundingMethod,
+      payer_relationship: String(body.payer_relationship || '').slice(0, 240) || null,
+      third_party_reason: thirdPartyReason.slice(0, 1000) || null,
+      collection_channel: collectionChannel || null,
+      expected_amount: amount,
+      currency_code: currency,
+      declaration_status: 'DECLARED',
+      submission_idempotency_key: idempotencyKey,
+      declared_by_auth_user_id: actor.authUserId,
+      declaration_snapshot: { funding_method: fundingMethod, currency_code: currency, collection_channel: collectionChannel || null, payer_relationship: String(body.payer_relationship || '').slice(0, 240) },
+    }).select('id,declaration_status,version,expected_amount,currency_code,created_at').single();
+    if (error) throw error;
+    return reply(res, 201, { success: true, declaration, principal_confirmation_required: true, next_action: 'PRINCIPAL_PAYMENT_DECLARATION_CONFIRMATION' });
+  } catch (error) {
+    console.error('[Mission Integrity] Payment declaration failed', error);
+    return reply(res, 503, { success: false, error: 'PAYMENT_DECLARATION_FAILED' });
+  }
+});
+
+verificationRouter.post('/missions/:missionId/payment-evidence', handleRequiredSingleFileUpload, async (req: VerificationRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const actor = req.brokerActor;
+  const missionId = String(req.params.missionId || '').trim();
+  if (!admin || !actor) return reply(res, 503, { success: false, error: 'PAYMENT_EVIDENCE_SERVICE_UNAVAILABLE' });
+  const file = validateIntegrityUpload(req, res);
+  if (!file) return;
+  const idempotencyKey = integrityIdempotencyKey(req, actor.brokerId, missionId);
+  if (!idempotencyKey) return reply(res, 400, { success: false, error: 'IDEMPOTENCY_KEY_REQUIRED' });
+  const declarationId = String(req.body?.declaration_id || '').trim();
+  const payerSubjectId = String(req.body?.payer_subject_id || '').trim();
+  const transactionReference = String(req.body?.external_transaction_reference || '').trim();
+  const amount = Number(req.body?.amount);
+  const currency = String(req.body?.currency_code || '').trim().toUpperCase();
+  const transactionAt = String(req.body?.transaction_at || '').trim();
+  if (!declarationId || !payerSubjectId || !transactionReference || !Number.isFinite(amount) || amount <= 0 ||
+      !['USD','NGN'].includes(currency) || !transactionAt || !Number.isFinite(new Date(transactionAt).getTime())) {
+    return reply(res, 400, { success: false, error: 'PAYMENT_EVIDENCE_INPUT_INVALID' });
+  }
+  try {
+    const { data: mission, error: missionError } = await admin.from('missions').select('id,broker_id').eq('id', missionId).maybeSingle();
+    if (missionError) throw missionError;
+    if (!mission || mission.broker_id !== actor.brokerId) return reply(res, 404, { success: false, error: 'MISSION_NOT_FOUND' });
+    const { data: declaration, error: declarationError } = await admin.from('mission_payment_declarations')
+      .select('id,expected_payer_subject_id,expected_remitter_subject_id,expected_amount,currency_code,expected_recipient_subject_id')
+      .eq('id', declarationId).eq('mission_id', missionId).maybeSingle();
+    if (declarationError) throw declarationError;
+    if (!declaration) return reply(res, 404, { success: false, error: 'PAYMENT_DECLARATION_NOT_FOUND' });
+    const { data: existing, error: existingError } = await admin.from('mission_payment_evidence')
+      .select('id,verification_status,transaction_status').eq('submission_idempotency_key', idempotencyKey).maybeSingle();
+    if (existingError) throw existingError;
+    if (existing) return reply(res, 200, { success: true, replayed: true, evidence: existing });
+
+    const fileHash = createHash('sha256').update(file.buffer).digest('hex');
+    const storageKey = 'mission-integrity/' + missionId + '/payments/' + randomUUID();
+    if (!await uploadPrivateObject(storageKey, file.buffer, file.mimetype)) {
+      return reply(res, 503, { success: false, error: 'PAYMENT_EVIDENCE_STORAGE_FAILED' });
+    }
+    const mismatch = payerSubjectId !== String(declaration.expected_remitter_subject_id || declaration.expected_payer_subject_id) ||
+      currency !== String(declaration.currency_code).toUpperCase() ||
+      (declaration.expected_amount != null && Math.abs(amount - Number(declaration.expected_amount)) > 0.01);
+    const { data: evidence, error } = await admin.from('mission_payment_evidence').insert({
+      mission_id: missionId,
+      declaration_id: declarationId,
+      payer_subject_id: payerSubjectId,
+      funding_source_subject_id: declaration.expected_payer_subject_id,
+      recipient_subject_id: declaration.expected_recipient_subject_id,
+      source_type: 'BROKER_SUBMITTED',
+      external_transaction_reference: transactionReference.slice(0, 180),
+      amount,
+      currency_code: currency,
+      transaction_status: 'UNVERIFIED',
+      transaction_at: new Date(transactionAt).toISOString(),
+      evidence_storage_provider: 'supabase-private:' + getSupabaseBucket(),
+      evidence_storage_key: storageKey,
+      evidence_sha256: fileHash,
+      verification_status: mismatch ? 'EXCEPTION' : 'PENDING',
+      verification_metadata: { submitted_by_actor: actor.teamMemberId || actor.authUserId, declared_payer_match: !mismatch, independent_confirmation: false },
+      submission_idempotency_key: idempotencyKey,
+    }).select('id,verification_status,transaction_status,amount,currency_code,created_at').single();
+    if (error) throw error;
+    return reply(res, 201, { success: true, evidence, independent_provider_or_bank_verification_required: true });
+  } catch (error) {
+    console.error('[Mission Integrity] Payment evidence submission failed', error);
+    return reply(res, 503, { success: false, error: 'PAYMENT_EVIDENCE_SUBMISSION_FAILED' });
+  }
 });
