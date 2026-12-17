@@ -1527,7 +1527,7 @@ missionIntegrityRouter.get('/missions/:missionId/assessment', requireIccMissionR
   if (missionError) return sendError(res,503,'MISSION_LOOKUP_FAILED','Mission could not be loaded.',req.requestId);
   if (!mission) return sendError(res,404,'MISSION_NOT_FOUND','Mission was not found.',req.requestId);
   const { data: assessment, error: assessmentError } = await client.from('mission_integrity_assessments')
-    .select('mission_id,identity_status,commercial_status,payment_status,aml_status,mcf_status,flight_status,overall_status,risk_level,blocked_actions,decision_reasons,ruleset_version,state_version,last_evaluated_at,assessment_dirty')
+    .select('mission_id,identity_status,commercial_status,payment_status,aml_status,mcf_status,flight_status,overall_status,decision_code,decision_summary,risk_level,blocked_actions,decision_reasons,ruleset_version,state_version,last_evaluated_at,assessment_dirty')
     .eq('mission_id',missionId).maybeSingle();
   if (assessmentError) return sendError(res,503,'MISSION_INTEGRITY_LOOKUP_FAILED','Mission Integrity assessment could not be loaded.',req.requestId);
   if (!assessment) return sendSuccess(res,200,{mission_id:missionId,assessment:null,assessment_required:true},req.requestId);
@@ -1535,9 +1535,9 @@ missionIntegrityRouter.get('/missions/:missionId/assessment', requireIccMissionR
     !Boolean(req.iccStaff?.permissions.includes('MISSION_INTEGRITY_READ_ALL'));
   const assignedOnly = Boolean(req.iccStaff?.permissions.includes('MISSION_INTEGRITY_READ_ASSIGNED'));
   const safeAssessment = financialOnly
-    ? { mission_id:assessment.mission_id,payment_status:assessment.payment_status,mcf_status:assessment.mcf_status,overall_status:assessment.overall_status,risk_level:assessment.risk_level,blocked_actions:assessment.blocked_actions.filter((action:string)=>['PROVIDER_SETTLEMENT','REFUND_DISBURSEMENT','BENEFICIARY_CHANGE'].includes(action)),ruleset_version:assessment.ruleset_version,state_version:assessment.state_version,last_evaluated_at:assessment.last_evaluated_at,assessment_dirty:assessment.assessment_dirty }
+    ? { mission_id:assessment.mission_id,payment_status:assessment.payment_status,mcf_status:assessment.mcf_status,overall_status:assessment.overall_status,decision_code:assessment.decision_code,decision_summary:assessment.decision_summary,risk_level:assessment.risk_level,blocked_actions:assessment.blocked_actions.filter((action:string)=>['PROVIDER_SETTLEMENT','REFUND_DISBURSEMENT','BENEFICIARY_CHANGE'].includes(action)),ruleset_version:assessment.ruleset_version,state_version:assessment.state_version,last_evaluated_at:assessment.last_evaluated_at,assessment_dirty:assessment.assessment_dirty }
     : assignedOnly
-      ? { mission_id:assessment.mission_id,identity_status:assessment.identity_status,commercial_status:assessment.commercial_status,payment_status:assessment.payment_status,flight_status:assessment.flight_status,overall_status:assessment.overall_status,blocked_actions:assessment.blocked_actions,ruleset_version:assessment.ruleset_version,state_version:assessment.state_version,last_evaluated_at:assessment.last_evaluated_at,assessment_dirty:assessment.assessment_dirty }
+      ? { mission_id:assessment.mission_id,identity_status:assessment.identity_status,commercial_status:assessment.commercial_status,payment_status:assessment.payment_status,flight_status:assessment.flight_status,overall_status:assessment.overall_status,decision_code:assessment.decision_code,decision_summary:assessment.decision_summary,blocked_actions:assessment.blocked_actions,ruleset_version:assessment.ruleset_version,state_version:assessment.state_version,last_evaluated_at:assessment.last_evaluated_at,assessment_dirty:assessment.assessment_dirty }
       : assessment;
   return sendSuccess(res,200,{mission_id:missionId,assessment:safeAssessment},req.requestId);
 });
