@@ -35,7 +35,7 @@ function doGet() {
     result: 'accepted',
     status: 'active',
     service: '15D Wings™ Mail Relay',
-    version: '3.1-direct',
+    version: '3.2-attachments',
     sender: CONFIG.FROM_ADDRESS
   });
 }
@@ -126,7 +126,8 @@ function doPost(e) {
       request_id: normalized.request_id,
       accepted_at: new Date().toISOString(),
       sender: options.from || activeUser || CONFIG.FROM_ADDRESS,
-      transport: sentVia
+      transport: sentVia,
+      attachments_attached: normalized.attachments.length > 0
     };
     cache.put(idemKey, JSON.stringify(result), 21600);
     lock.releaseLock();
