@@ -4,6 +4,7 @@ import { sendError, sendSuccess } from '../auth.ts';
 
 import { getSupabaseAdmin } from '../services/supabase.ts';
 import { chunkRecipients, sendEmptyLegDistributionEmail } from '../services/emptyLegMailer.ts';
+import { sendMtlegEventEmail } from '../services/mtlegMail.ts';
 
 export const iccEmptyLegsRouter = Router();
 
@@ -59,6 +60,180 @@ async function collectRecipients(admin: NonNullable<ReturnType<typeof getSupabas
   }
   return { recipients, sourceCounts };
 }
+
+
+async function getIccInventory(admin: NonNullable<ReturnType<typeof getSupabaseAdmin>>, inventoryId: string, staff: NonNullable<AuthenticatedRequest['iccGovernance']>) {
+  const { data: inventory, error } = await admin.from('empty_leg_inventory')
+    .select('id,public_reference,organisation_id,operator_id,departure_icao,arrival_icao,aircraft_type,aircraft_registration,departure_window_start,departure_window_end,operator_net_amount,fifteen_d_fee_amount,customer_amount,currency_code,expires_at,status,operator_confirmed_at,aircraft_authorization_id,region_id')
+    .eq('id', inventoryId).maybeSingle();
+  if (error) throw error;
+  if (!inventory) throw new Error('MTLEG_INVENTORY_NOT_FOUND');
+  const { data: permitted, error: permissionError } = await admin.rpc('icc_user_has_permission', {
+    p_user_id: staff.authUserId,
+    p_permission_code: 'empty_leg.manage',
+    p_region_id: inventory.region_id,
+  });
+  if (permissionError || permitted !== true) throw new Error('MTLEG_REGION_PERMISSION_REQUIRED');
+  return inventory;
+}
+
+iccEmptyLegsRouter.post('/:inventoryId/verify', async (req: AuthenticatedRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const staff = req.iccGovernance;
+  const inventoryId = String(req.params.inventoryId || '').trim();
+  if (!admin || !staff) return sendError(res, 503, 'MTLEG_VERIFICATION_UNAVAILABLE', 'ICC MTLEG verification is unavailable.', req.requestId);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(inventoryId)) {
+    return sendError(res, 400, 'MTLEG_INVENTORY_ID_INVALID', 'A valid MTLEG inventory ID is required.', req.requestId);
+  }
+
+  const decision = String(req.body?.decision || '').trim().toUpperCase();
+  const reason = String(req.body?.reason || '').trim().slice(0, 1200);
+  const evidenceRefs = Array.isArray(req.body?.evidence_refs)
+    ? req.body.evidence_refs.map((value: unknown) => String(value || '').trim()).filter(Boolean).slice(0, 20)
+    : [];
+  const checks = {
+    orm_identity_verified: req.body?.checks?.orm_identity_verified === true,
+    operator_eligibility_verified: req.body?.checks?.operator_eligibility_verified === true,
+    aircraft_authorisation_verified: req.body?.checks?.aircraft_authorisation_verified === true,
+    repositioning_evidence_reviewed: req.body?.checks?.repositioning_evidence_reviewed === true,
+    route_and_time_window_checked: req.body?.checks?.route_and_time_window_checked === true,
+    operator_confirmation_current: req.body?.checks?.operator_confirmation_current === true,
+    pricing_policy_checked: req.body?.checks?.pricing_policy_checked === true,
+    public_disclosure_checked: req.body?.checks?.public_disclosure_checked === true,
+  };
+
+  if (!['PASS', 'FAIL', 'REQUEST_INFORMATION'].includes(decision) || !reason ||
+      (decision === 'PASS' && (evidenceRefs.length === 0 || Object.values(checks).some(value => !value)))) {
+    return sendError(res, 400, 'MTLEG_VERIFICATION_INPUT_INVALID',
+      'Provide a decision and reason. PASS requires evidence references and every mandatory verification check.', req.requestId);
+  }
+
+  try {
+    const inventory = await getIccInventory(admin, inventoryId, staff);
+    if (new Date(inventory.expires_at).getTime() <= Date.now()) {
+      return sendError(res, 409, 'MTLEG_OPPORTUNITY_EXPIRED', 'Expired inventory cannot pass ICC verification.', req.requestId);
+    }
+    if (!inventory.operator_confirmed_at || !inventory.aircraft_authorization_id) {
+      return sendError(res, 409, 'MTLEG_OPERATOR_EVIDENCE_INCOMPLETE', 'Operator confirmation and aircraft authorisation must be attached before ICC verification.', req.requestId);
+    }
+
+    if (decision === 'PASS') {
+      if (inventory.status === 'SUBMITTED') {
+        const start = await admin.rpc('icc_transition_empty_leg', {
+          p_inventory_id: inventoryId, p_to_status: 'VALIDATING', p_actor_user_id: staff.authUserId,
+          p_reason: 'ICC began evidence verification for MTLEG inventory.',
+          p_idempotency_key: 'mtleg-verify-start:' + inventoryId,
+          p_payload: { event_type: 'MTLEG_OFFER_VERIFICATION', decision, icc_code: staff.iccCode },
+        });
+        if (start.error) throw start.error;
+      }
+      const { data: current, error: currentError } = await admin.from('empty_leg_inventory')
+        .select('status').eq('id', inventoryId).single();
+      if (currentError) throw currentError;
+      if (current.status === 'VALIDATING') {
+        const validated = await admin.rpc('icc_transition_empty_leg', {
+          p_inventory_id: inventoryId, p_to_status: 'VALIDATED', p_actor_user_id: staff.authUserId,
+          p_reason: 'ICC passed the mandatory MTLEG evidence verification checklist.',
+          p_idempotency_key: 'mtleg-validated:' + inventoryId,
+          p_payload: { event_type: 'MTLEG_OFFER_VERIFICATION', decision, icc_code: staff.iccCode },
+        });
+        if (validated.error) throw validated.error;
+      } else if (current.status !== 'VALIDATED') {
+        return sendError(res, 409, 'MTLEG_VERIFICATION_STATE_INVALID', 'Only submitted or validating MTLEG inventory can pass verification.', req.requestId, { current_status: current.status });
+      }
+    } else if (decision === 'FAIL') {
+      if (!['SUBMITTED', 'VALIDATING', 'COMMERCIAL_REVIEW'].includes(inventory.status)) {
+        return sendError(res, 409, 'MTLEG_VERIFICATION_STATE_INVALID', 'This MTLEG record cannot be rejected from its current state.', req.requestId, { current_status: inventory.status });
+      }
+      const rejected = await admin.rpc('icc_transition_empty_leg', {
+        p_inventory_id: inventoryId, p_to_status: 'REJECTED', p_actor_user_id: staff.authUserId,
+        p_reason: reason, p_idempotency_key: 'mtleg-rejected:' + inventoryId,
+        p_payload: { event_type: 'MTLEG_OFFER_VERIFICATION', decision, icc_code: staff.iccCode },
+      });
+      if (rejected.error) throw rejected.error;
+    }
+
+    const { error: eventError } = await admin.from('empty_leg_events').insert({
+      inventory_id: inventoryId, event_type: 'MTLEG_OFFER_VERIFICATION',
+      previous_status: inventory.status, new_status: decision === 'PASS' ? 'VALIDATED' : inventory.status,
+      actor_type: 'ICC', actor_id: staff.authUserId, reason,
+      idempotency_key: 'mtleg-offer-verification:' + inventoryId + ':' + decision,
+      payload: { decision, checks, evidence_refs: evidenceRefs, icc_code: staff.iccCode, authority_code: staff.authorityCode, reviewed_at: new Date().toISOString() },
+    });
+    if (eventError && !String(eventError.message).toLowerCase().includes('duplicate')) throw eventError;
+
+    const { data: org } = await admin.from('organisations').select('business_email,legal_name').eq('id', inventory.organisation_id).maybeSingle();
+    if (org?.business_email) {
+      await sendMtlegEventEmail({
+        to: org.business_email, subject: '15D Wings™ | MTLEG ICC verification ' + decision.toLowerCase(),
+        heading: decision === 'PASS' ? 'Your MTLEG opportunity passed ICC verification.' :
+          decision === 'FAIL' ? 'Your MTLEG opportunity did not pass ICC verification.' : 'ICC requires additional MTLEG information.',
+        summary: reason, reference: String(inventory.public_reference),
+        actionUrl: String(process.env.APP_URL || '').trim() || null,
+        actionLabel: 'OPEN OPERATOR WORKSPACE', eventType: 'MTLEG_OFFER_VERIFICATION',
+      });
+    }
+    return sendSuccess(res, 200, { inventory_id: inventoryId, decision, resulting_status: decision === 'PASS' ? 'VALIDATED' : inventory.status }, req.requestId);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'MTLEG verification failed.';
+    const code = message === 'MTLEG_INVENTORY_NOT_FOUND' ? 'MTLEG_INVENTORY_NOT_FOUND' :
+      message === 'MTLEG_REGION_PERMISSION_REQUIRED' ? 'MTLEG_REGION_PERMISSION_REQUIRED' : 'MTLEG_VERIFICATION_FAILED';
+    return sendError(res, code === 'MTLEG_INVENTORY_NOT_FOUND' ? 404 : code === 'MTLEG_REGION_PERMISSION_REQUIRED' ? 403 : 409,
+      code, code === 'MTLEG_INVENTORY_NOT_FOUND' ? 'The MTLEG opportunity was not found.' :
+      code === 'MTLEG_REGION_PERMISSION_REQUIRED' ? 'Your ICC identity does not have authority for this MTLEG region.' :
+      'ICC verification could not be completed. ' + message.slice(0, 180), req.requestId);
+  }
+});
+
+iccEmptyLegsRouter.post('/:inventoryId/approve', async (req: AuthenticatedRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const staff = req.iccGovernance;
+  const inventoryId = String(req.params.inventoryId || '').trim();
+  if (!admin || !staff) return sendError(res, 503, 'MTLEG_APPROVAL_UNAVAILABLE', 'ICC MTLEG approval is unavailable.', req.requestId);
+  const reason = String(req.body?.reason || '').trim().slice(0, 1200);
+  if (!reason) return sendError(res, 400, 'MTLEG_APPROVAL_REASON_REQUIRED', 'A reason is required for commercial approval.', req.requestId);
+  try {
+    const inventory = await getIccInventory(admin, inventoryId, staff);
+    if (inventory.status !== 'VALIDATED' && inventory.status !== 'COMMERCIAL_REVIEW') {
+      return sendError(res, 409, 'MTLEG_NOT_VALIDATED', 'Only ICC-validated MTLEG inventory can enter commercial approval.', req.requestId, { current_status: inventory.status });
+    }
+    if (inventory.status === 'VALIDATED') {
+      const review = await admin.rpc('icc_transition_empty_leg', {
+        p_inventory_id: inventoryId, p_to_status: 'COMMERCIAL_REVIEW', p_actor_user_id: staff.authUserId,
+        p_reason: 'ICC opened MTLEG commercial review.', p_idempotency_key: 'mtleg-commercial-review:' + inventoryId,
+        p_payload: { icc_code: staff.iccCode, authority_code: staff.authorityCode },
+      });
+      if (review.error) throw review.error;
+    }
+    const approved = await admin.rpc('icc_transition_empty_leg', {
+      p_inventory_id: inventoryId, p_to_status: 'APPROVED', p_actor_user_id: staff.authUserId,
+      p_reason: reason, p_idempotency_key: 'mtleg-approved:' + inventoryId,
+      p_payload: { event_type: 'MTLEG_INVENTORY_APPROVED', icc_code: staff.iccCode, authority_code: staff.authorityCode },
+    });
+    if (approved.error) throw approved.error;
+    await admin.from('empty_leg_events').insert({
+      inventory_id: inventoryId, event_type: 'MTLEG_INVENTORY_APPROVED',
+      previous_status: 'VALIDATED', new_status: 'APPROVED', actor_type: 'ICC', actor_id: staff.authUserId,
+      reason, idempotency_key: 'mtleg-inventory-approved:' + inventoryId,
+      payload: { icc_code: staff.iccCode, authority_code: staff.authorityCode, approved_at: new Date().toISOString() },
+    });
+    const { data: org } = await admin.from('organisations').select('business_email').eq('id', inventory.organisation_id).maybeSingle();
+    if (org?.business_email) {
+      await sendMtlegEventEmail({
+        to: org.business_email, subject: '15D Wings™ | MTLEG opportunity approved',
+        heading: 'Your MTLEG opportunity has been approved for publication.',
+        summary: 'ICC has approved the opportunity commercially. It is not yet public; publication and distribution are the next controlled step.',
+        reference: String(inventory.public_reference), actionUrl: String(process.env.APP_URL || '').trim() || null,
+        actionLabel: 'OPEN OPERATOR WORKSPACE', eventType: 'MTLEG_INVENTORY_APPROVED',
+      });
+    }
+    return sendSuccess(res, 200, { inventory_id: inventoryId, status: 'APPROVED' }, req.requestId);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'MTLEG approval failed.';
+    return sendError(res, 409, 'MTLEG_APPROVAL_FAILED', 'Commercial approval could not be completed. ' + message.slice(0, 180), req.requestId);
+  }
+});
+
 
 iccEmptyLegsRouter.post(
   '/:inventoryId/publish',
