@@ -107,6 +107,12 @@ describe('core identity proof decision', () => {
     expect(resolveCoreIdentityOutcome('PERSON', passed, Date.now(), 'REJECTED')).toBe('REJECTED');
     expect(resolveCoreIdentityOutcome('PERSON', passed, Date.now(), 'EXCEPTION')).toBe('EXCEPTION');
   });
+
+  test('a passed provider case cannot bypass a mission party role that remains pending', () => {
+    const passed=[{ capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS' }];
+    expect(resolveCoreIdentityOutcome('PERSON', passed, Date.now(), 'PENDING')).toBe('PENDING');
+    expect(resolveCoreIdentityOutcome('PERSON', passed, Date.now(), 'VERIFIED')).toBe('VERIFIED');
+  });
 });
 
 describe('payer account ownership decision', () => {
