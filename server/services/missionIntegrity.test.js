@@ -16,15 +16,29 @@ describe('AML transaction integrity decision', () => {
     )).toBe('EXCEPTION');
   });
 
-  test('requires both immutable observation and review to be cleared', () => {
+  test('allows a documented review to clear an immutable OBSERVED transaction without rewriting it', () => {
     expect(resolveAmlTransactionOutcome(
       { status: 'OBSERVED' },
       { status: 'CLEARED', risk_level: 'LOW' },
-    )).toBe('PENDING');
-    expect(resolveAmlTransactionOutcome(
-      { status: 'CLEARED' },
-      { status: 'CLEARED', risk_level: 'LOW' },
     )).toBe('VERIFIED');
+  });
+
+  test('allows a documented review to resolve REVIEW_REQUIRED but not ESCALATED', () => {
+    expect(resolveAmlTransactionOutcome(
+      { status: 'REVIEW_REQUIRED' },
+      { status: 'CLEARED', risk_level: 'MEDIUM' },
+    )).toBe('VERIFIED');
+    expect(resolveAmlTransactionOutcome(
+      { status: 'ESCALATED' },
+      { status: 'CLEARED', risk_level: 'MEDIUM' },
+    )).toBe('EXCEPTION');
+  });
+
+  test('requires an explicit assessed risk level before a review can clear a transaction', () => {
+    expect(resolveAmlTransactionOutcome(
+      { status: 'OBSERVED' },
+      { status: 'CLEARED', risk_level: 'UNASSESSED' },
+    )).toBe('PENDING');
   });
 
   test('holds when either the observation or reviewer disposition is missing', () => {
