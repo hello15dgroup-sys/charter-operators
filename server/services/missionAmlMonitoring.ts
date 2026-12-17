@@ -256,7 +256,8 @@ export async function runMissionAmlScreenings(
             resultHash:null,expiresAt:null,actorType:'PROVIDER_API',actorId:'DOJAH_AML_V2',
           });
         }
-        outcomes.push({subject_id:subject.id,status:'PROVIDER_ERROR',error_code:providerResult.errorCode});
+        outcomes.push({subject_id:subject.id,status:'PROVIDER_ERROR',error_code:providerResult.errorCode,
+          cases:[...casesForSubject.entries()].map(([screening_type,item])=>({screening_type,case_id:item.id,status:'ERROR',screening_version:item.screening_version}))});
         continue;
       }
 
@@ -280,7 +281,8 @@ export async function runMissionAmlScreenings(
           expires_at:decision.expiresAt?.toISOString()||null,provider_reference:reference,provider_id:provider.id});
       }
       outcomes.push({subject_id:subject.id,status:'SCREENED',provider_reference:reference,
-        screening_types:needsProviderRun});
+        screening_types:needsProviderRun,
+        cases:[...casesForSubject.entries()].map(([screening_type,item])=>({screening_type,case_id:item.id,status:item.status,screening_version:item.screening_version}))});
     } else {
       outcomes.push({
         subject_id:subject.id,
