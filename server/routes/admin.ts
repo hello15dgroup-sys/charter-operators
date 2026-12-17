@@ -1542,6 +1542,34 @@ missionIntegrityRouter.get('/missions/:missionId/assessment', requireIccMissionR
   return sendSuccess(res,200,{mission_id:missionId,assessment:safeAssessment},req.requestId);
 });
 
+missionIntegrityRouter.get('/missions/:missionId/events', requireIccMissionRead, async (req: AuthenticatedRequest, res: Response) => {
+  const client = getSupabaseAdmin();
+  if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
+  const missionId = String(req.params.missionId || '').trim();
+  const { data: mission, error: missionError } = await client.from('missions')
+    .select('id').eq('id',missionId).maybeSingle();
+  if (missionError) return sendError(res,503,'MISSION_LOOKUP_FAILED','Mission could not be loaded.',req.requestId);
+  if (!mission) return sendError(res,404,'MISSION_NOT_FOUND','Mission was not found.',req.requestId);
+  const { data: events, error } = await client.from('mission_integrity_events')
+    .select('id,domain,event_type,previous_status,new_status,actor_type,reason_code,created_at,event_payload')
+    .eq('mission_id',missionId).order('created_at',{ascending:false}).limit(200);
+  if (error) return sendError(res,503,'MISSION_INTEGRITY_EVENTS_LOOKUP_FAILED','Mission Integrity history could not be loaded.',req.requestId);
+  const staff = req.iccStaff;
+  const financialOnly = Boolean(staff?.permissions.includes('MISSION_INTEGRITY_READ_FINANCIAL')) &&
+    !Boolean(staff?.permissions.includes('MISSION_INTEGRITY_READ_ALL'));
+  const assignedOnly = Boolean(staff?.permissions.includes('MISSION_INTEGRITY_READ_ASSIGNED'));
+  const visibleEvents = (events || []).filter((event:any) => {
+    if (financialOnly) return ['PAYMENT','MCF'].includes(String(event.domain));
+    if (assignedOnly) return ['COMMERCIAL','FLIGHT'].includes(String(event.domain));
+    return true;
+  }).map((event:any) => ({
+    id:event.id,domain:event.domain,event_type:event.event_type,
+    previous_status:event.previous_status,new_status:event.new_status,
+    actor_type:event.actor_type,reason_code:event.reason_code,created_at:event.created_at,
+  }));
+  return sendSuccess(res,200,{mission_id:missionId,items:visibleEvents},req.requestId);
+});
+
 missionIntegrityRouter.post('/missions/:missionId/assess', requireIccPermission('MISSION_INTEGRITY_ASSESS'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
   if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
