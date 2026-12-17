@@ -96,12 +96,9 @@ begin
     from latest l
     join public.missions m on m.id=l.mission_id
     where m.status::text not in ('COMPLETED','CANCELLED','REJECTED','CLOSED','ARCHIVED')
-      and (
-        (l.status='CLEAR' and l.expires_at is not null and l.expires_at<=now())
-        or
-        (l.status='PENDING' and l.provider_id is not null and l.provider_reference is not null
-          and l.updated_at<=now()-interval '15 minutes')
-      )
+      and l.status='CLEAR'
+      and l.expires_at is not null
+      and l.expires_at<=now()
   )
   select d.mission_id
   from due d
