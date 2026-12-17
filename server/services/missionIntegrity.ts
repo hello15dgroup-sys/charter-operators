@@ -14,7 +14,10 @@ export function resolveCoreIdentityOutcome(
     created_at?: string | null;
   }>,
   nowMs = Date.now(),
+  partyStatus?: string | null,
 ): DomainStatus {
+  if (partyStatus === 'REVOKED' || partyStatus === 'REJECTED') return 'REJECTED';
+  if (partyStatus === 'EXCEPTION') return 'EXCEPTION';
   const requiredCapability=subjectKind==='LEGAL_ENTITY'
     ? 'BUSINESS_VERIFICATION'
     : 'IDENTITY_DOCUMENT_VERIFICATION';
@@ -130,7 +133,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   let identity:DomainStatus='NOT_STARTED';
   if(parties.length){
     const checks=parties.map(p=>resolveCoreIdentityOutcome(subjectKindById.get(p.subject_id),
-      cases.filter(item=>item.subject_id===p.subject_id)));
+      cases.filter(item=>item.subject_id===p.subject_id),Date.now(),p.verification_status));
     identity=checks.includes('REJECTED')?'REJECTED':checks.includes('EXCEPTION')?'EXCEPTION':checks.every(x=>x==='VERIFIED')?'VERIFIED':'PENDING';
   }
 
