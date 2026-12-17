@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import './comms.css';
 import { ArrowLeft, Camera, CameraOff, FileText, Maximize2, Mic, MicOff, MonitorUp, Paperclip, Phone, PhoneOff, Send, Video, X } from 'lucide-react';
 
 type Props = {
