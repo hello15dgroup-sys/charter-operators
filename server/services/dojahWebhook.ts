@@ -32,12 +32,14 @@ export function normalizeDojahKycPayload(payload:unknown):DojahDecision|null {
   const verificationStatus=String(root.verification_status||'').trim().toLowerCase();
   const topLevelPassed=typeof root.status==='boolean'?root.status:null;
   const data=asRecord(root.data);
-  const steps=Object.entries(data||{}).map(([key,value])=>{
+  const stepMap=new Map<string,{code:string;status:'PASS'|'FAIL'|'REFER';passed:boolean|null}>();
+  for(const [key,value] of Object.entries(data||{})){
     const item=asRecord(value);
     const passed=typeof item?.status==='boolean'?item.status:null;
     const code=key.toUpperCase().replace(/[^A-Z0-9_]/g,'_').slice(0,80)||'UNKNOWN_STEP';
-    return {code,status:passed===true?'PASS' as const:passed===false?'FAIL' as const:'REFER' as const,passed};
-  });
+    stepMap.set(code,{code,status:passed===true?'PASS':passed===false?'FAIL':'REFER',passed});
+  }
+  const steps=[...stepMap.values()];
   if(verificationStatus==='ongoing'){
     return {status:'IN_PROGRESS',decision:null,decisionCode:'DOJAH_ONGOING',verificationStatus,topLevelPassed,steps};
   }
