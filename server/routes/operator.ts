@@ -2301,11 +2301,18 @@ operatorRouter.get('/sle', async (req: AuthenticatedRequest, res) => {
     return;
   }
   const { data: acceptance, error: acceptanceError } = await client.from('operator_sle_acceptances')
-    .select('id,signer_name,signer_title,signer_email,notification_cc,agreement_version,agreement_sha256,signature_method,accepted_at,mail_dispatched,mail_error,signed_document_storage_path')
+    .select('id,signer_name,signer_title,signer_email,notification_cc,agreement_version,agreement_sha256,signature_method,accepted_at,signed_document_storage_path')
     .eq('operator_id', auth.ormOperatorUuid).eq('agreement_version', version.version).eq('status', 'ACCEPTED').maybeSingle();
   if (acceptanceError) {
     sendError(res, 503, 'SLE_UNAVAILABLE', 'Your SLE acceptance status could not be loaded.', req.requestId);
     return;
+  }
+  let delivery: { mail_dispatched: boolean; mail_error: string | null } | null = null;
+  if (acceptance) {
+    const { data: deliveryEvent } = await client.from('operator_sle_delivery_events')
+      .select('mail_dispatched,mail_error').eq('acceptance_id', acceptance.id)
+      .order('created_at', { ascending: false }).limit(1).maybeSingle();
+    if (deliveryEvent) delivery = { mail_dispatched: Boolean(deliveryEvent.mail_dispatched), mail_error: deliveryEvent.mail_error ? String(deliveryEvent.mail_error) : null };
   }
   let signedDocumentUrl: string | null = null;
   if (acceptance && acceptance.signed_document_storage_path) {
@@ -2324,7 +2331,7 @@ operatorRouter.get('/sle', async (req: AuthenticatedRequest, res) => {
       signer_email: acceptance.signer_email, notification_cc: acceptance.notification_cc || [],
       agreement_version: acceptance.agreement_version, agreement_sha256: acceptance.agreement_sha256,
       signature_method: acceptance.signature_method, accepted_at: acceptance.accepted_at,
-      mail_dispatched: acceptance.mail_dispatched, mail_error: acceptance.mail_error,
+      mail_dispatched: Boolean(delivery?.mail_dispatched), mail_error: delivery?.mail_error || null,
       signed_document_url: signedDocumentUrl,
     } : null,
     current_user_name: user?.full_name || '', current_user_email: user?.email || '',
@@ -2453,13 +2460,23 @@ operatorRouter.post('/sle/accept', async (req: AuthenticatedRequest, res) => {
     metadata: { request_id: 'sle_' + agreementId.replace(/-/g, ''), organisation_id: auth.organisationId, agreement_version: version.version },
     attachments: [{ filename: '15D-Wings-Operator-SLE-' + version.version + '.html', mime_type: 'text/html', content_base64: signedHtmlBytes.toString('base64') }],
   });
-  await client.from('operator_sle_acceptances').update({ mail_dispatched: mail.dispatched, mail_error: mail.dispatched ? null : String(mail.reason || 'Mail dispatch not confirmed').slice(0, 500) }).eq('id', agreementId);
+  const deliveryError = mail.dispatched ? null : String(mail.reason || 'Mail dispatch not confirmed').slice(0, 500);
+  const { error: deliveryRecordError } = await client.from('operator_sle_delivery_events').insert({
+    acceptance_id: agreementId,
+    mail_dispatched: mail.dispatched,
+    mail_error: deliveryError,
+    relay_reference: 'sle_' + agreementId.replace(/-/g, ''),
+  });
   const { data: signed } = await client.storage.from(OPERATOR_SLE_BUCKET)
     .createSignedUrl(signedHtmlPath, 3600, { download: '15D-Wings-Operator-SLE-' + version.version + '.html' });
   sendSuccess(res, 201, {
     status: 'ACCEPTED', acceptance_id: agreementId, accepted_at: acceptedAt,
     signed_document_url: signed?.signedUrl || null, mail_dispatched: mail.dispatched,
-    mail_notice: mail.dispatched ? 'Signed SLE emailed to the signatory, nominated CC recipients and ICC.' : 'Agreement recorded; email dispatch was not confirmed: ' + (mail.reason || 'unknown mail error') + '. Download your signed copy from Compliance.',
+    mail_notice: deliveryRecordError
+      ? 'The signed agreement is recorded. Email delivery status could not be logged; please use the Compliance download if no copy arrives.'
+      : mail.dispatched
+        ? 'Signed SLE emailed to the signatory, nominated CC recipients and ICC.'
+        : 'Agreement recorded; email dispatch was not confirmed: ' + (mail.reason || 'unknown mail error') + '. Download your signed copy from Compliance.',
   }, req.requestId);
 });
 
