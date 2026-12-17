@@ -3,6 +3,7 @@ import {
   buildDojahAmlRequest,
   normalizeDojahAmlResponse,
   resolveDojahAmlCategoryOutcome,
+  runDojahAmlScreening,
 } from './dojahAml.ts';
 import { deduplicateAmlScreeningParties } from './missionAmlMonitoring.ts';
 
@@ -43,6 +44,21 @@ describe('Dojah AML v2 request mapping',()=>{
     expect(request.properties).toEqual({
       names:'Example Aviation Ltd',country_of_incorporation:['NG'],
     });
+  });
+});
+
+describe('Dojah AML transport safety',()=>{
+  test('rejects non-HTTPS or credential-bearing endpoint URLs before making a request',async()=>{
+    const subject={id:'subject-1',subjectKind:'PERSON',canonicalName:'Jane Doe'};
+    expect(await runDojahAmlScreening({
+      endpoint:'http://example.com/aml',appId:'app',apiKey:'secret',subject,uniqueReference:'15D-AML-1',
+    })).toEqual({ok:false,errorCode:'DOJAH_AML_ENDPOINT_MUST_BE_HTTPS'});
+    expect(await runDojahAmlScreening({
+      endpoint:'https://user:pass@example.com/aml',appId:'app',apiKey:'secret',subject,uniqueReference:'15D-AML-1',
+    })).toEqual({ok:false,errorCode:'DOJAH_AML_ENDPOINT_MUST_BE_HTTPS'});
+    expect(await runDojahAmlScreening({
+      endpoint:'not-a-url',appId:'app',apiKey:'secret',subject,uniqueReference:'15D-AML-1',
+    })).toEqual({ok:false,errorCode:'DOJAH_AML_ENDPOINT_INVALID'});
   });
 });
 
