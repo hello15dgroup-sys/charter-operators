@@ -72,7 +72,12 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
   const docRestrictions = onboarding.restrictions.filter((r) =>
     ['AVIATION', 'FLEET'].includes(r.domain) && r.code.startsWith('DOC_'),
   );
-  const operatorDocs = documents.filter((d) => d.data.scope !== 'fleet');
+  const operatorDocs = documents.filter((d) => d.data.scope === 'operator' && d.data.stakeholder_type === 'operator');
+  const coreCompanyRequirements = requirements.filter((req) =>
+    req.scope === 'operator' &&
+    req.requirement_level === 'MANDATORY' &&
+    ['AIR_OPERATOR_CERTIFICATE', 'OPERATIONS_SPECIFICATIONS', 'INSURANCE_CERTIFICATE'].includes(req.document_type),
+  );
   const urgentExpirations = expirations.filter((e) =>
     ['EXPIRED', 'WITHIN_24H', 'WITHIN_7D', 'WITHIN_30D'].includes(e.alert_tier),
   );
@@ -192,7 +197,6 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
                 <option value="AIR_OPERATOR_CERTIFICATE">Air Operator Certificate (AOC)</option>
                 <option value="OPERATIONS_SPECIFICATIONS">Operations Specifications</option>
                 <option value="INSURANCE_CERTIFICATE">Aviation Insurance Certificate</option>
-                <option value="DANGEROUS_GOODS_APPROVAL">Dangerous Goods Approval</option>
               </select>
               <input
                 value={newDocTitle}
@@ -289,8 +293,8 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
       <NeoCard className="space-y-3">
         <div className="text-xs text-white font-medium">Required certificates for approval</div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {requirements.map((req) => {
-            const matchingDoc = documents.find((d) => d.data.document_type === req.document_type);
+          {coreCompanyRequirements.map((req) => {
+            const matchingDoc = operatorDocs.find((d) => d.data.document_type === req.document_type);
             return (
               <NeoInset key={req.document_type} className="space-y-1.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
