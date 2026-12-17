@@ -49,10 +49,15 @@ export function resolveAmlTransactionOutcome(
   if (observation.status === 'CONFIRMED_SUSPICIOUS' ||
       review.status === 'CONFIRMED_SUSPICIOUS' ||
       review.risk_level === 'PROHIBITED') return 'REJECTED';
-  if (['ESCALATED','REVIEW_REQUIRED'].includes(String(observation.status || '')) ||
-      ['ESCALATED','REVIEW_REQUIRED'].includes(String(review.status || '')) ||
+  // The raw observation is append-only and normally remains OBSERVED forever.
+  // REVIEW_REQUIRED can be resolved by a documented reviewer disposition;
+  // ESCALATED requires a separate escalation-resolution workflow.
+  if (observation.status === 'ESCALATED' ||
+      review.status === 'ESCALATED' ||
+      review.status === 'REVIEW_REQUIRED' ||
       review.risk_level === 'HIGH') return 'EXCEPTION';
-  return observation.status === 'CLEARED' && review.status === 'CLEARED'
+  if (!['OBSERVED','REVIEW_REQUIRED'].includes(String(observation.status || ''))) return 'PENDING';
+  return review.status === 'CLEARED' && ['LOW','MEDIUM'].includes(String(review.risk_level || ''))
     ? 'VERIFIED'
     : 'PENDING';
 }
