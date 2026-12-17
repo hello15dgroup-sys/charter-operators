@@ -1684,10 +1684,89 @@ operatorRouter.post('/security/disable-mfa', async (req: AuthenticatedRequest, r
 // 3. ONBOARDING, DOCUMENTS, VERIFICATION, BASES, FLEET, PERSONNEL (§4–§5)
 // ============================================================================
 
-const onboardingHandler = (req: AuthenticatedRequest, res: Response) => {
+async function withAuthoritativeOperatorOii(
+  auth: { organisationId: string; ormOperatorUuid?: string | null },
+  summary: ReturnType<typeof computeReadinessAndEligibility>,
+) {
+  const operatorUuid = auth.ormOperatorUuid || null;
+  if (!operatorUuid) {
+    return {
+      ...summary,
+      orm_eligible: false,
+      orm_eligibility_status: 'NOT_ELIGIBLE',
+      orm_eligibility_note: 'A permanent ORM operator identity must be linked before the organisation can enter the Operator Rotational Matrix.',
+      requirements: {
+        ...summary.requirements,
+        integrity_threshold_met: false,
+        academic_assessment_passed: false,
+        orm_identity_linked: false,
+      },
+      oii_operator_summary: {
+        ...summary.oii_operator_summary,
+        integrity_status: 'UNASSESSED',
+        integrity_band: 'UNASSESSED',
+        score: null,
+        factors: {
+          ...summary.oii_operator_summary.factors,
+          academic_performance: 'IDENTITY_LINK_REQUIRED',
+        },
+      },
+    };
+  }
+
+  const client = getSupabaseAdmin();
+  if (!client) throw new Error('Authoritative OII database connection is unavailable.');
+  const [{ data: org, error: orgError }, { data: operator, error: operatorError }, { data: eligible, error: eligibilityError }] = await Promise.all([
+    client.from('organisations').select('orm_operator_id').eq('id', auth.organisationId).maybeSingle(),
+    client.from('operators').select('integrity_index,score_band,academic_score,academic_status,academic_completed_at,last_integrity_update').eq('id', operatorUuid).maybeSingle(),
+    client.rpc('operator_is_orm_eligible', { p_operator_id: operatorUuid }),
+  ]);
+  if (orgError || operatorError || eligibilityError) {
+    throw new Error('Authoritative operator standing could not be evaluated.');
+  }
+  if (!org || org.orm_operator_id !== operatorUuid || !operator) {
+    throw new Error('The organisation-to-ORM operator identity link could not be verified.');
+  }
+
+  const academicPassed = operator.academic_status === 'PASSED' && operator.academic_score !== null;
+  const actualScore = operator.integrity_index === null ? null : Number(operator.integrity_index);
+  const actualBand = String(operator.score_band || 'UNASSESSED');
+  const ormEligible = eligible === true;
+  return {
+    ...summary,
+    orm_eligible: ormEligible,
+    orm_eligibility_status: ormEligible ? 'ELIGIBLE' : 'NOT_ELIGIBLE',
+    orm_eligibility_note: !academicPassed
+      ? 'Complete and pass the Operator Academy assessment. It is a required verification gate for ORM consideration.'
+      : summary.orm_eligibility_note,
+    requirements: {
+      ...summary.requirements,
+      integrity_threshold_met: actualScore !== null && actualScore >= 60 && actualBand !== 'SUSPENDED',
+      academic_assessment_passed: academicPassed,
+      orm_identity_linked: true,
+    },
+    oii_operator_summary: {
+      ...summary.oii_operator_summary,
+      integrity_status: actualBand === 'SUSPENDED' ? 'SUSPENDED' : actualScore === null ? 'UNASSESSED' : 'ACTIVE',
+      integrity_band: actualBand,
+      score: actualScore,
+      last_evaluated_at: operator.last_integrity_update || summary.oii_operator_summary.last_evaluated_at,
+      factors: {
+        ...summary.oii_operator_summary.factors,
+        academic_performance: academicPassed ? `PASSED (${operator.academic_score}%)` : 'REQUIRED',
+      },
+    },
+  };
+}
+
+const onboardingHandler = async (req: AuthenticatedRequest, res: Response) => {
   const auth = req.auth!;
-  const summary = computeReadinessAndEligibility(auth.organisationId);
-  sendSuccess(res, 200, summary, req.requestId);
+  try {
+    const summary = await withAuthoritativeOperatorOii(auth, computeReadinessAndEligibility(auth.organisationId));
+    sendSuccess(res, 200, summary, req.requestId);
+  } catch (error) {
+    sendError(res, 503, 'OPERATOR_STANDING_UNAVAILABLE', error instanceof Error ? error.message : 'Operator standing is temporarily unavailable.', req.requestId);
+  }
 };
 
 operatorRouter.get('/onboarding', onboardingHandler);
@@ -2239,21 +2318,37 @@ operatorRouter.post('/academy/assessment/submit', async (req: AuthenticatedReque
 // 4. OII & ORM ELIGIBILITY (§6–§7.1)
 // ============================================================================
 
-operatorRouter.get('/integrity', (req: AuthenticatedRequest, res) => {
+operatorRouter.get('/integrity', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
-  const state = computeReadinessAndEligibility(auth.organisationId);
   const events = store.integrityEvents.filter((e) => e.organisation_id === auth.organisationId);
   const disputes = store.integrityDisputes.filter((d) => d.organisation_id === auth.organisationId);
-  sendSuccess(
-    res,
-    200,
-    {
+  try {
+    const state = await withAuthoritativeOperatorOii(auth, computeReadinessAndEligibility(auth.organisationId));
+    const operatorUuid = auth.ormOperatorUuid || null;
+    let academic: Record<string, unknown> = {};
+    if (operatorUuid) {
+      const client = getSupabaseAdmin();
+      const { data, error } = await client!.from('operators')
+        .select('academic_score,academic_status,academic_completed_at,academic_assessment_version')
+        .eq('id', operatorUuid).maybeSingle();
+      if (error || !data) throw new Error('Academy standing could not be loaded.');
+      academic = {
+        academic_score: data.academic_score,
+        academic_status: data.academic_status,
+        academic_completed_at: data.academic_completed_at,
+        academic_assessment_version: data.academic_assessment_version,
+      };
+    }
+    sendSuccess(res, 200, {
       ...state.oii_operator_summary,
+      ...academic,
+      orm_eligible: state.orm_eligible,
       events,
       disputes,
-    },
-    req.requestId,
-  );
+    }, req.requestId);
+  } catch (error) {
+    sendError(res, 503, 'OPERATOR_STANDING_UNAVAILABLE', error instanceof Error ? error.message : 'Operator standing is temporarily unavailable.', req.requestId);
+  }
 });
 
 operatorRouter.get('/integrity/history', (req: AuthenticatedRequest, res) => {
@@ -2293,21 +2388,21 @@ operatorRouter.post('/integrity/disputes', (req: AuthenticatedRequest, res) => {
   sendSuccess(res, 201, dispute, req.requestId);
 });
 
-operatorRouter.get('/eligibility', (req: AuthenticatedRequest, res) => {
-  const state = computeReadinessAndEligibility(req.auth!.organisationId);
-  sendSuccess(
-    res,
-    200,
-    {
+operatorRouter.get('/eligibility', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  try {
+    const state = await withAuthoritativeOperatorOii(auth, computeReadinessAndEligibility(auth.organisationId));
+    sendSuccess(res, 200, {
       orm_eligible: state.orm_eligible,
       eligibility_status: state.orm_eligibility_status,
       last_evaluated_at: state.oii_operator_summary.last_evaluated_at,
       requirements: state.requirements,
       note: state.orm_eligibility_note,
       restrictions: state.restrictions,
-    },
-    req.requestId,
-  );
+    }, req.requestId);
+  } catch (error) {
+    sendError(res, 503, 'OPERATOR_ELIGIBILITY_UNAVAILABLE', error instanceof Error ? error.message : 'Operator eligibility is temporarily unavailable.', req.requestId);
+  }
 });
 
 operatorRouter.get('/restrictions', (req: AuthenticatedRequest, res) => {
