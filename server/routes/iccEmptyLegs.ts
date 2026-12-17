@@ -4,7 +4,7 @@ import { sendError, sendSuccess } from '../auth.ts';
 
 import { getSupabaseAdmin } from '../services/supabase.ts';
 import { chunkRecipients, sendEmptyLegDistributionEmail } from '../services/emptyLegMailer.ts';
-import { sendMtlegEventEmail } from '../services/mtlegMail.ts';
+import { enqueueMtlegNotification, dispatchMtlegNotificationOutbox } from '../services/mtlegOutbox.ts';
 
 export const iccEmptyLegsRouter = Router();
 
@@ -232,15 +232,24 @@ iccEmptyLegsRouter.post('/:inventoryId/verify', async (req: AuthenticatedRequest
     if (eventError && !String(eventError.message).toLowerCase().includes('duplicate')) throw eventError;
 
     const { data: org } = await admin.from('organisations').select('business_email,legal_name').eq('id', inventory.organisation_id).maybeSingle();
-    if (org?.business_email) {
-      await sendMtlegEventEmail({
-        to: org.business_email, subject: '15D Wings™ | MTLEG ICC verification ' + decision.toLowerCase(),
-        heading: decision === 'PASS' ? 'Your MTLEG opportunity passed ICC verification.' :
-          decision === 'FAIL' ? 'Your MTLEG opportunity did not pass ICC verification.' : 'ICC requires additional MTLEG information.',
-        summary: reason, reference: String(inventory.public_reference),
-        actionUrl: String(process.env.APP_URL || '').trim() || null,
-        actionLabel: 'OPEN OPERATOR WORKSPACE', eventType: 'MTLEG_OFFER_VERIFICATION',
-      });
+    const { data: operator } = await admin.from('operators').select('auth_user_id,user_id,contact_email').eq('id',inventory.operator_id).maybeSingle();
+    const operatorEmail=String(operator?.contact_email||org?.business_email||'').trim();
+    await enqueueMtlegNotification(admin,{
+      eventType:'MTLEG_OFFER_VERIFICATION',recipientType:'OPERATOR',
+      recipientUserId:String(operator?.auth_user_id||operator?.user_id||'')||null,
+      recipientEmail:operatorEmail||null,recipientOrganisationId:inventory.organisation_id,
+      title:decision==='PASS'?'MTLEG opportunity passed ICC verification':decision==='FAIL'?'MTLEG opportunity failed ICC verification':'ICC requested more MTLEG information',
+      message:reason,actionPath:'/empty-legs/'+inventory.id,resourceType:'MTLEG_INVENTORY',resourceId:inventory.id,
+      dedupeKey:'mtleg-icc-verification:'+inventory.id+':'+decision,
+      email:operatorEmail?{
+        subject:'15D Wings™ | MTLEG ICC verification '+decision.toLowerCase(),
+        heading:decision==='PASS'?'Your MTLEG opportunity passed ICC verification.':decision==='FAIL'?'Your MTLEG opportunity did not pass ICC verification.':'ICC requires additional MTLEG information.',
+        summary:reason,reference:String(inventory.public_reference),
+        actionUrl:String(process.env.APP_URL||'').trim()||null,actionLabel:'OPEN OPERATOR WORKSPACE',
+      }:undefined,
+    });
+    try { await dispatchMtlegNotificationOutbox(admin,20); } catch(error) {
+      console.error('[15D MTLEG] ICC verification notification queued for retry.',{inventoryId,message:error instanceof Error?error.message:String(error)});
     }
     return sendSuccess(res, 200, { inventory_id: inventoryId, decision, resulting_status: decision === 'PASS' ? 'VALIDATED' : inventory.status }, req.requestId);
   } catch (error) {
@@ -287,14 +296,26 @@ iccEmptyLegsRouter.post('/:inventoryId/approve', async (req: AuthenticatedReques
       payload: { icc_code: staff.iccCode, authority_code: staff.authorityCode, approved_at: new Date().toISOString() },
     });
     const { data: org } = await admin.from('organisations').select('business_email').eq('id', inventory.organisation_id).maybeSingle();
-    if (org?.business_email) {
-      await sendMtlegEventEmail({
-        to: org.business_email, subject: '15D Wings™ | MTLEG opportunity approved',
-        heading: 'Your MTLEG opportunity has been approved for publication.',
-        summary: 'ICC has approved the opportunity commercially. It is not yet public; publication and distribution are the next controlled step.',
-        reference: String(inventory.public_reference), actionUrl: String(process.env.APP_URL || '').trim() || null,
-        actionLabel: 'OPEN OPERATOR WORKSPACE', eventType: 'MTLEG_INVENTORY_APPROVED',
-      });
+    const { data: operator } = await admin.from('operators').select('auth_user_id,user_id,contact_email').eq('id',inventory.operator_id).maybeSingle();
+    const operatorEmail=String(operator?.contact_email||org?.business_email||'').trim();
+    await enqueueMtlegNotification(admin,{
+      eventType:'MTLEG_INVENTORY_APPROVED',recipientType:'OPERATOR',
+      recipientUserId:String(operator?.auth_user_id||operator?.user_id||'')||null,
+      recipientEmail:operatorEmail||null,recipientOrganisationId:inventory.organisation_id,
+      title:'MTLEG opportunity approved for publication',
+      message:'ICC has approved the opportunity commercially. It is not public yet; publication and distribution are the next controlled step.',
+      actionPath:'/empty-legs/'+inventory.id,resourceType:'MTLEG_INVENTORY',resourceId:inventory.id,
+      dedupeKey:'mtleg-inventory-approved:'+inventory.id+':operator',
+      email:operatorEmail?{
+        subject:'15D Wings™ | MTLEG opportunity approved',
+        heading:'Your MTLEG opportunity has been approved for publication.',
+        summary:'ICC has approved the opportunity commercially. It is not yet public; publication and distribution are the next controlled step.',
+        reference:String(inventory.public_reference),actionUrl:String(process.env.APP_URL||'').trim()||null,
+        actionLabel:'OPEN OPERATOR WORKSPACE',
+      }:undefined,
+    });
+    try { await dispatchMtlegNotificationOutbox(admin,20); } catch(error) {
+      console.error('[15D MTLEG] ICC approval notification queued for retry.',{inventoryId,message:error instanceof Error?error.message:String(error)});
     }
     return sendSuccess(res, 200, { inventory_id: inventoryId, status: 'APPROVED' }, req.requestId);
   } catch (error) {
