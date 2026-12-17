@@ -82,8 +82,8 @@ operatorEmptyLegsRouter.get('/eligibility', async (req: AuthenticatedRequest, re
       aircraft_authorizations: usable,
       pricing_policy: { version: 'MTLEG_NET_FLOOR_12_V1', floor_usd: 600, rate: 0.12, crossover_usd: 5000 },
       pricing_configuration_ready: readRate('MTLEG_VAT_RATE') !== null &&
-        readRate('MTLEG_PROCESSING_RATE_BANK_TRANSFER') !== null &&
-        readPositiveRate('MTLEG_USD_PER_NGN') !== null,
+        readRate('MTLEG_PROCESSING_RATE_BANK_TRANSFER') !== null,
+      ngn_fx_configured: readPositiveRate('MTLEG_USD_PER_NGN') !== null,
     }, req.requestId);
   } catch (error) {
     const code = error instanceof Error ? error.message : 'ORM_READINESS_CHECK_FAILED';
