@@ -103,7 +103,6 @@ as $function$ begin raise exception 'MISSION_AML_AUDIT_APPEND_ONLY'; end; $funct
 drop trigger if exists trg_mission_aml_transaction_observation_immutable on public.mission_aml_transaction_observations;
 create trigger trg_mission_aml_transaction_observation_immutable before update or delete on public.mission_aml_transaction_observations
 for each row execute function private.reject_mission_aml_audit_mutation();
-
 drop trigger if exists trg_mission_aml_audit_immutable on public.mission_aml_audit_events;
 create trigger trg_mission_aml_audit_immutable before update or delete on public.mission_aml_audit_events
 for each row execute function private.reject_mission_aml_audit_mutation();
@@ -129,45 +128,7 @@ begin
   if p_status is null or p_status not in ('CLEAR','REVIEW_REQUIRED','CONFIRMED_MATCH','ERROR','EXPIRED') then raise exception 'INVALID_AML_SCREENING_STATUS'; end if;
   if p_risk_level is null or p_risk_level not in ('UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED') then raise exception 'INVALID_AML_RISK_LEVEL'; end if;
   if coalesce(p_actor_type,'PROVIDER')='PROVIDER' and p_signature_verified is not true then raise exception 'VERIFIED_PROVIDER_SIGNATURE_REQUIRED'; end if;
-  if p_result_hash is not null and p_result_hash !~ '^[a-fA-F0-9]{64}
-
-  select * into v_case from public.mission_aml_screening_cases where id=p_case_id for update;
-  if not found then raise exception 'MISSION_AML_CASE_NOT_FOUND'; end if;
-  if v_case.status in ('CONFIRMED_MATCH','EXPIRED') and p_status not in ('EXPIRED') then raise exception 'MISSION_AML_CASE_TERMINAL'; end if;
-
-  update public.mission_aml_screening_cases
-  set status=p_status,risk_level=p_risk_level,
-      provider_decision_code=left(p_provider_decision_code,120),
-      provider_reference=coalesce(nullif(p_provider_reference,''),provider_reference),
-      normalized_result=coalesce(p_normalized_result,'{}'::jsonb),
-      result_hash=p_result_hash,signature_verified=p_signature_verified,expires_at=p_expires_at,
-      screened_at=now(),updated_at=now()
-  where id=p_case_id;
-
-  insert into public.mission_aml_audit_events
-    (mission_id,screening_case_id,event_type,actor_type,actor_id,previous_status,new_status,reason_code,evidence_hash,event_metadata)
-  values
-    (v_case.mission_id,p_case_id,'AML_SCREENING_DECISION',coalesce(p_actor_type,'PROVIDER'),p_actor_id,
-     v_case.status,p_status,p_provider_decision_code,p_result_hash,
-     jsonb_build_object('screening_type',v_case.screening_type,'risk_level',p_risk_level,'signature_verified',p_signature_verified));
-
-  if p_status='REVIEW_REQUIRED' or p_status='CONFIRMED_MATCH' then
-    insert into public.mission_aml_alerts
-      (mission_id,subject_id,screening_case_id,alert_type,severity,status,reason_code,evidence_reference)
-    values
-      (v_case.mission_id,v_case.subject_id,p_case_id,'SCREENING_'||p_status,
-       case when p_status='CONFIRMED_MATCH' then 'CRITICAL' when p_risk_level in ('HIGH','PROHIBITED') then 'HIGH' else 'MEDIUM' end,
-       case when p_status='CONFIRMED_MATCH' then 'CONFIRMED' else 'OPEN' end,
-       coalesce(p_provider_decision_code,'SCREENING_REVIEW_REQUIRED'),p_provider_reference);
-  end if;
-
-  return jsonb_build_object('success',true,'case_id',p_case_id,'status',p_status,'risk_level',p_risk_level);
-end;
-$function$;
-
-revoke all on function public.record_mission_aml_screening_decision(uuid,text,text,text,text,jsonb,text,timestamptz,boolean,text,text) from public,anon,authenticated;
-grant execute on function public.record_mission_aml_screening_decision(uuid,text,text,text,text,jsonb,text,boolean,text,text) to service_role;
- then raise exception 'INVALID_AML_RESULT_HASH'; end if;
+  if p_result_hash is not null and p_result_hash !~ '^[a-fA-F0-9]{64}$' then raise exception 'INVALID_AML_RESULT_HASH'; end if;
   if p_status='CLEAR' and (p_expires_at is null or p_expires_at<=now()) then raise exception 'VALID_SCREENING_EXPIRY_REQUIRED'; end if;
 
   select * into v_case from public.mission_aml_screening_cases where id=p_case_id for update;
@@ -180,7 +141,7 @@ grant execute on function public.record_mission_aml_screening_decision(uuid,text
       provider_reference=coalesce(nullif(p_provider_reference,''),provider_reference),
       normalized_result=coalesce(p_normalized_result,'{}'::jsonb),
       result_hash=p_result_hash,signature_verified=p_signature_verified,
-      screened_at=now(),updated_at=now()
+      expires_at=p_expires_at,screened_at=now(),updated_at=now()
   where id=p_case_id;
 
   insert into public.mission_aml_audit_events
@@ -190,7 +151,7 @@ grant execute on function public.record_mission_aml_screening_decision(uuid,text
      v_case.status,p_status,p_provider_decision_code,p_result_hash,
      jsonb_build_object('screening_type',v_case.screening_type,'risk_level',p_risk_level,'signature_verified',p_signature_verified));
 
-  if p_status='REVIEW_REQUIRED' or p_status='CONFIRMED_MATCH' then
+  if p_status in ('REVIEW_REQUIRED','CONFIRMED_MATCH') then
     insert into public.mission_aml_alerts
       (mission_id,subject_id,screening_case_id,alert_type,severity,status,reason_code,evidence_reference)
     values
@@ -203,6 +164,5 @@ grant execute on function public.record_mission_aml_screening_decision(uuid,text
   return jsonb_build_object('success',true,'case_id',p_case_id,'status',p_status,'risk_level',p_risk_level);
 end;
 $function$;
-
-revoke all on function public.record_mission_aml_screening_decision(uuid,text,text,text,text,jsonb,text,boolean,text,text) from public,anon,authenticated;
-grant execute on function public.record_mission_aml_screening_decision(uuid,text,text,text,text,jsonb,text,boolean,text,text) to service_role;
+revoke all on function public.record_mission_aml_screening_decision(uuid,text,text,text,text,jsonb,text,timestamptz,boolean,text,text) from public,anon,authenticated;
+grant execute on function public.record_mission_aml_screening_decision(uuid,text,text,text,text,jsonb,text,timestamptz,boolean,text,text) to service_role;
