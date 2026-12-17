@@ -49,6 +49,10 @@ function localIso(value: string): string {
 export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingReadiness }> = ({ me, onboarding }) => {
   const [eligibility, setEligibility] = useState<Eligibility | null>(null);
   const [items, setItems] = useState<Inventory[]>([]);
+  const [notifications, setNotifications] = useState<Array<{
+    id: string; event_type: string; title: string; message: string; action_path: string | null;
+    resource_type: string; resource_id: string; read_at: string | null; created_at: string;
+  }>>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -74,9 +78,10 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
     setLoading(true);
     setError('');
     try {
-      const [access, inventory] = await Promise.all([occApi.getMtlegEligibility(), occApi.getMtlegInventory()]);
+      const [access, inventory, inbox] = await Promise.all([occApi.getMtlegEligibility(), occApi.getMtlegInventory(), occApi.getMtlegNotifications()]);
       setEligibility(access);
       setItems(inventory);
+      setNotifications(inbox);
       if (!form.aircraft_authorization_id && access.aircraft_authorizations.length) {
         setForm(current => ({ ...current, aircraft_authorization_id: access.aircraft_authorizations[0].id }));
       }
@@ -158,6 +163,15 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
 
       {error && <div className="rounded-xl border border-rose-400/20 bg-rose-950/20 p-3 text-xs text-rose-200">{error}</div>}
       {success && <div className="rounded-xl border border-emerald-400/20 bg-emerald-950/20 p-3 text-xs text-emerald-200">{success}</div>}
+
+      <section className="rounded-2xl border border-white/10 bg-[#10131B] p-5 sm:p-6">
+        <div className="mb-4 flex items-center justify-between"><h3 className="text-sm text-white">MTLEG notifications</h3><span className="text-[10px] text-[#9E9CB5]">{notifications.filter(item => !item.read_at).length} unread</span></div>
+        {notifications.length === 0 ? <p className="py-3 text-xs text-[#9E9CB5]">No MTLEG workflow notifications.</p> :
+          <div className="space-y-2">{notifications.slice(0, 8).map(item => <article key={item.id} className="flex items-start justify-between gap-3 rounded-xl border border-white/10 bg-[#090C12] p-3">
+            <div className="min-w-0"><div className="text-xs text-white">{item.title}</div><p className="mt-1 text-[11px] leading-5 text-[#9E9CB5]">{item.message}</p><div className="mt-1 text-[9px] text-[#6F7786]">{new Date(item.created_at).toLocaleString()}</div></div>
+            {!item.read_at && <button type="button" onClick={async () => { await occApi.markMtlegNotificationRead(item.id); await load(); }} className="shrink-0 rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] text-slate-300 hover:bg-white/5">Mark read</button>}
+          </article>)}</div>}
+      </section>
 
       <section className="rounded-2xl border border-white/10 bg-[#10131B] p-5 sm:p-6">
         <div className="mb-5 flex items-center gap-2"><Plus className="h-4 w-4 text-sky-300" /><h3 className="text-sm text-white">Submit an opportunity</h3></div>
