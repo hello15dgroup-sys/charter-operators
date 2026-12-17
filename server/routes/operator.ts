@@ -2416,7 +2416,7 @@ operatorRouter.post('/sle/accept', async (req: AuthenticatedRequest, res) => {
     return;
   }
   const signedHtml = signedSleHtml({
-    organisationName: org.legal_name, operatorCode: auth.ormOperatorUuid, version: version.version,
+    organisationName: org.legal_name, operatorCode: auth.ormOperatorCode || auth.ormOperatorUuid, version: version.version,
     terms: version.terms_markdown, signerName, signerTitle, signerEmail, acceptedAt, signatureDataUrl,
   });
   const signedHtmlBytes = Buffer.from(signedHtml, 'utf8');
