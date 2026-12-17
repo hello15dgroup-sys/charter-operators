@@ -345,6 +345,36 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
 });
 
 
+operatorEmptyLegsRouter.get('/interests', async (req: AuthenticatedRequest, res: Response) => {
+  const auth = req.auth!;
+  const admin = getSupabaseAdmin();
+  if (!admin) return sendError(res, 503, 'MTLEG_DATABASE_UNAVAILABLE', 'MTLEG services are unavailable.', req.requestId);
+  try {
+    await getOrmReadyContext(auth, admin);
+    const { data: inventory, error: inventoryError } = await admin.from('empty_leg_inventory')
+      .select('id,public_reference,departure_icao,arrival_icao,aircraft_type,available_seats,status,expires_at')
+      .eq('organisation_id', auth.organisationId);
+    if (inventoryError) throw inventoryError;
+    const inventoryIds = (inventory || []).map(item => String(item.id));
+    if (!inventoryIds.length) return sendSuccess(res, 200, [], req.requestId);
+    const { data: interests, error: interestError } = await admin.from('empty_leg_interests')
+      .select('id,inventory_id,requester_type,requester_name,requester_email,requested_seats,request_details,status,created_at')
+      .in('inventory_id', inventoryIds)
+      .order('created_at', { ascending: false }).limit(150);
+    if (interestError) throw interestError;
+    const inventoryById = new Map((inventory || []).map(item => [String(item.id), item]));
+    const result = (interests || []).map(item => ({
+      ...item,
+      inventory: inventoryById.get(String(item.inventory_id)) || null,
+    }));
+    return sendSuccess(res, 200, result, req.requestId);
+  } catch (error) {
+    const code = error instanceof Error ? error.message : 'MTLEG_INTEREST_LIST_FAILED';
+    if (code.startsWith('ORM_') || code.startsWith('OCC_')) return sendReadinessError(res, code, req.requestId);
+    return sendError(res, 503, 'MTLEG_INTEREST_LIST_FAILED', 'Customer interests could not be loaded.', req.requestId);
+  }
+});
+
 operatorEmptyLegsRouter.post('/interests/:interestId/offer', async (req: AuthenticatedRequest, res: Response) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'SUBMIT_QUOTE') || !['ORG_OWNER', 'ADMIN', 'OPS_MANAGER'].includes(auth.role)) {
