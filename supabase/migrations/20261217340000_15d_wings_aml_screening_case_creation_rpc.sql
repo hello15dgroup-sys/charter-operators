@@ -68,3 +68,47 @@ $function$;
 
 revoke all on function public.create_mission_aml_screening_case(text,uuid,text,uuid,text,text,jsonb,text) from public,anon,authenticated;
 grant execute on function public.create_mission_aml_screening_case(text,uuid,text,uuid,text,text,jsonb,text) to service_role;
+
+
+create index if not exists mission_aml_screening_rescreen_due_idx
+  on public.mission_aml_screening_cases (status,expires_at,updated_at);
+
+create or replace function public.list_due_mission_aml_rescreen_missions(
+  p_limit integer default 50
+)
+returns table(mission_id text)
+language plpgsql
+set search_path=''
+as $function$
+begin
+  if coalesce(auth.jwt()->>'role','')<>'service_role' then raise exception 'SERVICE_ROLE_REQUIRED'; end if;
+
+  return query
+  with latest as (
+    select distinct on (c.mission_id,c.subject_id,c.screening_type)
+      c.mission_id,c.subject_id,c.screening_type,c.status,c.expires_at,c.updated_at,
+      c.provider_id,c.provider_reference
+    from public.mission_aml_screening_cases c
+    order by c.mission_id,c.subject_id,c.screening_type,c.screening_version desc,c.created_at desc
+  ),
+  due as (
+    select distinct l.mission_id
+    from latest l
+    join public.missions m on m.id=l.mission_id
+    where m.status::text not in ('COMPLETED','CANCELLED','REJECTED','CLOSED','ARCHIVED')
+      and (
+        (l.status='CLEAR' and l.expires_at is not null and l.expires_at<=now())
+        or
+        (l.status='PENDING' and l.provider_id is not null and l.provider_reference is not null
+          and l.updated_at<=now()-interval '15 minutes')
+      )
+  )
+  select d.mission_id
+  from due d
+  order by d.mission_id
+  limit greatest(1,least(coalesce(p_limit,50),200));
+end;
+$function$;
+
+revoke all on function public.list_due_mission_aml_rescreen_missions(integer) from public,anon,authenticated;
+grant execute on function public.list_due_mission_aml_rescreen_missions(integer) to service_role;
