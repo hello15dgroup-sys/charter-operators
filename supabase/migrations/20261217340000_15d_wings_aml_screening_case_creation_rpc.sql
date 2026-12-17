@@ -71,7 +71,7 @@ grant execute on function public.create_mission_aml_screening_case(text,uuid,tex
 
 
 create index if not exists mission_aml_screening_rescreen_due_idx
-  on public.mission_aml_screening_cases (status,expires_at,updated_at);
+  on public.mission_aml_screening_cases (status,expires_at);
 
 create or replace function public.list_due_mission_aml_rescreen_missions(
   p_limit integer default 50
