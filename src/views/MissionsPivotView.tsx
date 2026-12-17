@@ -390,7 +390,7 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
               {(isOffer || isActive) && (
                 <MissionIntelligencePanel
                   missionReference={m.mission_reference}
-                  aircraftId={m.assigned_aircraft_id || selectedAircraft[m.id] || ''}
+                  aircraftId={chosenAircraft}
                 />
               )}
 
