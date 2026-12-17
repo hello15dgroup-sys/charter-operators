@@ -78,7 +78,7 @@ async function updatePendingCaseProvider(
   const {data,error}=await admin.from('mission_aml_screening_cases')
     .update({provider_id:providerId,provider_reference:reference,updated_at:new Date().toISOString()})
     .eq('id',item.id).eq('status','PENDING')
-    .select('id,subject_id,screening_type,status,risk_level,expires_at,screening_version,provider_reference,provider_id')
+    .select('id,mission_id,subject_id,screening_type,status,risk_level,expires_at,screening_version,provider_reference,provider_id')
     .maybeSingle();
   if(error) throw error;
   if(!data) throw new Error('AML_SCREENING_CASE_CHANGED_DURING_PROVIDER_ASSIGNMENT');
