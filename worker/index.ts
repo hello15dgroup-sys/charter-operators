@@ -5,6 +5,8 @@ import { setDocumentIntelligenceBinding } from '../server/services/documentIntel
 import { initPersistence, persistStoreNow } from '../server/services/persistence.ts';
 import { store } from '../server/store.ts';
 import { getSupabaseAdmin } from '../server/services/supabase.ts';
+import { verifySessionToken } from '../server/auth.ts';
+import { hmacSha256 } from '../server/services/workerCrypto.ts';
 import { assessMissionIntelligence } from '../server/services/missionIntelligence.ts';
 import { dispatchMtlegNotificationOutbox } from '../server/services/mtlegOutbox.ts';
 import type { CloudflareExecutionContext, OccWorkerEnv } from './types.ts';
@@ -65,6 +67,69 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
       }
     }
   }
+}
+
+function base64UrlText(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');
+}
+
+async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Response> {
+  const unavailable = (status: number, code: string, message: string) =>
+    new Response(JSON.stringify({ success: false, error: { code, message } }), {
+      status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    });
+  if (!env.COMMS_SERVICE || !env.COMMS_ISSUER_SECRET || env.COMMS_ISSUER_SECRET.length < 32) {
+    return unavailable(503, 'COMMS_SERVICE_UNAVAILABLE', 'The secure communications service is not configured.');
+  }
+  const bearer = request.headers.get('Authorization') || '';
+  if (!bearer.startsWith('Bearer ')) return unavailable(401, 'AUTHENTICATION_REQUIRED', 'A valid OCC session is required.');
+  const session = await verifySessionToken(bearer.slice(7).trim());
+  if (!session || session.orgId === '__PLATFORM__') return unavailable(401, 'SESSION_INVALID', 'The OCC session is invalid or expired.');
+  const client = getSupabaseAdmin();
+  if (!client) return unavailable(503, 'IDENTITY_SERVICE_UNAVAILABLE', 'The OCC identity service is unavailable.');
+
+  const { data: user, error: userError } = await client.from('operator_users')
+    .select('id,email,email_verified,account_status')
+    .eq('id', session.uid).maybeSingle();
+  if (userError || !user || user.account_status !== 'ACTIVE' || !user.email_verified) {
+    return unavailable(403, 'OPERATOR_IDENTITY_INACTIVE', 'An active, verified OCC user identity is required.');
+  }
+  const { data: membership, error: membershipError } = await client.from('organisation_memberships')
+    .select('id,organisation_id,role,status')
+    .eq('user_id', session.uid).eq('organisation_id', session.orgId).eq('status', 'ACTIVE').maybeSingle();
+  if (membershipError || !membership) return unavailable(403, 'ORGANISATION_MEMBERSHIP_REQUIRED', 'Active OCC organisation membership is required.');
+  const { data: organisation, error: organisationError } = await client.from('organisations')
+    .select('id,orm_operator_id').eq('id', session.orgId).maybeSingle();
+  if (organisationError || !organisation?.orm_operator_id) return unavailable(409, 'ORM_IDENTITY_REQUIRED', 'This OCC organisation is not linked to a permanent ORM identity.');
+  const { data: operator, error: operatorError } = await client.from('operators')
+    .select('id,operator_id').eq('id', organisation.orm_operator_id).maybeSingle();
+  if (operatorError || !operator?.operator_id) return unavailable(409, 'ORM_IDENTITY_UNRESOLVED', 'The organisation ORM identity could not be resolved.');
+
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    iss: 'occ', aud: '15d-comms', sub: String(session.uid), actor_type: 'OCC',
+    actor_id: String(organisation.id), org_id: String(organisation.id),
+    orm_identity: String(operator.operator_id), iat: now, exp: now + 300,
+  };
+  const header = base64UrlText(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const body = base64UrlText(JSON.stringify(payload));
+  const assertion = `${header}.${body}.${await hmacSha256(env.COMMS_ISSUER_SECRET, `${header}.${body}`)}`;
+
+  const url = new URL(request.url);
+  const targetPath = url.pathname.replace(/^\\/v1\\/operator\\/comms(?=\\/|$)/, '/v1');
+  const target = new URL(targetPath + url.search, 'https://comms.internal');
+  const headers = new Headers(request.headers);
+  headers.set('Authorization', `Bearer ${assertion}`);
+  headers.delete('Origin');
+  const forwarded = new Request(target.toString(), {
+    method: request.method,
+    headers,
+    body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
+  });
+  return env.COMMS_SERVICE.fetch(forwarded);
 }
 
 async function ensurePersistenceReady(): Promise<void> {
@@ -217,6 +282,9 @@ export default {
     latestExecutionContext = ctx;
 
     const url = new URL(request.url);
+    if (url.pathname === '/v1/operator/comms' || url.pathname.startsWith('/v1/operator/comms/')) {
+      return handleCommsProxy(request, env);
+    }
     const isApiRoute =
       url.pathname.startsWith('/v1/') || url.pathname.startsWith('/api/');
     const isPublicMtlegPage =
