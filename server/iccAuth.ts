@@ -1,0 +1,228 @@
+import type { NextFunction, Response } from 'express';
+import type { AuthenticatedRequest } from './auth.ts';
+import { makeReqId, sendError } from './auth.ts';
+import { getSupabaseAdmin } from './services/supabase.ts';
+
+export type IccStaffRole =
+  | 'strategic_lead'
+  | 'architect'
+  | 'treasury'
+  | 'operations_admin'
+  | 'compliance_admin'
+  | 'mission_control_admin'
+  | 'support_admin'
+  | 'finance_operations';
+
+export type IccPermission =
+  | 'MISSION_INTEGRITY_READ_ASSIGNED'
+  | 'MISSION_INTEGRITY_READ_ALL'
+  | 'MISSION_INTEGRITY_READ_FINANCIAL'
+  | 'MISSION_INTEGRITY_ASSESS'
+  | 'COMMERCIAL_REVIEW'
+  | 'PAYMENT_DECLARATION_REVIEW'
+  | 'REFUND_ENTITLEMENT_MANAGE'
+  | 'AML_SCREENING_REVIEW'
+  | 'AML_TRANSACTION_REVIEW'
+  | 'SOURCE_OF_FUNDS_REVIEW'
+  | 'PAYER_OWNERSHIP_REVIEW'
+  | 'BANK_EVIDENCE_VERIFY'
+  | 'REFUND_DESTINATION_MANAGE'
+  | 'REFUND_ASSIGN'
+  | 'IDENTITY_REVIEW'
+  | 'FLIGHT_ASSURANCE_REVIEW'
+  | 'MISSION_COORDINATE'
+  | 'FINANCE_VIEW'
+  | 'FINANCE_RECONCILE'
+  | 'MISSION_ASSIGN'
+  | 'MISSION_ACTIVATION_AUTHORISE'
+  | 'DISBURSEMENT_AUTHORISE'
+  | 'ICC_OVERSIGHT';
+
+export interface IccStaffContext {
+  userId: string;
+  email: string;
+  fullName: string;
+  role: IccStaffRole;
+  permissions: IccPermission[];
+}
+
+declare module 'express-serve-static-core' {
+  interface Request {
+    iccStaff?: IccStaffContext;
+  }
+}
+
+const ROLE_PERMISSIONS: Record<IccStaffRole, IccPermission[]> = {
+  strategic_lead: [
+    'MISSION_INTEGRITY_READ_ALL','MISSION_INTEGRITY_READ_FINANCIAL','MISSION_INTEGRITY_ASSESS',
+    'COMMERCIAL_REVIEW','PAYMENT_DECLARATION_REVIEW','REFUND_ENTITLEMENT_MANAGE',
+    'AML_SCREENING_REVIEW','AML_TRANSACTION_REVIEW','SOURCE_OF_FUNDS_REVIEW',
+    'PAYER_OWNERSHIP_REVIEW','BANK_EVIDENCE_VERIFY','REFUND_DESTINATION_MANAGE',
+    'REFUND_ASSIGN','IDENTITY_REVIEW','FLIGHT_ASSURANCE_REVIEW','MISSION_COORDINATE',
+    'FINANCE_VIEW','FINANCE_RECONCILE','MISSION_ASSIGN','MISSION_ACTIVATION_AUTHORISE',
+    'DISBURSEMENT_AUTHORISE','ICC_OVERSIGHT',
+  ],
+  architect: ['MISSION_INTEGRITY_READ_ASSIGNED','MISSION_COORDINATE'],
+  treasury: [
+    'MISSION_INTEGRITY_READ_FINANCIAL','BANK_EVIDENCE_VERIFY','REFUND_ENTITLEMENT_MANAGE',
+    'REFUND_DESTINATION_MANAGE','REFUND_ASSIGN','FINANCE_VIEW','FINANCE_RECONCILE',
+  ],
+  operations_admin: ['MISSION_INTEGRITY_READ_ASSIGNED','MISSION_COORDINATE','FLIGHT_ASSURANCE_REVIEW'],
+  compliance_admin: [
+    'MISSION_INTEGRITY_READ_ALL','MISSION_INTEGRITY_ASSESS','COMMERCIAL_REVIEW',
+    'PAYMENT_DECLARATION_REVIEW','AML_SCREENING_REVIEW','AML_TRANSACTION_REVIEW',
+    'SOURCE_OF_FUNDS_REVIEW','PAYER_OWNERSHIP_REVIEW','IDENTITY_REVIEW','BANK_EVIDENCE_VERIFY',
+  ],
+  mission_control_admin: [
+    'MISSION_INTEGRITY_READ_ALL','MISSION_INTEGRITY_ASSESS','MISSION_COORDINATE',
+    'FLIGHT_ASSURANCE_REVIEW','MISSION_ASSIGN',
+  ],
+  support_admin: ['MISSION_INTEGRITY_READ_ASSIGNED'],
+  finance_operations: [
+    'MISSION_INTEGRITY_READ_FINANCIAL','BANK_EVIDENCE_VERIFY','FINANCE_VIEW','FINANCE_RECONCILE',
+  ],
+};
+
+export async function requireIccStaffAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  const requestId = makeReqId(req.requestId);
+  req.requestId = requestId;
+  try {
+    const authorization = String(req.headers.authorization || '');
+    if (!authorization.startsWith('Bearer ')) {
+      sendError(res, 401, 'ICC_AUTHENTICATION_REQUIRED', 'A valid ICC staff access token is required.', requestId);
+      return;
+    }
+    const token = authorization.slice(7).trim();
+    if (!token) {
+      sendError(res, 401, 'ICC_AUTHENTICATION_REQUIRED', 'A valid ICC staff access token is required.', requestId);
+      return;
+    }
+    const client = getSupabaseAdmin();
+    if (!client) {
+      sendError(res, 503, 'ICC_IDENTITY_SERVICE_UNAVAILABLE', 'ICC staff identity verification is unavailable.', requestId);
+      return;
+    }
+    // Verify the bearer token with Supabase Auth. Never trust role or identity claims supplied by the client.
+    const { data: authData, error: authError } = await client.auth.getUser(token);
+    if (authError || !authData.user) {
+      sendError(res, 401, 'ICC_SESSION_INVALID', 'The ICC staff session is invalid or expired.', requestId);
+      return;
+    }
+    const { data: staff, error: staffError } = await client.from('admin')
+      .select('id,role,full_name,email')
+      .eq('id', authData.user.id)
+      .maybeSingle();
+    if (staffError) {
+      sendError(res, 503, 'ICC_STAFF_LOOKUP_FAILED', 'ICC staff authority could not be verified.', requestId);
+      return;
+    }
+    if (!staff || !(staff.role in ROLE_PERMISSIONS)) {
+      sendError(res, 403, 'ICC_STAFF_ACCESS_REQUIRED', 'An active ICC staff role is required for this resource.', requestId);
+      return;
+    }
+    const role = staff.role as IccStaffRole;
+    req.iccStaff = {
+      userId: String(staff.id),
+      email: String(staff.email || authData.user.email || ''),
+      fullName: String(staff.full_name || authData.user.user_metadata?.full_name || ''),
+      role,
+      permissions: ROLE_PERMISSIONS[role],
+    };
+    // Shared Mission Integrity handlers use the common actor context. The ICC permission
+    // middleware below remains the authority check; this is not a platform-admin elevation.
+    req.auth = {
+      sessionId: 'icc_staff_session',
+      userId: req.iccStaff.userId,
+      organisationId: '__ICC__',
+      role: 'READ_ONLY',
+      permissions: [],
+      email: req.iccStaff.email,
+      fullName: req.iccStaff.fullName,
+      isPlatformAdmin: false,
+    };
+    next();
+  } catch {
+    sendError(res, 503, 'ICC_AUTHENTICATION_UNAVAILABLE', 'ICC staff authentication could not be completed.', requestId);
+  }
+}
+
+export function requireIccPermission(permission: IccPermission) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    // Preserve the legacy Platform Control Desk path for authenticated platform administrators.
+    if (req.auth?.isPlatformAdmin) {
+      next();
+      return;
+    }
+    if (!req.iccStaff || !req.iccStaff.permissions.includes(permission)) {
+      sendError(res, 403, 'ICC_PERMISSION_DENIED', 'Your ICC role is not authorised to perform this Mission Integrity action.', req.requestId, {
+        required_permission: permission,
+        staff_role: req.iccStaff?.role || null,
+      });
+      return;
+    }
+    next();
+  };
+}
+
+export function requireIccMissionRead(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (req.auth?.isPlatformAdmin) {
+    next();
+    return;
+  }
+  const staff = req.iccStaff;
+  if (!staff) {
+    sendError(res, 403, 'ICC_STAFF_ACCESS_REQUIRED', 'ICC staff authentication is required.', req.requestId);
+    return;
+  }
+  if (staff.permissions.includes('MISSION_INTEGRITY_READ_ALL') ||
+      staff.permissions.includes('MISSION_INTEGRITY_READ_FINANCIAL')) {
+    next();
+    return;
+  }
+  if (!staff.permissions.includes('MISSION_INTEGRITY_READ_ASSIGNED')) {
+    sendError(res, 403, 'ICC_PERMISSION_DENIED', 'Your ICC role cannot view Mission Integrity records.', req.requestId);
+    return;
+  }
+  void (async () => {
+    const client = getSupabaseAdmin();
+    if (!client) {
+      sendError(res, 503, 'ICC_ASSIGNMENT_LOOKUP_UNAVAILABLE', 'Mission assignment scope could not be verified.', req.requestId);
+      return;
+    }
+    const missionId = String(req.params.missionId || '').trim();
+    if (!missionId) {
+      sendError(res, 400, 'MISSION_ID_REQUIRED', 'A mission ID is required.', req.requestId);
+      return;
+    }
+    const allowedTypes = staff.role === 'architect'
+      ? ['ARCHITECT_LEAD', 'ARCHITECT_SUPPORT']
+      : staff.role === 'operations_admin'
+        ? ['ARCHITECT_LEAD', 'ARCHITECT_SUPPORT']
+        : [];
+    if (!allowedTypes.length) {
+      sendError(res, 403, 'MISSION_ASSIGNMENT_REQUIRED', 'This staff role requires an explicit mission assignment.', req.requestId);
+      return;
+    }
+    const { data, error } = await client.from('mission_staff_assignments')
+      .select('id')
+      .eq('mission_id', missionId)
+      .eq('staff_user_id', staff.userId)
+      .eq('status', 'ACTIVE')
+      .in('assignment_type', allowedTypes)
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      sendError(res, 503, 'ICC_ASSIGNMENT_LOOKUP_FAILED', 'Mission assignment could not be verified.', req.requestId);
+      return;
+    }
+    if (!data) {
+      sendError(res, 403, 'MISSION_ASSIGNMENT_REQUIRED', 'You may only view missions assigned to you.', req.requestId);
+      return;
+    }
+    next();
+  })().catch(() => sendError(res, 503, 'ICC_ASSIGNMENT_LOOKUP_FAILED', 'Mission assignment could not be verified.', req.requestId));
+}
