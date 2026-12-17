@@ -43,7 +43,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     if(['REJECTED','REVOKED'].includes(engagement.status)) commercial='REJECTED';
     else if(engagement.status==='CONFLICT'||engagement.principal_confirmation_status==='DISPUTED'||engagement.signatory_authority_status==='EXCEPTION') commercial='EXCEPTION';
     else if(engagement.status==='EXPIRED'||(engagement.effective_until&&new Date(engagement.effective_until).getTime()<=Date.now())) commercial='EXPIRED';
-    else if(engagement.status==='VERIFIED'&&engagement.principal_confirmation_status==='CONFIRMED'&&engagement.signatory_authority_status==='VERIFIED'&&(!engagement.effective_from||new Date(engagement.effective_from).getTime()<=Date.now())) commercial='VERIFIED';
+    else if(engagement.status==='VERIFIED'&&engagement.principal_confirmation_status==='CONFIRMED'&&['VERIFIED','NOT_APPLICABLE'].includes(engagement.signatory_authority_status)&&(!engagement.effective_from||new Date(engagement.effective_from).getTime()<=Date.now())) commercial='VERIFIED';
     else commercial='PENDING';
   }
 
@@ -119,7 +119,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const domains:[string,DomainStatus][]=[['IDENTITY',identity],['COMMERCIAL',commercial],['PAYMENT',payment],['AML',aml],['MCF',mcf],['FLIGHT',flight]];
   const reasons=domains.filter(([,s])=>s!=='VERIFIED'&&s!=='NOT_APPLICABLE').map(([d,s])=>({code:d+'_'+s,domain:d,detail:d+' evidence is '+s.toLowerCase().replaceAll('_',' ')+'.'}));
   const risks=[...cases,...amlCases].map(c=>String(c.risk_level||'UNASSESSED').toUpperCase());
-  const riskLevel=risks.includes('PROHIBITED')?'PROHIBITED':risks.includes('HIGH')?'HIGH':risks.includes('MEDIUM')?'MEDIUM':risks.includes('LOW')?'LOW':'UNASSESSED';
+  const riskLevel=risks.includes('PROHIBITED')?'PROHIBITED':risks.includes('HIGH')?'HIGH':risks.includes('MEDIUM')?'MEDIUM':risks.length>0&&risks.every(value=>value==='LOW')?'LOW':'UNASSESSED';
   const rejected=domains.some(([,s])=>s==='REJECTED'||s==='RESTRICTED')||riskLevel==='PROHIBITED';
   const clear=domains.every(([,s])=>s==='VERIFIED'||s==='NOT_APPLICABLE');
   const decision:DecisionCode=rejected?'NO_GO':clear&&riskLevel==='LOW'?'GO':clear&&riskLevel==='MEDIUM'?'CONDITIONAL':'HOLD';
