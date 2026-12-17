@@ -182,8 +182,8 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
     return 'PENDING';
   };
   const flightChecks:DomainStatus[]=[];
-  flightChecks.push(['ACCEPTED','CONCLUDED'].includes(String(operatorEngagement?.status||''))?'VERIFIED':
-    ['DECLINED','REJECTED','EXPIRED'].includes(String(operatorEngagement?.status||''))?'REJECTED':'PENDING');
+  flightChecks.push(operatorEngagement?.status==='ACCEPTED'?'VERIFIED':
+    ['DECLINED','REJECTED','EXPIRED','CONCLUDED'].includes(String(operatorEngagement?.status||''))?'REJECTED':'PENDING');
   flightChecks.push(documentOutcome(missionDocs,'mission_document_readiness'));
   flightChecks.push(documentOutcome(operatorDocs,'document_readiness'));
   flightChecks.push(documentOutcome(aircraftDocs,'document_readiness'));
