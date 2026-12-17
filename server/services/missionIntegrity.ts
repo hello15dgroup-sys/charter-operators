@@ -127,16 +127,17 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
       screeningOutcomes.push('PENDING');
     }
   }
+  const activePaymentEvidence=declaration?allPaymentEvidence.filter(item=>item.declaration_id===declaration.id):[];
   const transactionByEvidence=new Map(amlTransactions.map(item=>[item.payment_evidence_id,item] as const));
   const latestReviewByEvidence=new Map<string,typeof amlTransactionReviews[number]>();
   for(const review of amlTransactionReviews){if(!latestReviewByEvidence.has(review.payment_evidence_id))latestReviewByEvidence.set(review.payment_evidence_id,review);}
-  const transactionOutcomes:DomainStatus[]=allPaymentEvidence.map(evidence=>{
+  const transactionOutcomes:DomainStatus[]=activePaymentEvidence.map(evidence=>{
     const observation=transactionByEvidence.get(evidence.id);
     const review=latestReviewByEvidence.get(evidence.id);
     if(!observation||!review)return 'PENDING';
-    if(review.status==='CONFIRMED_SUSPICIOUS'||review.risk_level==='PROHIBITED')return 'REJECTED';
-    if(review.status==='ESCALATED'||review.status==='REVIEW_REQUIRED'||review.risk_level==='HIGH')return 'EXCEPTION';
-    return review.status==='CLEARED'?'VERIFIED':'PENDING';
+    if(observation.status==='CONFIRMED_SUSPICIOUS'||review.status==='CONFIRMED_SUSPICIOUS'||review.risk_level==='PROHIBITED')return 'REJECTED';
+    if(['ESCALATED','REVIEW_REQUIRED'].includes(observation.status)||['ESCALATED','REVIEW_REQUIRED'].includes(review.status)||review.risk_level==='HIGH')return 'EXCEPTION';
+    return observation.status==='CLEARED'&&review.status==='CLEARED'?'VERIFIED':'PENDING';
   });
   let aml:DomainStatus='PENDING';
   if(!parties.length) aml='NOT_STARTED';
@@ -148,7 +149,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
       combined.includes('EXCEPTION')?'EXCEPTION':combined.includes('EXPIRED')?'EXPIRED':
       combined.length>0&&combined.every(status=>status==='VERIFIED')?'VERIFIED':'PENDING';
   }
-  // Flight assurance remains fail-closed until operator readiness and PIC handoff evidence is integrated.
+  // Flight execution is evaluated separately from mission activation and remains fail-closed.
   const latestAssurance=new Map<string,typeof operatorAssurance[number]>();
   for(const item of [...operatorAssurance].sort((a,b)=>Number(b.version)-Number(a.version))){
     if(!latestAssurance.has(item.pillar)) latestAssurance.set(item.pillar,item);
