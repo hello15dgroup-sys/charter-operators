@@ -207,7 +207,7 @@ export async function requireOperatorAuth(req: AuthenticatedRequest,res: Respons
       if (userError || !dbUser || dbUser.account_status !== 'ACTIVE') {
         sendError(res,401,'USER_NOT_FOUND','Authenticated user is unavailable or inactive.',requestId); return;
       }
-protected resource email gate      const profile = (dbUser.payload || {}) as Record<string, unknown>;
+const profile = (dbUser.payload || {}) as Record<string, unknown>;
       const durableUser = {
         id: String(dbUser.id), email: String(dbUser.email), full_name: String(dbUser.full_name),
         first_name: String(profile.first_name || String(dbUser.full_name).split(' ')[0] || ''),
