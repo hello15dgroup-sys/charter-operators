@@ -393,6 +393,7 @@ export default function App() {
         return;
       }
       setMe(meRes);
+      setActiveTab(meRes.academy_required ? 'help' : 'overview');
       await loadAllOperatorData(meRes);
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Unable to initialize your session.';
@@ -802,6 +803,16 @@ export default function App() {
         </header>
 
         <main className="p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto flex-1">
+          {me.academy_required && (
+            <section className="mb-6 rounded-xl border border-amber-300/40 bg-amber-400/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4" role="status" aria-live="polite">
+              <div className="min-w-0">
+                <div className="text-[10px] tracking-[0.16em] font-semibold text-amber-300">OPERATOR VERIFICATION REQUIRED</div>
+                <div className="font-display-syncopate text-xs sm:text-sm text-white mt-2">COMPLETE YOUR OPERATOR ACADEMY ASSESSMENT</div>
+                <p className="text-xs leading-5 text-[#C8C5D5] mt-2">This assessment is part of your organisation’s verification and OII standing. Your ORM eligibility remains pending until it is passed.</p>
+              </div>
+              <button type="button" onClick={() => setActiveTab('help')} className="shrink-0 rounded-lg bg-[#1877F2] text-white px-4 py-2.5 text-xs font-semibold hover:bg-blue-600">Complete assessment</button>
+            </section>
+          )}
           {activeTab === 'overview' && (
             <CommandDeckView
               me={me}
@@ -1218,7 +1229,21 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'help' && <HelpSupportView />}
+          {activeTab === 'help' && (
+            <HelpSupportView
+              academyRequired={Boolean(me.academy_required)}
+              onAcademyCompleted={(score) => {
+                setMe((previous) => previous ? {
+                  ...previous,
+                  academy_required: false,
+                  academy_status: 'PASSED',
+                  academic_score: score,
+                  academy_completed_at: new Date().toISOString(),
+                } : previous);
+                showToast('Academy Verification Complete', 'Your passing result has been recorded against the operator identity.', 'emerald');
+              }}
+            />
+          )}
 
           {activeTab === 'activity' && (
             <ActivityView
