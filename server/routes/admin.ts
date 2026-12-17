@@ -1416,3 +1416,34 @@ adminRouter.post('/mission-integrity/refund-records/:refundId/assign-entitlement
   if(updateError||!updated) return sendError(res,409,'REFUND_ENTITLEMENT_ASSIGNMENT_FAILED','Refund entitlement could not be attached to the request.',req.requestId);
   return sendSuccess(res,200,updated,req.requestId);
 });
+
+
+adminRouter.post('/mission-integrity/identity-cases/:caseId/decision', async (req: AuthenticatedRequest, res: Response) => {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'IDENTITY_VERIFICATION_UNAVAILABLE','Identity verification database is unavailable.',req.requestId);
+  const status=String(req.body?.status||'').toUpperCase();
+  const decision=String(req.body?.decision||'').toUpperCase();
+  const riskLevel=String(req.body?.risk_level||'UNASSESSED').toUpperCase();
+  const reasonCode=String(req.body?.reason_code||'').trim();
+  const evidenceReference=String(req.body?.evidence_reference||'').trim();
+  const expiresAt=String(req.body?.expires_at||'').trim();
+  const allowed=(
+    (status==='VERIFIED'&&decision==='PASS')||
+    (status==='REJECTED'&&decision==='FAIL')||
+    (status==='PENDING_REVIEW'&&['REFER','INCONCLUSIVE'].includes(decision))
+  );
+  if(!allowed||!['UNASSESSED','LOW','MEDIUM','HIGH','PROHIBITED'].includes(riskLevel)||
+      !reasonCode||!evidenceReference||
+      (expiresAt&&(!Number.isFinite(new Date(expiresAt).getTime())||new Date(expiresAt).getTime()<=Date.now()))){
+    return sendError(res,400,'IDENTITY_DECISION_INPUT_INVALID','Provide a valid status, decision, risk level, reason, evidence reference and optional future expiry.',req.requestId);
+  }
+  const {data,error}=await client.rpc('record_identity_verification_decision',{
+    p_case_id:req.params.caseId,p_new_status:status,p_decision:decision,p_risk_level:riskLevel,
+    p_provider_decision_code:reasonCode,p_provider_reference:evidenceReference,
+    p_expires_at:expiresAt?new Date(expiresAt).toISOString():null,
+    p_normalized_result:{review_method:'ICC_MANUAL_REVIEW',reason_code:reasonCode},
+    p_actor_type:'ICC_COMPLIANCE',p_actor_id:req.auth!.userId,
+  });
+  if(error) return sendError(res,409,'IDENTITY_DECISION_FAILED','Identity verification decision could not be recorded.',req.requestId);
+  return sendSuccess(res,200,data,req.requestId);
+});
