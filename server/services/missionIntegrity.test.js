@@ -94,6 +94,13 @@ describe('core identity proof decision', () => {
       { capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS', expires_at: '2026-12-16T00:00:00Z' },
     ], Date.parse('2026-12-17T00:00:00Z'))).toBe('PENDING');
   });
+
+  test('a revoked or rejected mission-party identity state cannot be bypassed by an older passed case', () => {
+    const passed=[{ capability_code: 'IDENTITY_DOCUMENT_VERIFICATION', status: 'VERIFIED', decision: 'PASS' }];
+    expect(resolveCoreIdentityOutcome('PERSON', passed, Date.now(), 'REVOKED')).toBe('REJECTED');
+    expect(resolveCoreIdentityOutcome('PERSON', passed, Date.now(), 'REJECTED')).toBe('REJECTED');
+    expect(resolveCoreIdentityOutcome('PERSON', passed, Date.now(), 'EXCEPTION')).toBe('EXCEPTION');
+  });
 });
 
 describe('payer account ownership decision', () => {
