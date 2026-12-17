@@ -34,7 +34,7 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   const [partyQ, caseQ, engagementQ, declarationQ, entitlementQ, amlCaseQ, amlAlertQ, amlTransactionQ, amlReviewQ,
     operatorAssuranceQ,missionDocsQ,operatorDocsQ,aircraftDocsQ,operatorEngagementQ] = await Promise.all([
     admin.from('mission_party_roles').select('id,party_role,verification_status,subject_id').eq('mission_id',missionId),
-    admin.from('identity_verification_cases').select('id,status,decision,risk_level,expires_at,subject_id,created_at').eq('mission_id',missionId),
+    admin.from('identity_verification_cases').select('id,status,decision,risk_level,expires_at,subject_id,capability_code,created_at').eq('mission_id',missionId),
     admin.from('mission_commercial_engagements').select('id,status,principal_confirmation_status,signatory_authority_status,effective_from,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
     admin.from('mission_payment_declarations').select('id,declaration_status,expected_payer_subject_id,expected_remitter_subject_id,expected_recipient_subject_id,expected_amount,currency_code,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
     admin.from('mission_refund_entitlements').select('id,status,entitled_subject_id,original_payer_subject_id,basis_evidence_id,basis_engagement_id,refund_route_type,refund_destination_id,effective_until,version').eq('mission_id',missionId).order('version',{ascending:false}).limit(1),
@@ -61,10 +61,18 @@ export async function assessMissionIntegrity(input: { admin: SupabaseClient; mis
   let identity:DomainStatus='NOT_STARTED';
   if(parties.length){
     const checks=parties.map(p=>{
-      const c=cases.filter(x=>x.subject_id===p.subject_id).sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime())[0];
-      if(p.verification_status==='REJECTED'||c?.status==='REJECTED') return 'REJECTED';
-      if(p.verification_status==='EXCEPTION'||c?.status==='PENDING_REVIEW') return 'EXCEPTION';
-      if(p.verification_status==='VERIFIED'&&c?.status==='VERIFIED'&&c?.decision==='PASS'&&(!c.expires_at||new Date(c.expires_at).getTime()>Date.now())) return 'VERIFIED';
+      const subjectKind=subjectKindById.get(p.subject_id);
+      // A liveness, face-match or government lookup result cannot stand in for
+      // the core identity proof. Legal entities require business verification;
+      // people (including beneficial owners) require identity-document verification.
+      const requiredCapability=subjectKind==='LEGAL_ENTITY'
+        ? 'BUSINESS_VERIFICATION'
+        : 'IDENTITY_DOCUMENT_VERIFICATION';
+      const c=cases.filter(x=>x.subject_id===p.subject_id&&x.capability_code===requiredCapability)
+        .sort((a,b)=>new Date(b.created_at||0).getTime()-new Date(a.created_at||0).getTime())[0];
+      if(c?.status==='REJECTED'||c?.decision==='FAIL') return 'REJECTED';
+      if(c?.status==='PENDING_REVIEW'||c?.decision==='REFER'||c?.decision==='INCONCLUSIVE') return 'EXCEPTION';
+      if(c?.status==='VERIFIED'&&c?.decision==='PASS'&&(!c.expires_at||new Date(c.expires_at).getTime()>Date.now())) return 'VERIFIED';
       return 'PENDING';
     });
     identity=checks.includes('REJECTED')?'REJECTED':checks.includes('EXCEPTION')?'EXCEPTION':checks.every(x=>x==='VERIFIED')?'VERIFIED':'PENDING';
