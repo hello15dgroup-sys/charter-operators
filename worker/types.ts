@@ -20,6 +20,11 @@ export interface OccWorkerEnv {
   APP_URL?: string;
   /** HTTPS base URL for the public client MTLEG opportunity page. */
   MTLEG_PUBLIC_URL?: string;
+  MTLEG_VAT_RATE?: string;
+  MTLEG_PROCESSING_RATE_BANK_TRANSFER?: string;
+  MTLEG_USD_PER_NGN?: string;
+  MTLEG_ICC_NOTIFICATION_EMAILS?: string;
+  MTLEG_ICC_WORKSPACE_URL?: string;
   SUPABASE_URL?: string;
   SUPABASE_STORAGE_BUCKET?: string;
   VITE_SUPABASE_URL?: string;
