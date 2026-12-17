@@ -90,7 +90,7 @@ describe('Dojah AML v2 response normalization',()=>{
   });
 
   test('rejects malformed and unknown provider outcomes',()=>{
-    expect(normalizeDojahAmlResponse({entity:{entity_id:'15D-AML-REF'}},'{}','15D-AML-REF')?.matchStatus).toBe('UNKNOWN');
+    expect(normalizeDojahAmlResponse({entity:{entity_id:'15D-AML-REF',entity_type:'individual',match_status:'unrecognised',risk_level:'unknown'}},'{}','15D-AML-REF')?.matchStatus).toBe('UNKNOWN');
     expect(normalizeDojahAmlResponse({entity:{}},'{}','15D-AML-REF')).toBeNull();
     expect(normalizeDojahAmlResponse({},'{}','15D-AML-REF')).toBeNull();
   });
