@@ -83,3 +83,7 @@ VITE_SUPABASE_PUBLISHABLE_KEY = ""
 AIRFIELD_WORKER_URL = ""
 ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"
+
+[[services]]
+binding = "COMMS_SERVICE"
+service = "15d-comms"
