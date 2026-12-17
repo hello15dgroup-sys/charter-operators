@@ -32,8 +32,9 @@ begin
     select 1 from public.mission_refund_destinations d
     where d.id=v_entitlement.refund_destination_id and d.mission_id=new.mission_id
       and d.beneficiary_subject_id=new.beneficiary_subject_id and d.status='VERIFIED'
+      and upper(d.asset_code)=upper(new.currency)
   ) then
-    raise exception 'VERIFIED_REFUND_DESTINATION_REQUIRED';
+    raise exception 'VERIFIED_REFUND_DESTINATION_AND_CURRENCY_MATCH_REQUIRED';
   end if;
   return new;
 end;
