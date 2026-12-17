@@ -21,7 +21,7 @@ begin
   if coalesce(p_actor_type,'')='PROVIDER' and p_provider_signature_verified is not true then
     raise exception 'VERIFIED_PROVIDER_SIGNATURE_REQUIRED';
   end if;
-  if p_actor_type not in ('PROVIDER','ICC_COMPLIANCE','TREASURY','STRATEGIC_LEAD','SYSTEM') then raise exception 'REFUND_DESTINATION_REVIEW_AUTHORITY_REQUIRED'; end if;
+  if p_actor_type not in ('PROVIDER','TREASURY','SYSTEM') then raise exception 'REFUND_DESTINATION_REVIEW_AUTHORITY_REQUIRED'; end if;
 
   select * into v_destination from public.mission_refund_destinations where id=p_destination_id for update;
   if not found then raise exception 'REFUND_DESTINATION_NOT_FOUND'; end if;
@@ -68,7 +68,7 @@ declare
   v_version integer;
 begin
   if coalesce(auth.jwt()->>'role','')<>'service_role' and current_user<>'postgres' then raise exception 'SERVICE_ROLE_REQUIRED'; end if;
-  if p_actor_type is null or p_actor_type not in ('TREASURY','STRATEGIC_LEAD','SYSTEM') then raise exception 'MCF_AUTHORITY_REQUIRED'; end if;
+  if p_actor_type is null or p_actor_type not in ('TREASURY','SYSTEM') then raise exception 'MCF_AUTHORITY_REQUIRED'; end if;
   if p_basis_type is null or p_basis_type not in ('ORIGINAL_FUNDING_SOURCE','COMMERCIAL_AGREEMENT','PRINCIPAL_INSTRUCTION','THIRD_PARTY_AUTHORITY','STRATEGIC_AUTHORITY_DECISION') then
     raise exception 'INVALID_REFUND_ENTITLEMENT_BASIS';
   end if;
