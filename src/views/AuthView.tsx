@@ -6,7 +6,6 @@ import {
   KeyRound,
   Link2,
   Lock,
-  MailCheck,
   Maximize2,
   Minimize2,
   MousePointerClick,
@@ -19,7 +18,7 @@ import { friendlyAccessCodeError } from '../lib/plainLanguage';
 import Spline from '@splinetool/react-spline';
 
 interface AuthViewProps {
-  initialMode?: 'paired' | 'login' | 'register' | 'verify' | 'reset' | 'mfa-setup';
+  initialMode?: 'paired' | 'login' | 'register' | 'reset' | 'mfa-setup';
   initialEmail?: string;
   initialToken?: string;
   initialAccessCode?: string;
@@ -37,17 +36,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
   onRetrySession,
   onAuthenticated,
 }) => {
-  const resolvedDefaultMode: 'paired' | 'login' | 'verify' | 'reset' | 'mfa-setup' =
-    initialMode === 'reset' ||
-    initialMode === 'login' ||
-    initialMode === 'verify' ||
-    initialMode === 'mfa-setup'
+  const resolvedDefaultMode: 'paired' | 'login' | 'reset' | 'mfa-setup' =
+    initialMode === 'reset' || initialMode === 'login' || initialMode === 'mfa-setup'
       ? initialMode
       : 'paired';
 
-  const [mode, setMode] = useState<'paired' | 'login' | 'verify' | 'reset' | 'mfa-setup'>(
-    resolvedDefaultMode,
-  );
+  const [mode, setMode] = useState<'paired' | 'login' | 'reset' | 'mfa-setup'>(resolvedDefaultMode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -64,11 +58,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [showRegConfirm, setShowRegConfirm] = useState(false);
 
-  // Email Verification (via GAS Verification Mail Link or Code)
-  const [verifyEmail, setVerifyEmail] = useState(initialEmail);
-  const [verifyToken, setVerifyToken] = useState(initialMode === 'verify' ? initialToken : '');
-
-  // Returning Operator: Email & Password Sign In
+verify state  // Returning Operator: Email & Password Sign In
   const [loginEmail, setLoginEmail] = useState(initialEmail);
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
@@ -124,10 +114,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setMode('reset');
       setResetStep('confirm');
       setResetToken(initialToken);
-    } else if (initialMode === 'verify') {
-      setMode('verify');
-      if (initialEmail) setVerifyEmail(initialEmail);
-      if (initialToken) setVerifyToken(initialToken);
     } else if (initialMode === 'mfa-setup') {
       setMode('mfa-setup');
       setMfaSetupComplete(false);
@@ -185,7 +171,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         setLoginEmail(pairedEmail.trim());
         setMode('login');
         setNotice(
-          `An operator workspace already exists for ${pairedEmail.trim()}. Sign in with your password below (or use Verify Email if you still need to confirm your 6-digit code).`,
+          `An operator workspace already exists for ${pairedEmail.trim()}. Sign in with your password below, or use Forgot Password if you need to reset your credentials.`,
         );
         return;
       }
@@ -227,111 +213,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
         legal_name: regCompany.trim() || `${regName.trim()} Aviation Ltd`,
         registration_number: regNumber.trim() || `RC-${Math.floor(100000 + Math.random() * 899999)}`,
       });
-      setVerifyEmail(res.email);
-      setVerifyToken('');
       setLoginEmail(res.email);
       setLoginPassword('');
       setLoginMfaCode('');
       setMfaPrompt(false);
       setShowFullRegForm(false);
-
-      if (res.verification_required) {
-        setMode('verify');
-        if (res.email_dispatched === false) {
-          setNotice(
-            `Your operator account for ${res.email} was created, waiting for email verification.`,
-          );
-          setError(
-            res.mail_error ||
-              'The verification email could not be delivered yet. Click Resend verification email or check your mail engine configuration.',
-          );
-        } else {
-          setNotice(
-            `Your operator account is created. A 6-digit verification code has been sent to ${res.email} (expires in 1 hour). Enter it below to activate sign-in.`,
-          );
-        }
-      } else {
-        setMode('login');
-        setNotice(
-          'Your operator account is ready. Sign in with your email and new password. You will be asked to configure your authenticator before accessing the OCC.',
-        );
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'EMAIL_VERIFICATION_PENDING') {
-        setVerifyEmail(pairedEmail.trim());
-        setVerifyToken('');
-        setShowFullRegForm(false);
-        setMode('verify');
-        setNotice(err.message);
-      } else {
-        setError(err instanceof ApiError ? err.message : 'Registration could not be completed.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleVerifyEmail(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setNotice(null);
-    setBusy(true);
-    try {
-      const res = await occApi.verifyEmail(verifyEmail.trim(), verifyToken.trim());
-      if (res.mfa_enrollment_required) {
-        try {
-          const enrollment = await occApi.beginMfaEnrollment();
-          setMfaSecret(enrollment.secret);
-          setMfaSetupCode('');
-          setMfaRecoveryCodes([]);
-          setMfaSetupComplete(false);
-          setMode('mfa-setup');
-          setNotice(
-            'Your email address is verified. Configure an authenticator app now to unlock the OCC.',
-          );
-          return;
-        } catch (mfaErr) {
-          setAuthToken(null);
-          setLoginEmail(verifyEmail.trim());
-          setMode('login');
-          setNotice('Your email address is verified.');
-          setError(
-            mfaErr instanceof ApiError
-              ? mfaErr.message
-              : 'Please sign in below to finish authenticator setup.',
-          );
-          return;
-        }
-      }
-      await onAuthenticated();
-    } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : 'Verification code is invalid or expired.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleResendVerification() {
-    if (!verifyEmail.trim()) {
-      setError('Enter your registered email address first.');
-      return;
-    }
-    setError(null);
-    setNotice(null);
-    setBusy(true);
-    try {
-      const res = await occApi.resendVerification(verifyEmail.trim());
+      setMode('login');
       setNotice(
-        res.mail_dispatched
-          ? `Verification email sent to ${verifyEmail.trim()}. Check your inbox (and spam folder) for the 6-digit code.`
-          : `If an unverified operator account matches ${verifyEmail.trim()}, a new 6-digit code has been sent. Already verified? Switch to Password Sign In.`,
+        'Your operator account is active. Sign in with your email and new password. You will be asked to configure your authenticator before accessing the OCC.',
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not resend verification email.');
+      setError(err instanceof ApiError ? err.message : 'Registration could not be completed.');
     } finally {
       setBusy(false);
     }
@@ -375,13 +267,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
       if (err instanceof ApiError && err.code === 'MFA_REQUIRED') {
         setMfaPrompt(true);
         setNotice('Two-step verification is enabled. Enter the six-digit code from your authenticator app or a recovery code.');
-      } else if (err instanceof ApiError && err.code === 'EMAIL_VERIFICATION_REQUIRED') {
-        setVerifyEmail(loginEmail.trim());
-        setVerifyToken('');
-        setMode('verify');
-        setNotice(
-          'Your email address has not been verified yet. Enter the verification code sent to your email or resend a new verification email below.',
-        );
       } else {
         setError(err instanceof ApiError ? err.message : 'Could not sign in right now.');
       }
@@ -618,19 +503,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   <span>Password Sign In</span>
                 </LiquidGlassButton>
 
-                <LiquidGlassButton
-                  mode={mode === 'verify' ? 'blue' : 'locked'}
-                  size="xs"
-                  onClick={() => {
-                    setError(null);
-                    setNotice(null);
-                    setMode('verify');
-                  }}
-                >
-                  <MailCheck className="w-3.5 h-3.5" />
-                  <span>Verify Email</span>
-                </LiquidGlassButton>
-              </div>
+verify email nav button              </div>
             </div>
           )}
 
@@ -809,52 +682,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </form>
           )}
 
-          {/* Email Ownership Verification Modal/View */}
-          {mode === 'verify' && (
-            <form onSubmit={handleVerifyEmail} className="space-y-4">
-              <div>
-                <div className="text-xs font-medium text-white">Verify Your Email Address</div>
-                <p className="text-xs text-[#9E9CB5] mt-1">
-                  Enter your operator email and the 6-digit verification code sent by 15D Wings™ Mailer (expires in 1 hour).
-                </p>
-              </div>
-              <NeoInset className="space-y-3">
-                <input
-                  required
-                  type="email"
-                  value={verifyEmail}
-                  onChange={(e) => setVerifyEmail(e.target.value)}
-                  placeholder="Registered operator email address"
-                  className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white"
-                />
-                <input
-                  required
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={verifyToken}
-                  onChange={(e) => setVerifyToken(e.target.value.replace(/\s+/g, ''))}
-                  placeholder="6-digit verification code from email"
-                  className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm tracking-widest text-white font-mono-tabular"
-                />
-              </NeoInset>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => void handleResendVerification()}
-                  disabled={busy}
-                  className="text-xs text-sky-300 hover:underline disabled:opacity-50"
-                >
-                  Resend verification email
-                </button>
-                <LiquidGlassButton mode="emerald" type="submit" disabled={busy}>
-                  <span>{busy ? 'Verifying...' : 'Verify & Continue'}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </LiquidGlassButton>
-              </div>
-            </form>
-          )}
-
-          {/* STEP 2 (AFTER EMAIL VERIFY / PASSWORD SIGN IN): Authenticator MFA Setup */}
+          {/* Authenticator MFA Setup */}
           {mode === 'mfa-setup' && (
             <div className="space-y-4">
               <div>
