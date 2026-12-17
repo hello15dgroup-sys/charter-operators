@@ -164,11 +164,12 @@ export async function runMissionAmlScreenings(
   }
 
   const provider=providerQ.data;
+  const activeProvider=provider?.provider_status==='ACTIVE'&&provider.environment===environment?provider:null;
   let providerCapabilityRows:Array<{capability_status:string;jurisdiction_code:string;effective_from:string;effective_until:string|null;priority:number}>=[];
-  if(provider?.provider_status==='ACTIVE'){
+  if(activeProvider){
     const {data,error}=await admin.from('verification_provider_capabilities')
       .select('capability_status,jurisdiction_code,effective_from,effective_until,priority')
-      .eq('provider_id',provider.id).eq('capability_code','AML_SCREENING');
+      .eq('provider_id',activeProvider.id).eq('capability_code','AML_SCREENING');
     if(error) throw error;
     providerCapabilityRows=(data||[]) as typeof providerCapabilityRows;
   }
@@ -223,30 +224,28 @@ export async function runMissionAmlScreenings(
         continue;
       }
 
-      const capabilityReady=Boolean(provider&&provider.provider_status==='ACTIVE'&&
-        provider.environment===environment&&capabilityIsActive(providerCapabilityRows,subject.country_code,now)&&
+      const capabilityReady=Boolean(activeProvider&&capabilityIsActive(providerCapabilityRows,subject.country_code,now)&&
         endpoint&&appId&&apiKey);
       if(!current||current.status!=='PENDING'){
         current=await createCase(admin,{
-          missionId,subjectId:subject.id,screeningType,providerId:capabilityReady?provider.id:null,
+          missionId,subjectId:subject.id,screeningType,providerId:capabilityReady?activeProvider!.id:null,
           providerReference:null,initialStatus:'PENDING',
           normalizedResult:{provider:'DOJAH',reason_code:capabilityReady?'AWAITING_PROVIDER_SCREENING':'PROVIDER_CONFIGURATION_REQUIRED'},
           actorId:options.actorId,
         });
       }
-      if(capabilityReady&&party.verification_status==='VERIFIED'){
-        reference=reference||(current.provider_id===provider.id?current.provider_reference:null)||providerReference();
-        if(current.provider_id!==provider.id||current.provider_reference!==reference){
-          current=await updatePendingCaseProvider(admin,current,provider.id,reference,options.actorId);
+      if(activeProvider&&capabilityReady&&party.verification_status==='VERIFIED'){
+        reference=reference||(current.provider_id===activeProvider.id?current.provider_reference:null)||providerReference();
+        if(current.provider_id!==activeProvider.id||current.provider_reference!==reference){
+          current=await updatePendingCaseProvider(admin,current,activeProvider.id,reference,options.actorId);
         }
         needsProviderRun.push(screeningType);
       }
       casesForSubject.set(screeningType,current);
     }
 
-    const eligibleForProvider=Boolean(provider&&provider.provider_status==='ACTIVE'&&provider.environment===environment&&
-      capabilityIsActive(providerCapabilityRows,subject.country_code,now)&&endpoint&&appId&&apiKey);
-    if(needsProviderRun.length&&eligibleForProvider&&party.verification_status==='VERIFIED'&&reference){
+    const eligibleForProvider=Boolean(activeProvider&&capabilityIsActive(providerCapabilityRows,subject.country_code,now)&&endpoint&&appId&&apiKey);
+    if(needsProviderRun.length&&activeProvider&&eligibleForProvider&&party.verification_status==='VERIFIED'&&reference){
       const subjectInput:DojahAmlSubject={
         id:subject.id,subjectKind:isLegalEntity?'LEGAL_ENTITY':'PERSON',
         canonicalName:subject.canonical_name,countryCode:subject.country_code,
@@ -286,7 +285,7 @@ export async function runMissionAmlScreenings(
           actorType:'PROVIDER_API',actorId:'DOJAH_AML_V2',
         });
         casesForSubject.set(screeningType,{...current,status:decision.status,risk_level:decision.riskLevel,
-          expires_at:decision.expiresAt?.toISOString()||null,provider_reference:reference,provider_id:provider.id});
+          expires_at:decision.expiresAt?.toISOString()||null,provider_reference:reference,provider_id:activeProvider.id});
       }
       outcomes.push({subject_id:subject.id,status:'SCREENED',provider_reference:reference,
         screening_types:needsProviderRun,
@@ -304,8 +303,7 @@ export async function runMissionAmlScreenings(
 
   const providerReadyForAnyParty=selectedParties.some(party=>{
     const subject=subjectById.get(party.subject_id);
-    return Boolean(subject&&provider&&provider.provider_status==='ACTIVE'&&provider.environment===environment&&
-      capabilityIsActive(providerCapabilityRows,subject.country_code,now)&&endpoint&&appId&&apiKey);
+    return Boolean(subject&&activeProvider&&capabilityIsActive(providerCapabilityRows,subject.country_code,now)&&endpoint&&appId&&apiKey);
   });
   return {
     success:true,mission_id:missionId,provider:'DOJAH',provider_ready:providerReadyForAnyParty,
