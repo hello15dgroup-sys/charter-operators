@@ -5,7 +5,37 @@ import {
   resolveDojahAmlCategoryOutcome,
   runDojahAmlScreening,
 } from './dojahAml.ts';
-import { deduplicateAmlScreeningParties } from './missionAmlMonitoring.ts';
+import { deduplicateAmlScreeningParties, hasVerifiedCoreIdentity } from './missionAmlMonitoring.ts';
+
+describe('core identity precondition for AML data transfer',()=>{
+  test('requires a passed identity-document case for a person, not liveness alone',()=>{
+    expect(hasVerifiedCoreIdentity('PERSON',[
+      {id:'1',subject_id:'s',capability_code:'LIVENESS',status:'VERIFIED',decision:'PASS',expires_at:null,created_at:'2026-12-16T00:00:00Z'},
+    ],Date.parse('2026-12-17T00:00:00Z'))).toBe(false);
+    expect(hasVerifiedCoreIdentity('PERSON',[
+      {id:'2',subject_id:'s',capability_code:'IDENTITY_DOCUMENT_VERIFICATION',status:'VERIFIED',decision:'PASS',expires_at:null,created_at:'2026-12-16T00:00:00Z'},
+    ],Date.parse('2026-12-17T00:00:00Z'))).toBe(true);
+  });
+
+  test('requires business verification for legal entities',()=>{
+    expect(hasVerifiedCoreIdentity('LEGAL_ENTITY',[
+      {id:'1',subject_id:'s',capability_code:'IDENTITY_DOCUMENT_VERIFICATION',status:'VERIFIED',decision:'PASS',expires_at:null,created_at:'2026-12-16T00:00:00Z'},
+    ],Date.parse('2026-12-17T00:00:00Z'))).toBe(false);
+    expect(hasVerifiedCoreIdentity('LEGAL_ENTITY',[
+      {id:'2',subject_id:'s',capability_code:'BUSINESS_VERIFICATION',status:'VERIFIED',decision:'PASS',expires_at:null,created_at:'2026-12-16T00:00:00Z'},
+    ],Date.parse('2026-12-17T00:00:00Z'))).toBe(true);
+  });
+
+  test('does not accept an expired or superseded core identity pass',()=>{
+    expect(hasVerifiedCoreIdentity('PERSON',[
+      {id:'1',subject_id:'s',capability_code:'IDENTITY_DOCUMENT_VERIFICATION',status:'VERIFIED',decision:'PASS',expires_at:'2026-12-16T00:00:00Z',created_at:'2026-12-15T00:00:00Z'},
+    ],Date.parse('2026-12-17T00:00:00Z'))).toBe(false);
+    expect(hasVerifiedCoreIdentity('PERSON',[
+      {id:'1',subject_id:'s',capability_code:'IDENTITY_DOCUMENT_VERIFICATION',status:'VERIFIED',decision:'PASS',expires_at:null,created_at:'2026-12-15T00:00:00Z'},
+      {id:'2',subject_id:'s',capability_code:'IDENTITY_DOCUMENT_VERIFICATION',status:'REJECTED',decision:'FAIL',expires_at:null,created_at:'2026-12-16T00:00:00Z'},
+    ],Date.parse('2026-12-17T00:00:00Z'))).toBe(false);
+  });
+});
 
 describe('mission party AML screening subject selection',()=>{
   test('screens a persistent subject once across multiple mission roles and fails closed if any role is not verified',()=>{
