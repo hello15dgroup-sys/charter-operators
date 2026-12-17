@@ -29,6 +29,10 @@ export interface SandboxPersona {
   orm_operator_uuid?: string | null;
   orm_operator_code?: string | null;
   orm_identity_linked?: boolean;
+  academy_required?: boolean;
+  academy_status?: string | null;
+  academic_score?: number | null;
+  academy_completed_at?: string | null;
   organisation_name: string;
   standing: string;
 }
