@@ -158,7 +158,7 @@ begin
        external_transaction_reference,amount,currency_code,status)
     values
       (v_evidence.mission_id,p_evidence_id,p_verified_payer_subject_id,p_recipient_subject_id,
-       p_provider_code,p_provider_reference,v_evidence.amount,v_evidence.currency_code,'OBSERVED')
+       p_provider_code,coalesce(nullif(btrim(p_provider_reference),''),v_evidence.external_transaction_reference),v_evidence.amount,v_evidence.currency_code,'OBSERVED')
     on conflict (payment_evidence_id) do nothing;
   end if;
 
