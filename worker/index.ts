@@ -5,7 +5,7 @@ import { setDocumentIntelligenceBinding } from '../server/services/documentIntel
 import { initPersistence, persistStoreNow } from '../server/services/persistence.ts';
 import { store } from '../server/store.ts';
 import { getSupabaseAdmin } from '../server/services/supabase.ts';
-import { verifySessionToken } from '../server/auth.ts';
+import { ROLE_PERMISSIONS, verifySessionToken } from '../server/auth.ts';
 import { hmacSha256 } from '../server/services/workerCrypto.ts';
 import { assessMissionIntelligence } from '../server/services/missionIntelligence.ts';
 import { dispatchMtlegNotificationOutbox } from '../server/services/mtlegOutbox.ts';
@@ -111,6 +111,7 @@ async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Re
     .select('id,organisation_id,role,status')
     .eq('user_id', session.uid).eq('organisation_id', session.orgId).eq('status', 'ACTIVE').maybeSingle();
   if (membershipError || !membership) return unavailable(403, 'ORGANISATION_MEMBERSHIP_REQUIRED', 'Active OCC organisation membership is required.');
+  if (!(String(membership.role) in ROLE_PERMISSIONS)) return unavailable(403, 'ORGANISATION_ROLE_INVALID', 'The OCC membership role is not recognised.');
   const { data: organisation, error: organisationError } = await client.from('organisations')
     .select('id,orm_operator_id').eq('id', session.orgId).maybeSingle();
   if (organisationError || !organisation?.orm_operator_id) return unavailable(409, 'ORM_IDENTITY_REQUIRED', 'This OCC organisation is not linked to a permanent ORM identity.');
