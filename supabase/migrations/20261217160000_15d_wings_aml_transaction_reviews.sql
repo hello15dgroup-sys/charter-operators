@@ -1,3 +1,7 @@
+alter table public.mission_integrity_events drop constraint if exists mission_integrity_events_domain_check;
+alter table public.mission_integrity_events add constraint mission_integrity_events_domain_check
+  check (domain in ('IDENTITY','COMMERCIAL','PAYMENT','AML','MCF','FLIGHT','OVERALL'));
+
 -- AML screening and transaction review history. Raw observations remain immutable.
 
 create table if not exists public.mission_aml_transaction_reviews (
