@@ -122,6 +122,38 @@ const articles: Article[] = [
       { heading: 'What to include', bullets: ['Mission reference and organisation name.', 'The exact issue and when it arose.', 'The action already taken and the decision or clarification needed.', 'Relevant document, supplier or airport references.'] },
     ],
   },
+  {
+    id: 'payouts',
+    title: 'Payouts, virtual accounts and stablecoin settlement',
+    intro: 'Understand the standard settlement routes and the difference between a virtual account, a secured mission allocation and a withdrawable balance.',
+    sections: [
+      { heading: 'Operators receiving settlement in Nigeria', body: ['The standard settlement route is an approved NGN Dedicated Virtual Account (DVA) or other eligible virtual-account arrangement. A DVA is a dedicated account reference that helps identify and reconcile funds to the correct operator or transaction.', 'The virtual-account model is designed to support efficient, potentially same-day financial settlement. Actual timing depends on bank and provider cut-off times, compliance checks, transaction validation, service availability and any applicable restrictions. Same-day settlement is not guaranteed.'] },
+      { heading: 'Operators based outside Nigeria', body: ['The standard international settlement preference is USDT stablecoin, subject to operator eligibility, supported asset and network, wallet verification, screening and written confirmation of the payout instructions.', 'If your organisation prefers a different payment method, contact the ICC before payout instructions are finalised. The ICC will confirm which routes are available for your jurisdiction and account. Never send funds to an unverified wallet or use a different network from the one confirmed for the transaction.'] },
+      { heading: 'Financial providers and verification', body: ['15D Wings™ works with financial providers for relevant banking, virtual-account, payment and digital-asset services. Applicable authorisations are specific to the provider, product and jurisdiction. The relevant provider and service route will be identified during payout onboarding or in the transaction instructions.', 'KYC, account creation, payout-destination verification and activation are separate controls. A submitted bank account or wallet address is not active until the relevant verification and approval steps are complete. Never share private keys, seed phrases or wallet recovery codes.'] },
+      { heading: 'Keep the balances distinct', bullets: ['Agreed payout: the commercial amount agreed for the operator.', 'Secured allocation: the amount allocated to the mission under the applicable funding arrangement.', 'Withdrawable balance: the amount that has met release conditions.', 'Disbursed amount: the amount already paid.', 'Remaining secured balance: the portion still allocated and not yet released.'] },
+    ],
+  },
+  {
+    id: 'disbursement-evidence',
+    title: 'Disbursement, expense evidence and reconciliation',
+    intro: 'Every expense request must be necessary, attributable to a specific mission and supported by evidence.',
+    sections: [
+      { heading: 'Eligible mission expenses', bullets: ['Aircraft positioning or repositioning.', 'Landing, parking, navigation and ground-handling charges.', 'Fuel, permits and regulatory charges.', 'Approved crew positioning or flight-specific supplier mobilisation.', 'Other necessary costs directly attributable to the identified mission.'] },
+      { heading: 'What to submit', body: ['Provide the mission reference, expense category and description, supplier or beneficiary, amount and currency, reason, required payment date and supporting documents. Disclose deposits, advances, existing fuel credits, prior funding, refunds, discounts and other settlement arrangements.', 'For email evidence, use the subject format [MISSION REFERENCE] – [EXPENSE CATEGORY] – [AIRPORT / LOCATION]. Attach legible invoices, quotes, payment instructions, authority assessments, tariffs, receipts or proof of payment as applicable. An invoice is not proof of payment, and a receipt alone does not prove that an expense was eligible.'] },
+      { heading: 'Cost-incurring and non-cost-incurring readiness', body: ['Cost-incurring items may support a phased disbursement when the expense is approved, necessary, evidenced and due. Non-cost-incurring items—such as assigning existing fleet aircraft, allocating existing crew, internal scheduling or reusing valid documents—advance readiness but do not create artificial reimbursement claims. Neither category reduces the agreed operator contract value.'] },
+      { heading: 'Reconciliation', body: ['Use advances only for the approved expense. Retain supplier confirmations and receipts, report unused funds, excess payments, refunds and credits, and cooperate with reconciliation. A submission is not approval; each request is reviewed for mission relevance, necessity, evidence sufficiency, beneficiary and amount consistency, duplication and timing.'] },
+    ],
+  },
+  {
+    id: 'mission-chat',
+    title: 'Mission chat and contacting the ICC',
+    intro: 'Mission communications should be easy to locate, tied to the correct mission and visible to the authorised operator and ICC teams.',
+    sections: [
+      { heading: 'Mission chat: OCC ↔ ICC', body: ['The mission chat is intended to be a small, mission-specific conversation panel between the operator’s OCC users and the 15D Internal Command Centre (ICC). It should remain attached to the mission record so both teams can follow clarifications, evidence requests, updates and coordination in context.', 'Use the mission reference in the conversation and keep messages factual. The chat is a coordination and record-keeping channel; it does not replace a signed contract, formal expense approval, regulatory reporting, emergency procedures or the Pilot-in-Command’s authority. Do not use WhatsApp as the official mission record channel.'] },
+      { heading: 'ICC email addresses', bullets: ['Operations and mission matters: ops@15dwings.com.ng', 'ICC support and assistance: icc@15dwings.com.ng'] },
+      { heading: 'When emailing', body: ['Include the mission reference, organisation name, concise issue description and relevant evidence. Use CC recipients only where they are authorised to receive the information. For an urgent mission blocker, use the fastest available in-platform route and do not rely on an unattended email alone.'] },
+    ],
+  },
 ];
 
 type AcademyFeedbackItem = {
@@ -240,7 +272,7 @@ export const HelpSupportView: React.FC<{
               )}
               {assessmentLoading && <p className="text-xs text-slate-500 mt-4">Loading your official assessment…</p>}
               {assessmentError && <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{assessmentError}</div>}
-              {!assessmentLoading && assessment && assessment.status !== 'PASSED' && (
+              {!assessmentLoading === false && assessment && assessment.status !== 'PASSED' && !result && (
                 <>
                   <div className="space-y-5 mt-5">
                     {quiz.map((item, index) => {
@@ -265,6 +297,15 @@ export const HelpSupportView: React.FC<{
                   <p className="text-[11px] leading-5 text-slate-500 mt-4">Pass mark: {assessment.pass_score}%. Your answers are graded by the authenticated server. Attempts are recorded in an append-only assessment history; browser-side score changes cannot alter your official result. You may retry if you do not pass.</p>
                 </>
               )}
+              {assessment && assessment.status !== 'PASSED' && result && (
+                <div className="mt-5 rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="text-sm font-semibold text-slate-900">Assessment attempt recorded</div>
+                  <p className={`text-2xl font-semibold mt-2 ${result.passed ? 'text-emerald-700' : 'text-amber-700'}`}>{result.score}%</p>
+                  <p className="text-xs text-slate-600 mt-1">Attempt {result.attempt_number ?? '—'} · Pass mark {assessment.pass_score}% · {result.passed ? 'Passed' : 'Not yet passed'}</p>
+                  <p className="text-xs leading-5 text-slate-500 mt-2">The questions have been closed for this attempt. Your recorded score is retained. You can review the learning modules and retake the assessment when ready.</p>
+                  <button type="button" onClick={() => { setAnswers({}); setSubmitted(false); setFeedback([]); setResult(null); }} className="mt-3 rounded-lg border border-slate-300 text-slate-700 px-4 py-2 text-xs font-semibold">Retake assessment</button>
+                </div>
+              )}
             </section>
 
             <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-7">
@@ -273,7 +314,7 @@ export const HelpSupportView: React.FC<{
               <p className="text-sm text-slate-600 leading-7 mt-3">Use the in-dashboard chat, email or call options when available. Include your mission reference and the exact issue so the ICC can find the right record quickly.</p>
               <div className="grid sm:grid-cols-3 gap-3 mt-5">
                 <div className="border border-slate-200 rounded-xl p-4"><BookOpen size={17} className="text-[#1877F2]"/><div className="text-xs font-semibold mt-2">Help articles</div><p className="text-[11px] text-slate-500 leading-5 mt-1">Start with the relevant module above.</p></div>
-                <div className="border border-slate-200 rounded-xl p-4"><Mail size={17} className="text-[#1877F2]"/><div className="text-xs font-semibold mt-2">Email ICC</div><p className="text-[11px] text-slate-500 leading-5 mt-1">Use the support email shown in your operator account or mission notice.</p></div>
+                <div className="border border-slate-200 rounded-xl p-4"><Mail size={17} className="text-[#1877F2]"/><div className="text-xs font-semibold mt-2">Operations email</div><a href="mailto:ops@15dwings.com.ng" className="text-[11px] text-[#1877F2] leading-5 mt-1 block">ops@15dwings.com.ng</a><a href="mailto:icc@15dwings.com.ng" className="text-[11px] text-[#1877F2] leading-5 mt-1 block">icc@15dwings.com.ng · Support</a></div>
                 <div className="border border-slate-200 rounded-xl p-4"><Phone size={17} className="text-[#1877F2]"/><div className="text-xs font-semibold mt-2">Call ICC</div><p className="text-[11px] text-slate-500 leading-5 mt-1">Use the dashboard call function when enabled.</p></div>
               </div>
             </section>
