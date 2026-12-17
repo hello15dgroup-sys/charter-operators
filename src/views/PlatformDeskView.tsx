@@ -230,7 +230,7 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
               <option value="">Select existing ORM operator identity</option>
               {ormOperators.filter((operator) => !operator.linked_organisation_id).map((operator) => (
                 <option key={operator.id} value={operator.id}>
-                  {operator.operator_id} · {operator.company_name} · {operator.contact_email} · {operator.status} / {operator.compliance_status} · {operator.is_orm_eligible ? 'ORM eligible' : 'Not yet eligible'}
+                  {operator.operator_id} · {operator.company_name} · {operator.contact_email} · {operator.status} / {operator.compliance_status} · Academy: {operator.academic_status} · OII: {operator.integrity_index ?? 'Unassessed'} · {operator.is_orm_eligible ? 'ORM eligible' : 'Not yet eligible'}
                 </option>
               ))}
             </select>
@@ -373,6 +373,35 @@ export const PlatformDeskView: React.FC<PlatformDeskViewProps> = ({
               </NeoInset>
             );
           })}
+        </NeoCard>
+
+        <NeoCard className="space-y-4">
+          <div>
+            <div className="font-display-syncopate text-xs text-white">OPERATOR INTEGRITY & ACADEMY STANDING</div>
+            <p className="text-[11px] leading-5 text-[#9E9CB5] mt-2">Live ORM identity, official OII score and server-recorded Academy performance.</p>
+          </div>
+          <div className="space-y-2">
+            {ormOperators.map((operator) => (
+              <NeoInset key={operator.id} className="grid grid-cols-1 sm:grid-cols-[1.5fr_0.7fr_0.7fr_0.8fr] gap-3 items-center">
+                <div>
+                  <div className="text-xs text-white font-medium">{operator.company_name}</div>
+                  <div className="text-[10px] text-[#9E9CB5] mt-1">{operator.operator_id} · {operator.status}</div>
+                </div>
+                <div>
+                  <div className="text-[9px] tracking-widest text-[#85829B]">OII</div>
+                  <div className="text-sm text-white mt-1">{operator.integrity_index ?? 'UNASSESSED'} <span className="text-[10px] text-[#9E9CB5]">{operator.score_band}</span></div>
+                </div>
+                <div>
+                  <div className="text-[9px] tracking-widest text-[#85829B]">ACADEMY</div>
+                  <div className="text-xs text-white mt-1">{operator.academic_status === 'PASSED' ? `PASSED · ${operator.academic_score}%` : operator.academic_status}</div>
+                </div>
+                <div className="flex sm:justify-end">
+                  <AuthoritativeStateText status={operator.is_orm_eligible ? 'ORM_ELIGIBLE' : 'NOT_YET_ELIGIBLE'} />
+                </div>
+              </NeoInset>
+            ))}
+            {ormOperators.length === 0 && <p className="text-xs text-[#9E9CB5]">No ORM operator identities were returned.</p>}
+          </div>
         </NeoCard>
 
         {/* 2. Documents, Fleet, Bases & Crew Review Queue */}
