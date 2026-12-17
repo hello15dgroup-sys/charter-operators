@@ -222,7 +222,7 @@ export async function dispatchGasEmail(params: {
     }
 
     const responseText = await res.text().catch(() => '');
-    let parsed: { result?: string; ok?: boolean; accepted?: boolean; code?: string; error?: string; message?: string };
+    let parsed: { result?: string; ok?: boolean; accepted?: boolean; code?: string; error?: string; message?: string; attachments_attached?: boolean };
     try {
       parsed = JSON.parse(responseText) as {
         result?: string;
@@ -231,6 +231,7 @@ export async function dispatchGasEmail(params: {
         code?: string;
         error?: string;
         message?: string;
+        attachments_attached?: boolean;
       };
     } catch {
       const reason = `GAS relay returned a non-JSON acknowledgement (HTTP ${res.status})`;
@@ -239,6 +240,9 @@ export async function dispatchGasEmail(params: {
     }
 
     if (parsed?.result === 'accepted' || parsed?.ok === true || parsed?.accepted === true) {
+      if ((params.attachments || []).length > 0 && parsed.attachments_attached !== true) {
+        return { dispatched: false, reason: 'The mail relay accepted the message but did not confirm that the signed agreement attachment was included. Download the signed copy from Compliance.' };
+      }
       return { dispatched: true };
     }
 
