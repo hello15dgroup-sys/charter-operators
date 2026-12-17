@@ -1163,7 +1163,7 @@ adminRouter.post('/mission-integrity/missions/:missionId/aml/screenings', async 
   const missionId = String(req.params.missionId || '').trim();
   const subjectId = String(req.body?.subject_id || '').trim();
   const screeningType = String(req.body?.screening_type || '').toUpperCase();
-  if (!missionId || !subjectId || !['SANCTIONS','PEP','ADVERSE_MEDIA'].includes(screeningType)) {
+  if (!missionId || !subjectId || !['SANCTIONS','PEP','ADVERSE_MEDIA','BENEFICIAL_OWNERSHIP'].includes(screeningType)) {
     return sendError(res,400,'AML_SCREENING_INPUT_INVALID','Mission, mission-party subject and screening type are required.',req.requestId);
   }
   const { data: party, error: partyError } = await client.from('mission_party_roles')
