@@ -101,3 +101,42 @@ end;
 $function$;
 revoke all on function public.record_mission_source_of_funds_evidence_review(uuid,text,text,text,text,text) from public,anon,authenticated;
 grant execute on function public.record_mission_source_of_funds_evidence_review(uuid,text,text,text,text,text) to service_role;
+
+
+create or replace function private.enforce_broker_collection_source_evidence()
+returns trigger
+language plpgsql
+set search_path=''
+as $function$
+declare
+  v_declaration public.mission_payment_declarations%rowtype;
+begin
+  if new.evidence_leg='PAYMENT_TO_15D' and new.verification_status='VERIFIED' then
+    select * into v_declaration from public.mission_payment_declarations where id=new.declaration_id;
+    if not found then raise exception 'PAYMENT_DECLARATION_NOT_FOUND'; end if;
+    if v_declaration.expected_payer_subject_id is distinct from
+       coalesce(v_declaration.expected_remitter_subject_id,v_declaration.expected_payer_subject_id) then
+      if not exists (
+        select 1 from public.mission_payment_evidence source
+        where source.related_payment_evidence_id=new.id
+          and source.evidence_leg='SOURCE_TO_BROKER'
+          and source.verification_status='VERIFIED'
+          and source.transaction_status='SETTLED'
+          and source.source_type='MANUAL_REVIEW'
+          and source.verification_metadata->>'independent_confirmation'='true'
+          and source.payer_subject_id=v_declaration.expected_payer_subject_id
+          and source.recipient_subject_id=coalesce(v_declaration.expected_remitter_subject_id,v_declaration.expected_payer_subject_id)
+          and abs(source.amount-new.amount)<=0.01
+          and upper(source.currency_code)=upper(new.currency_code)
+      ) then
+        raise exception 'BROKER_SOURCE_OF_FUNDS_EVIDENCE_REQUIRED';
+      end if;
+    end if;
+  end if;
+  return new;
+end;
+$function$;
+drop trigger if exists trg_broker_collection_source_evidence_required on public.mission_payment_evidence;
+create trigger trg_broker_collection_source_evidence_required
+before insert or update on public.mission_payment_evidence
+for each row execute function private.enforce_broker_collection_source_evidence();
