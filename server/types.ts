@@ -59,6 +59,7 @@ export type ValidationDecision =
 
 export type AuthenticityStatus =
   | 'NOT_INDEPENDENTLY_VERIFIED'
+  | 'MANUALLY_REVIEWED'
   | 'REGULATORY_AUTHORITY_VERIFIED';
 
 export type PersistenceStatus = 'PERSISTED' | 'PARTIAL' | 'FAILED';
