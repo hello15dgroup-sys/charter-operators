@@ -73,3 +73,18 @@ The additive migrations create the OCC core schema and protected auth/MFA/mail t
 ## Security boundary
 
 The GAS relay response confirms that Apps Script accepted the message for sending. It is not a downstream inbox-delivery receipt. Mail delivery, bounces and complaints need provider-side telemetry if stronger delivery assurance is required.
+
+
+## ICC Admin service-to-service evidence review
+
+The dedicated ICC Admin Worker now has a signed service gateway for OCC manual document review. The ICC Worker authenticates the active Compliance & Integrity staff session with AAL2, then forwards only a signed request to the OCC service.
+
+- Internal upstream prefix: `/v1/internal/icc/compliance`
+- Reuses the existing manual-review queue, original-file preview and decision handlers.
+- Service authentication verifies a timestamp, one-time nonce and HMAC over the request body hash.
+- Nonces are consumed through `icc_authority_request_nonces`; replay or nonce-store failure is rejected.
+- The service assertion grants only `DOCUMENT_REVIEW` and cannot be supplied directly by the browser.
+
+Configure `OCC_COMPLIANCE_SHARED_SECRET` as a server-side secret on both the Charter Operators service and ICC Worker. Never commit the secret or expose it to the browser. The ICC Worker uses the `OCC_COMPLIANCE_API_URL` origin to reach this service.
+
+The ICC Admin deployment guide is `docs/ICC-EVIDENCE-REVIEW-DEPLOYMENT.md` in the ICC repository.
