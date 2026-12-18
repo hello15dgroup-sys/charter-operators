@@ -13,6 +13,7 @@ import {
 import { DocumentIntelligenceCard } from '../components/DocumentIntelligenceCard';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import { MissionIntelligencePanel } from '../components/MissionIntelligencePanel';
+import { OperatorMissionChat } from '../components/OperatorMissionChat';
 import {
   AuthoritativeStateText,
   NeoCard,
@@ -403,6 +404,8 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                       Your participation has been confirmed. Upload mission-specific permits or flight plans below — valid company and aircraft certificates are reused automatically.
                     </p>
                   </NeoInset>
+
+                  <OperatorMissionChat missionId={m.mission_reference} />
 
                   {/* Reusable Valid Company & Aircraft Certificates */}
                   {reusableDocs.length > 0 && (

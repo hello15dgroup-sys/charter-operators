@@ -32,6 +32,10 @@ run_worker_first = ["/v1/*", "/api/*"]
 binding = "DOCUMENT_INTELLIGENCE"
 service = "document-api"
 
+[[services]]
+binding = "COMMS_SERVICE"
+service = "15d-comms"
+
 [triggers]
 crons = ["*/15 * * * *"]
 
@@ -42,7 +46,8 @@ bindings = []
 # Runtime Environment Variables (Non-Sensitive)
 # Configure sensitive secrets separately via `wrangler secret put` or Dashboard
 # Secrets (`GEMINI_API_KEY`, `OCC_FILE_SIGNING_SECRET`, `OCC_SESSION_SECRET`,
-# `OCC_MFA_ENCRYPTION_KEY`, `SUPABASE_SERVICE_ROLE_KEY`).
+# `OCC_MFA_ENCRYPTION_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `COMMS_ISSUER_SECRET`).
+# COMMS_ISSUER_SECRET must match the `occ` key in the shared 15d-comms Worker.
 # Optional OPEN_METEO_BASE_URL points to a separately operated HTTPS Open-Meteo instance.
 # ------------------------------------------------------------------------------
 [vars]
