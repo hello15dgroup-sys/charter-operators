@@ -60,5 +60,7 @@ export interface OccWorkerEnv {
   DOJAH_EASYONBOARD_URL_TEMPLATE?: string;
   DOJAH_APP_ID?: string;
   DOJAH_API_KEY?: string;
+  DOJAH_KYC_WEBHOOK_SECRET?: string;
+  DOJAH_ENVIRONMENT?: string;
 
 }
