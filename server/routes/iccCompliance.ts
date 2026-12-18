@@ -29,6 +29,7 @@ iccComplianceRouter.get(
         submitted_by: doc.versions[doc.versions.length - 1]?.submitted_by || null,
         latest_intelligence: doc.latest_intelligence || null,
         latest_version: doc.versions[doc.versions.length - 1] || null,
+        version_history: doc.versions.map((version) => ({ version: version.version, file_name: version.file_name, status: version.status, submitted_at: version.submitted_at, reviewed_at: version.reviewed_at, validation_decision: version.validation_decision, authenticity_status: version.authenticity_status, reviewer_decision_reason: version.reviewer_decision_reason })),
       }));
 
     const crewDocuments = store.crewDocuments
@@ -46,6 +47,7 @@ iccComplianceRouter.get(
         submitted_by: doc.versions[doc.versions.length - 1]?.submitted_by || null,
         latest_intelligence: doc.latest_intelligence || null,
         latest_version: doc.versions[doc.versions.length - 1] || null,
+        version_history: doc.versions.map((version) => ({ version: version.version, file_name: version.file_name, status: version.status, submitted_at: version.submitted_at, reviewed_at: version.reviewed_at, validation_decision: version.validation_decision, authenticity_status: version.authenticity_status, reviewer_decision_reason: version.reviewer_decision_reason })),
       }));
 
     const missionEvidence = store.missions.flatMap((mission) =>
