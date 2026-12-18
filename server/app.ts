@@ -14,6 +14,7 @@ import { verificationRouter } from './routes/verification.ts';
 import { iccComplianceRouter } from './routes/iccCompliance.ts';
 import { iccEmptyLegsRouter } from './routes/iccEmptyLegs.ts';
 import { publicMtlegRouter } from './routes/publicMtleg.ts';
+import { principalConfirmationRouter } from './routes/principalConfirmation.ts';
 
 export interface CreateOccAppOptions {
   onMutateSuccess?: () => void;
@@ -51,6 +52,9 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
     }
     next();
   });
+
+  // Public, one-time principal confirmation links are bearer-token scoped and do not require broker login.
+  app.use('/v1/principal-confirmation', principalConfirmationRouter);
 
   // Public, server-rendered MTLEG opportunity pages and customer interest intake.
   app.use(publicMtlegRouter);

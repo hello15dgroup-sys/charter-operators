@@ -1110,7 +1110,92 @@ adminRouter.post('/decisions', async (req: AuthenticatedRequest, res: Response) 
 });
 
 
+async function createPrincipalConfirmationInvitation(
+  req: AuthenticatedRequest,
+  res: Response,
+  scope: { engagementId?: string; declarationId?: string },
+) {
+  const client=getSupabaseAdmin();
+  if(!client) return sendError(res,503,'PRINCIPAL_CONFIRMATION_UNAVAILABLE','Principal confirmation service is unavailable.',req.requestId);
+
+  const recipientEmail=String(req.body?.recipient_email||'').trim().toLowerCase();
+  const contactSource=String(req.body?.contact_source||'').trim().toUpperCase();
+  const contactEvidenceReference=String(req.body?.contact_evidence_reference||'').trim();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)||
+     !['INDEPENDENTLY_SOURCED','PREVIOUSLY_VERIFIED'].includes(contactSource)||
+     !contactEvidenceReference) {
+    return sendError(res,400,'PRINCIPAL_INVITATION_INPUT_INVALID',
+      'Provide a valid principal email, independently sourced contact classification and evidence reference.',req.requestId);
+  }
+
+  try {
+    let missionId='';
+    let principalSubjectId='';
+    if(scope.engagementId){
+      const {data,error}=await client.from('mission_commercial_engagements')
+        .select('id,mission_id,principal_subject_id,status')
+        .eq('id',scope.engagementId).maybeSingle();
+      if(error) throw error;
+      if(!data) return sendError(res,404,'COMMERCIAL_ENGAGEMENT_NOT_FOUND','Commercial engagement was not found.',req.requestId);
+      missionId=data.mission_id;
+      principalSubjectId=data.principal_subject_id;
+    } else if(scope.declarationId){
+      const {data,error}=await client.from('mission_payment_declarations')
+        .select('id,mission_id,principal_subject_id,declaration_status')
+        .eq('id',scope.declarationId).maybeSingle();
+      if(error) throw error;
+      if(!data) return sendError(res,404,'PAYMENT_DECLARATION_NOT_FOUND','Payment declaration was not found.',req.requestId);
+      missionId=data.mission_id;
+      principalSubjectId=data.principal_subject_id;
+    }
+
+    const rawToken=crypto.randomBytes(32).toString('hex');
+    const tokenHash=crypto.createHash('sha256').update(rawToken).digest('hex');
+    const emailHash=crypto.createHash('sha256').update(recipientEmail).digest('hex');
+    const expiresAt=new Date(Date.now()+24*60*60*1000).toISOString();
+    const {data:created,error:createError}=await client.rpc('create_mission_principal_confirmation_invitation',{
+      p_mission_id:missionId,
+      p_engagement_id:scope.engagementId||null,
+      p_payment_declaration_id:scope.declarationId||null,
+      p_principal_subject_id:principalSubjectId,
+      p_recipient_email_hash:emailHash,
+      p_contact_source:contactSource,
+      p_contact_reference_hash:emailHash,
+      p_contact_evidence_reference:contactEvidenceReference.slice(0,500),
+      p_token_hash:tokenHash,
+      p_expires_at:expiresAt,
+      p_created_by_auth_user_id:req.auth!.userId,
+    });
+    if(createError) {
+      const message=String(createError.message||'');
+      const code=message.includes('INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED')?'INDEPENDENT_PRINCIPAL_CONTACT_REQUIRED':
+        message.includes('NOT_CONFIRMABLE')?'PRINCIPAL_CONFIRMATION_SCOPE_NOT_ACTIVE':
+        'PRINCIPAL_INVITATION_CREATE_FAILED';
+      return sendError(res,409,code,'The principal confirmation invitation could not be issued against the current mission records.',req.requestId);
+    }
+    return sendSuccess(res,201,{
+      invitation_id:created?.invitation_id,
+      expires_at:created?.expires_at,
+      recipient_email:recipientEmail,
+      confirmation_path:'/v1/principal-confirmation/'+rawToken,
+      delivery_action:'SEND_USING_PREMIUM_MAIL_STUDIO',
+      token_storage:'HASH_ONLY',
+    },req.requestId);
+  } catch(error) {
+    console.error('[Mission Integrity] Principal confirmation invitation creation failed.',error);
+    return sendError(res,503,'PRINCIPAL_INVITATION_CREATE_FAILED','Principal confirmation invitation could not be created.',req.requestId);
+  }
+}
+
 // 15D Wings™ Mission Integrity: restricted ICC review and financial-authority workflows.
+missionIntegrityRouter.post('/commercial-engagements/:engagementId/principal-invitations', requireIccPermission('COMMERCIAL_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  return createPrincipalConfirmationInvitation(req,res,{engagementId:req.params.engagementId});
+});
+
+missionIntegrityRouter.post('/payment-declarations/:declarationId/principal-invitations', requireIccPermission('PAYMENT_DECLARATION_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
+  return createPrincipalConfirmationInvitation(req,res,{declarationId:req.params.declarationId});
+});
+
 missionIntegrityRouter.post('/commercial-engagements/:engagementId/review', requireIccPermission('COMMERCIAL_REVIEW'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
   if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
