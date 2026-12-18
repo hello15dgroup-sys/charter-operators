@@ -260,7 +260,8 @@ export async function requireIccServiceAuth(
 
     const body = req.method === 'GET' ? '' : JSON.stringify(req.body ?? {});
     const bodyHash = createHash('sha256').update(body).digest('hex');
-    const expected = createHmac('sha256', secret).update(`${timestamp}\n${nonce}\n${actorId}\n${bodyHash}`).digest();
+    const signedPath = req.originalUrl || req.url;
+    const expected = createHmac('sha256', secret).update(`${timestamp}\n${nonce}\n${actorId}\n${req.method}\n${signedPath}\n${bodyHash}`).digest();
     const supplied = Buffer.from(signature, 'hex');
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
       sendError(res, 401, 'ICC_SERVICE_AUTHENTICATION_FAILED', 'The ICC service signature is invalid.', req.requestId);
