@@ -42,7 +42,7 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
 
   // Persist every successful mutation across operator, admin, and document routes
   app.use(['/v1/operator', '/v1/admin', '/v1/documents', '/v1/icc/compliance', '/v1/icc/empty-legs'], (req, res, next) => {
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) || (req.method === 'GET' && req.path.includes('/manual-review/') && req.path.endsWith('/file'))) {
       res.on('finish', () => {
         if (res.statusCode < 400) {
           onMutateSuccess();
