@@ -1009,7 +1009,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <img
               src="https://lh3.googleusercontent.com/d/1B6tY4uxzHWdxBXr9-RHJyxEdv2MHDMbV"
               alt="Central Bank of Nigeria"
-              className="w-12 h-10 object-contain shrink-0"
+              className="w-[34px] h-7 object-contain shrink-0"
               loading="lazy"
               referrerPolicy="no-referrer"
             />
@@ -1021,7 +1021,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <img
               src="https://lh3.googleusercontent.com/d/1Xyr18goju-aUmSM5_Ag4MUygZ7a43XJN"
               alt="Securities and Exchange Commission"
-              className="w-12 h-10 object-contain shrink-0"
+              className="w-[34px] h-7 object-contain shrink-0"
               loading="lazy"
               referrerPolicy="no-referrer"
             />
