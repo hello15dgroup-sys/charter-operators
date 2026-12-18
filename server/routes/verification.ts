@@ -5,6 +5,7 @@ import { ALLOWED_DOCUMENT_MIMES, validateFileMagicBytes } from '../services/docu
 import { getSupabaseBucket, uploadPrivateObject } from '../services/supabase.ts';
 import { getSupabaseAdmin } from '../services/supabase.ts';
 import { assessMissionIntegrity } from '../services/missionIntegrity.ts';
+import { hasVerifiedPartyRole, isCommercialEngagementReady, isPaymentDeclarationConfirmed } from '../services/missionIntegrityGuards.ts';
 import {
   launchVerificationProvider,
   makeVerificationReference,
@@ -421,9 +422,11 @@ verificationRouter.post('/missions/:missionId/commercial-engagements', handleReq
     if (missionError) throw missionError;
     if (!mission || mission.broker_id !== actor.brokerId) return reply(res, 404, { success: false, error: 'MISSION_NOT_FOUND' });
     const { data: principalRole, error: principalError } = await admin.from('mission_party_roles')
-      .select('id').eq('mission_id', missionId).eq('subject_id', principalSubjectId).eq('party_role', 'PRINCIPAL').maybeSingle();
+      .select('id,subject_id,party_role,verification_status').eq('mission_id', missionId).eq('subject_id', principalSubjectId).eq('party_role', 'PRINCIPAL').maybeSingle();
     if (principalError) throw principalError;
-    if (!principalRole) return reply(res, 409, { success: false, error: 'VERIFIED_PRINCIPAL_PARTY_REQUIRED' });
+    if (!principalRole || !hasVerifiedPartyRole([principalRole], principalSubjectId, ['PRINCIPAL'])) {
+      return reply(res, 409, { success: false, error: 'VERIFIED_PRINCIPAL_PARTY_REQUIRED' });
+    }
     const { data: existing, error: existingError } = await admin.from('mission_commercial_engagements')
       .select('id,status,principal_confirmation_status,version').eq('submission_idempotency_key', idempotencyKey).maybeSingle();
     if (existingError) throw existingError;
@@ -506,10 +509,11 @@ verificationRouter.post('/missions/:missionId/payment-declarations', async (req:
     if (missionError) throw missionError;
     if (!mission || mission.broker_id !== actor.brokerId) return reply(res, 404, { success: false, error: 'MISSION_NOT_FOUND' });
     const { data: engagement, error: engagementError } = await admin.from('mission_commercial_engagements')
-      .select('id,principal_subject_id,status').eq('id', engagementId).eq('mission_id', missionId).eq('broker_id', actor.brokerId).maybeSingle();
+      .select('id,principal_subject_id,status,principal_confirmation_status,signatory_authority_status,effective_from,effective_until')
+      .eq('id', engagementId).eq('mission_id', missionId).eq('broker_id', actor.brokerId).maybeSingle();
     if (engagementError) throw engagementError;
-    if (!engagement || engagement.principal_subject_id !== principalSubjectId || ['REJECTED','REVOKED','EXPIRED','SUPERSEDED'].includes(engagement.status)) {
-      return reply(res, 409, { success: false, error: 'ACTIVE_COMMERCIAL_ENGAGEMENT_REQUIRED' });
+    if (!engagement || engagement.principal_subject_id !== principalSubjectId || !isCommercialEngagementReady(engagement)) {
+      return reply(res, 409, { success: false, error: 'VERIFIED_COMMERCIAL_ENGAGEMENT_REQUIRED' });
     }
     const { data: existing, error: existingError } = await admin.from('mission_payment_declarations')
       .select('id,declaration_status,version').eq('submission_idempotency_key', idempotencyKey).maybeSingle();
@@ -517,13 +521,13 @@ verificationRouter.post('/missions/:missionId/payment-declarations', async (req:
     if (existing) return reply(res, 200, { success: true, replayed: true, declaration: existing });
 
     const { data: partyRoles, error: partyError } = await admin.from('mission_party_roles')
-      .select('subject_id,party_role').eq('mission_id', missionId);
+      .select('subject_id,party_role,verification_status').eq('mission_id', missionId);
     if (partyError) throw partyError;
-    const hasPartyRole = (subjectId: string, allowed: string[]) => (partyRoles || []).some(item => item.subject_id === subjectId && allowed.includes(item.party_role));
-    if (!hasPartyRole(principalSubjectId, ['PRINCIPAL']) ||
-        !hasPartyRole(expectedPayerSubjectId, fundingMethod === 'THIRD_PARTY' ? ['PAYER'] : ['PRINCIPAL','PAYER']) ||
-        !hasPartyRole(expectedRemitterSubjectId, fundingMethod === 'BROKER_COLLECTION' ? ['BROKER'] : ['PRINCIPAL','PAYER'])) {
-      return reply(res, 409, { success: false, error: 'PAYER_AND_REMITTER_PARTY_ROLES_REQUIRED' });
+    const verifiedRoles = partyRoles || [];
+    if (!hasVerifiedPartyRole(verifiedRoles, principalSubjectId, ['PRINCIPAL']) ||
+        !hasVerifiedPartyRole(verifiedRoles, expectedPayerSubjectId, fundingMethod === 'THIRD_PARTY' ? ['PAYER'] : ['PRINCIPAL','PAYER']) ||
+        !hasVerifiedPartyRole(verifiedRoles, expectedRemitterSubjectId, fundingMethod === 'BROKER_COLLECTION' ? ['BROKER'] : ['PRINCIPAL','PAYER'])) {
+      return reply(res, 409, { success: false, error: 'VERIFIED_PAYER_AND_REMITTER_PARTY_ROLES_REQUIRED' });
     }
     if (fundingMethod === 'DIRECT_PRINCIPAL' && (expectedPayerSubjectId !== principalSubjectId || expectedRemitterSubjectId !== principalSubjectId)) {
       return reply(res, 409, { success: false, error: 'DIRECT_PRINCIPAL_PAYER_MISMATCH' });
@@ -532,8 +536,9 @@ verificationRouter.post('/missions/:missionId/payment-declarations', async (req:
       return reply(res, 409, { success: false, error: 'BROKER_REMITTER_IDENTITY_REQUIRED' });
     }
     const expectedRecipientSubjectId = String(body.expected_recipient_subject_id || '').trim() || null;
-    if (expectedRecipientSubjectId && !(partyRoles || []).some(item => item.subject_id === expectedRecipientSubjectId)) {
-      return reply(res, 409, { success: false, error: 'EXPECTED_RECIPIENT_PARTY_REQUIRED' });
+    if (expectedRecipientSubjectId && !verifiedRoles.some(item =>
+      item.subject_id === expectedRecipientSubjectId && item.verification_status === 'VERIFIED')) {
+      return reply(res, 409, { success: false, error: 'VERIFIED_EXPECTED_RECIPIENT_PARTY_REQUIRED' });
     }
     const { data: declaration, error } = await admin.from('mission_payment_declarations').insert({
       mission_id: missionId,
@@ -585,10 +590,13 @@ verificationRouter.post('/missions/:missionId/payment-evidence', handleRequiredS
     if (missionError) throw missionError;
     if (!mission || mission.broker_id !== actor.brokerId) return reply(res, 404, { success: false, error: 'MISSION_NOT_FOUND' });
     const { data: declaration, error: declarationError } = await admin.from('mission_payment_declarations')
-      .select('id,expected_payer_subject_id,expected_remitter_subject_id,expected_amount,currency_code,expected_recipient_subject_id')
+      .select('id,expected_payer_subject_id,expected_remitter_subject_id,expected_amount,currency_code,expected_recipient_subject_id,declaration_status')
       .eq('id', declarationId).eq('mission_id', missionId).maybeSingle();
     if (declarationError) throw declarationError;
     if (!declaration) return reply(res, 404, { success: false, error: 'PAYMENT_DECLARATION_NOT_FOUND' });
+    if (!isPaymentDeclarationConfirmed(declaration.declaration_status)) {
+      return reply(res, 409, { success: false, error: 'PAYMENT_DECLARATION_NOT_CONFIRMED' });
+    }
     const { data: existing, error: existingError } = await admin.from('mission_payment_evidence')
       .select('id,verification_status,transaction_status').eq('submission_idempotency_key', idempotencyKey).maybeSingle();
     if (existingError) throw existingError;
@@ -658,10 +666,11 @@ verificationRouter.post('/missions/:missionId/payment-evidence/:paymentEvidenceI
     if(evidenceError) throw evidenceError;
     if(!paymentEvidence||paymentEvidence.evidence_leg!=='PAYMENT_TO_15D') return reply(res,404,{success:false,error:'PAYMENT_EVIDENCE_NOT_FOUND'});
     const {data:declaration,error:declarationError}=await admin.from('mission_payment_declarations')
-      .select('id,expected_payer_subject_id,expected_remitter_subject_id')
+      .select('id,expected_payer_subject_id,expected_remitter_subject_id,declaration_status')
       .eq('id',paymentEvidence.declaration_id).eq('mission_id',missionId).maybeSingle();
     if(declarationError) throw declarationError;
-    if(!declaration||declaration.expected_payer_subject_id===String(declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id)) {
+    if(!declaration||!isPaymentDeclarationConfirmed(declaration.declaration_status)||
+       declaration.expected_payer_subject_id===String(declaration.expected_remitter_subject_id||declaration.expected_payer_subject_id)) {
       return reply(res,409,{success:false,error:'SEPARATE_SOURCE_OF_FUNDS_EVIDENCE_NOT_REQUIRED'});
     }
     if(Math.abs(amount-Number(paymentEvidence.amount))>0.01||currency!==String(paymentEvidence.currency_code).toUpperCase()) {
