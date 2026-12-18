@@ -4,7 +4,7 @@ import type { AuthenticatedRequest } from '../auth.ts';
 import { sendError, sendSuccess } from '../auth.ts';
 import { requireIccPermission } from '../iccAuth.ts';
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
-import { toPublicIntelligenceSummary } from '../services/documentIntelligence.ts';
+import { readPrivateFile, toPublicIntelligenceSummary } from '../services/documentIntelligence.ts';
 
 export const iccComplianceRouter = Router();
 
@@ -93,6 +93,98 @@ iccComplianceRouter.get(
         role: req.iccStaff?.role || null,
       },
     }, req.requestId);
+  },
+);
+
+iccComplianceRouter.get(
+  '/manual-review/:resourceType/:resourceId/file',
+  requireIccPermission('DOCUMENT_REVIEW'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const resourceType = String(req.params.resourceType || '');
+    const resourceId = String(req.params.resourceId || '').trim();
+    const reviewer = req.iccStaff;
+    if (!reviewer) {
+      sendError(res, 403, 'ICC_STAFF_ACCESS_REQUIRED', 'Authenticated ICC reviewer context is required.', req.requestId);
+      return;
+    }
+
+    let storageKey = '';
+    let fileName = 'compliance-evidence';
+    let mimeType = 'application/octet-stream';
+    let organisationId: string | null = null;
+    let version = 1;
+
+    if (resourceType === 'operator_document') {
+      const doc = store.documents.find((item) => item.id === resourceId);
+      const latest = doc?.versions[doc.versions.length - 1];
+      if (!doc || !latest) {
+        sendError(res, 404, 'MANUAL_REVIEW_FILE_NOT_FOUND', 'The requested operator evidence file was not found.', req.requestId);
+        return;
+      }
+      storageKey = latest.file_reference;
+      fileName = latest.file_name;
+      mimeType = latest.mime_type || mimeType;
+      organisationId = doc.organisation_id;
+      version = latest.version;
+    } else if (resourceType === 'crew_document') {
+      const doc = store.crewDocuments.find((item) => item.id === resourceId);
+      const latest = doc?.versions[doc.versions.length - 1];
+      if (!doc || !latest) {
+        sendError(res, 404, 'MANUAL_REVIEW_FILE_NOT_FOUND', 'The requested crew evidence file was not found.', req.requestId);
+        return;
+      }
+      storageKey = latest.file_reference;
+      fileName = latest.file_name;
+      mimeType = latest.mime_type || mimeType;
+      organisationId = doc.organisation_id;
+      version = latest.version;
+    } else if (resourceType === 'mission_evidence') {
+      const mission = store.missions.find((item) => item.evidence.some((evidence) => evidence.id === resourceId));
+      const evidence = mission?.evidence.find((item) => item.id === resourceId);
+      if (!mission || !evidence) {
+        sendError(res, 404, 'MANUAL_REVIEW_FILE_NOT_FOUND', 'The requested mission evidence file was not found.', req.requestId);
+        return;
+      }
+      storageKey = evidence.file_reference;
+      fileName = evidence.file_name;
+      organisationId = mission.organisation_id || null;
+    } else {
+      sendError(res, 400, 'MANUAL_REVIEW_RESOURCE_INVALID', 'Unsupported compliance evidence resource type.', req.requestId);
+      return;
+    }
+
+    if (!storageKey || !organisationId) {
+      sendError(res, 404, 'MANUAL_REVIEW_FILE_NOT_FOUND', 'The requested evidence file is unavailable.', req.requestId);
+      return;
+    }
+
+    const bytes = await readPrivateFile(storageKey);
+    if (!bytes) {
+      sendError(res, 503, 'PRIVATE_EVIDENCE_UNAVAILABLE', 'The original evidence is not available from private storage. No substitute file was provided.', req.requestId);
+      return;
+    }
+
+    createAuditEvent({
+      request_id: req.requestId!,
+      correlation_id: `ICC-EVIDENCE-VIEW-${resourceType}-${resourceId}-V${version}`,
+      actor_id: reviewer.userId,
+      actor_role: reviewer.role,
+      organisation_id: organisationId,
+      resource_id: resourceId,
+      event_type: 'ICC_MANUAL_EVIDENCE_FILE_VIEWED',
+      previous_state: 'UNMODIFIED',
+      resulting_state: 'UNMODIFIED',
+      outcome: 'SUCCESS',
+      failure_reason: null,
+    });
+
+    res.status(200);
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Length', String(bytes.length));
+    res.setHeader('Content-Disposition', `inline; filename="${fileName.replace(/["\\\\\r\n]/g, '_')}"`);
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(bytes);
   },
 );
 
