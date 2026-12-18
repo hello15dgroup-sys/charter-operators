@@ -56,6 +56,7 @@ export interface OccWorkerEnv {
   OCC_SESSION_SECRET?: string;
   OCC_MFA_ENCRYPTION_KEY?: string;
   OCC_FILE_SIGNING_SECRET?: string;
+  OCC_COMPLIANCE_SHARED_SECRET?: string;
   OCC_ADMIN_API_KEY?: string;
   DOJAH_EASYONBOARD_URL_TEMPLATE?: string;
   DOJAH_APP_ID?: string;
