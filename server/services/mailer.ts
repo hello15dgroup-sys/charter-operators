@@ -1,6 +1,6 @@
 import { store } from '../store.ts';
 
-const AUTO_COPY_RECIPIENT = '15dgroup.ng@gmail.com';
+const AUTO_COPY_RECIPIENT = 'ops@15dwings.com.ng';
 const GAS_FETCH_TIMEOUT_MS = 20000;
 
 export interface MailDispatchResult {
