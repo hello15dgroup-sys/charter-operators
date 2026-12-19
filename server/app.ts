@@ -1,7 +1,7 @@
 import express, { type Express } from 'express';
 import { requireOperatorAuth } from './auth.ts';
 import { adminRouter, missionIntegrityRouter } from './routes/admin.ts';
-import { requireIccStaffAuth } from './iccAuth.ts';
+import { requireIccServiceAuth, requireIccStaffAuth } from './iccAuth.ts';
 import { requireIccGovernanceAuth } from './iccGovernanceAuth.ts';
 import {
   analyzeCentralEndpointHandler,
@@ -41,8 +41,8 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
   const onMutateSuccess = options.onMutateSuccess ?? (() => schedulePersist());
 
   // Persist every successful mutation across operator, admin, and document routes
-  app.use(['/v1/operator', '/v1/admin', '/v1/documents', '/v1/icc/compliance', '/v1/icc/empty-legs'], (req, res, next) => {
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+  app.use(['/v1/operator', '/v1/admin', '/v1/documents', '/v1/icc/compliance', '/v1/internal/icc/compliance', '/v1/icc/empty-legs'], (req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) || (req.method === 'GET' && req.path.includes('/manual-review/') && req.path.endsWith('/file'))) {
       res.on('finish', () => {
         if (res.statusCode < 400) {
           onMutateSuccess();
@@ -67,6 +67,7 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
   // It is intentionally separate from OCC organisation membership and platform-admin credentials.
   app.use('/v1/icc/mission-integrity', requireIccStaffAuth, missionIntegrityRouter);
   app.use('/v1/icc/compliance', requireIccStaffAuth, iccComplianceRouter);
+  app.use('/v1/internal/icc/compliance', requireIccServiceAuth, iccComplianceRouter);
   app.use('/v1/icc/empty-legs', requireIccGovernanceAuth, iccEmptyLegsRouter);
 
   // 15D Platform Control Desk API (for Access Codes, Approvals, Missions & Settlement)

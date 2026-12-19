@@ -1,4 +1,5 @@
 import type { NextFunction, Response } from 'express';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { AuthenticatedRequest } from './auth.ts';
 import { makeReqId, sendError } from './auth.ts';
 import { getSupabaseAdmin } from './services/supabase.ts';
@@ -227,4 +228,79 @@ export function requireIccMissionRead(req: AuthenticatedRequest, res: Response, 
     }
     next();
   })().catch(() => sendError(res, 503, 'ICC_ASSIGNMENT_LOOKUP_FAILED', 'Mission assignment could not be verified.', req.requestId));
+}
+
+
+/**
+ * Service-to-service ICC authentication for the dedicated ICC Worker.
+ * The ICC Worker first authenticates the staff bearer session and checks the
+ * Compliance & Integrity role. This middleware verifies the signed assertion,
+ * consumes a one-time nonce in Supabase, and grants only DOCUMENT_REVIEW.
+ */
+export async function requireIccServiceAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const secret = String(process.env.OCC_COMPLIANCE_SHARED_SECRET || '').trim();
+    const timestamp = String(req.headers['x-15d-icc-timestamp'] || '');
+    const nonce = String(req.headers['x-15d-icc-nonce'] || '');
+    const signature = String(req.headers['x-15d-icc-signature'] || '');
+    const actorId = String(req.headers['x-15d-icc-actor'] || '');
+    const seconds = Number(timestamp);
+    if (secret.length < 32 || !Number.isFinite(seconds) ||
+        Math.abs(Date.now() / 1000 - seconds) > 300 ||
+        !/^[a-f0-9]{32,128}$/i.test(nonce) ||
+        !/^[a-f0-9]{64}$/i.test(signature) ||
+        !/^[0-9a-f-]{36}$/i.test(actorId)) {
+      sendError(res, 401, 'ICC_SERVICE_AUTHENTICATION_FAILED', 'A valid signed ICC service assertion is required.', req.requestId);
+      return;
+    }
+
+    const body = req.method === 'GET' ? '' : JSON.stringify(req.body ?? {});
+    const bodyHash = createHash('sha256').update(body).digest('hex');
+    const signedPath = req.originalUrl || req.url;
+    const expected = createHmac('sha256', secret).update(`${timestamp}\n${nonce}\n${actorId}\n${req.method}\n${signedPath}\n${bodyHash}`).digest();
+    const supplied = Buffer.from(signature, 'hex');
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      sendError(res, 401, 'ICC_SERVICE_AUTHENTICATION_FAILED', 'The ICC service signature is invalid.', req.requestId);
+      return;
+    }
+
+    const admin = getSupabaseAdmin();
+    if (!admin) {
+      sendError(res, 503, 'ICC_SERVICE_AUTHENTICATION_UNAVAILABLE', 'ICC service authentication storage is unavailable.', req.requestId);
+      return;
+    }
+    const { error } = await admin.from('icc_authority_request_nonces').insert({
+      nonce,
+      expires_at: new Date((seconds + 600) * 1000).toISOString(),
+    });
+    if (error) {
+      sendError(res, 401, 'ICC_SERVICE_REQUEST_REPLAYED', 'The ICC service request could not be authenticated or its nonce was already used.', req.requestId);
+      return;
+    }
+
+    req.iccStaff = {
+      userId: actorId,
+      email: '',
+      fullName: 'ICC Compliance & Integrity',
+      role: 'compliance_admin',
+      permissions: ['DOCUMENT_REVIEW'],
+    };
+    req.auth = {
+      sessionId: 'icc_service_session',
+      userId: actorId,
+      organisationId: '__ICC__',
+      role: 'READ_ONLY',
+      permissions: [],
+      email: '',
+      fullName: 'ICC Compliance & Integrity',
+      isPlatformAdmin: false,
+    };
+    next();
+  } catch {
+    sendError(res, 503, 'ICC_SERVICE_AUTHENTICATION_UNAVAILABLE', 'ICC service authentication could not be completed.', req.requestId);
+  }
 }
