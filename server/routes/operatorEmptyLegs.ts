@@ -105,12 +105,12 @@ operatorEmptyLegsRouter.get('/eligibility', async (req: AuthenticatedRequest, re
       const { data: aircraft, error: aircraftError } = await admin.from('fleet_aircraft')
         .select('id,tail_number,model,pax_capacity')
         .eq('id', item.aircraft_id).maybeSingle();
-      if (aircraftError || !aircraft) return null;
+      if (aircraftError || !aircraft || !aircraft.tail_number || !aircraft.model || Number(aircraft.pax_capacity) < 1) return null;
       return {
         ...item,
-        aircraft_registration: aircraft.tail_number,
-        aircraft_model: aircraft.model,
-        pax_capacity: aircraft.pax_capacity,
+        aircraft_registration: String(aircraft.tail_number),
+        aircraft_model: String(aircraft.model),
+        pax_capacity: Number(aircraft.pax_capacity),
       };
     }));
     sendSuccess(res, 200, {
