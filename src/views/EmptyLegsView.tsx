@@ -168,7 +168,7 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="text-[10px] tracking-[0.22em] text-[#C5A059] uppercase">Operator-confirmed inventory</div>
-            <h2 className="mt-2 font-display-syncopate text-sm sm:text-base text-white">Empty Leg Intelligence</h2>
+            <h2 className="mt-2 font-display-syncopate uppercase text-sm sm:text-base text-white">Empty Leg Intelligence</h2>
             <p className="mt-2 max-w-2xl text-xs leading-6 text-[#B4B2C8]">
               Submit a confirmed repositioning opportunity. 15D applies its pricing policy, ICC verifies the evidence,
               and only approved opportunities are published.
