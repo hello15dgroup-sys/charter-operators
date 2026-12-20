@@ -342,11 +342,11 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
       .select('auth_user_id')
       .eq('account_status', 'ACTIVE').eq('employment_status', 'ACTIVE');
     for (const member of exceptionStaff || []) {
-      if (!member.auth_user_id || !inventory.region_id) continue;
+      if (!member.auth_user_id) continue;
       const { data: permitted } = await admin.rpc('icc_user_has_permission', {
         p_user_id: member.auth_user_id,
         p_permission_code: 'empty_leg.manage',
-        p_region_id: inventory.region_id,
+        p_region_id: inventory.region_id || null,
       });
       if (permitted !== true) continue;
       const { data: authUser } = await admin.auth.admin.getUserById(String(member.auth_user_id));
