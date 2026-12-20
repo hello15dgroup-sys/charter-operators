@@ -101,12 +101,24 @@ operatorEmptyLegsRouter.get('/eligibility', async (req: AuthenticatedRequest, re
     const usable = (authorizations || []).filter(item =>
       !item.valid_until || new Date(item.valid_until).getTime() >= Date.now() + 60_000
     );
+    const aircraftAuthorizations = await Promise.all(usable.map(async item => {
+      const { data: aircraft, error: aircraftError } = await admin.from('fleet_aircraft')
+        .select('id,tail_number,model,pax_capacity')
+        .eq('id', item.aircraft_id).maybeSingle();
+      if (aircraftError || !aircraft || !aircraft.tail_number || !aircraft.model || Number(aircraft.pax_capacity) < 1) return null;
+      return {
+        ...item,
+        aircraft_registration: String(aircraft.tail_number),
+        aircraft_model: String(aircraft.model),
+        pax_capacity: Number(aircraft.pax_capacity),
+      };
+    }));
     sendSuccess(res, 200, {
       enabled: true,
       organisation_id: org.id,
       orm_operator_id: operator.id,
       orm_ready: true,
-      aircraft_authorizations: usable,
+      aircraft_authorizations: aircraftAuthorizations.filter(Boolean),
       pricing_policy: { version: 'MTLEG_NET_FLOOR_12_V1', floor_usd: 600, rate: 0.12, crossover_usd: 5000 },
       pricing_configuration_ready: readRate('MTLEG_VAT_RATE') !== null &&
         readRate('MTLEG_PROCESSING_RATE_BANK_TRANSFER') !== null,
@@ -129,7 +141,18 @@ operatorEmptyLegsRouter.get('/', async (req: AuthenticatedRequest, res: Response
       .eq('organisation_id', auth.organisationId)
       .order('created_at', { ascending: false }).limit(100);
     if (error) throw error;
-    sendSuccess(res, 200, data || [], req.requestId);
+    const publicBase = String(process.env.MTLEG_PUBLIC_URL || '').trim();
+    const items = (data || []).map(item => {
+      let public_url: string | null = null;
+      if (['PUBLISHED', 'INTEREST_RECEIVED'].includes(String(item.status)) && publicBase) {
+        try {
+          const base = new URL(publicBase);
+          if (base.protocol === 'https:') public_url = new URL('/empty-legs/' + encodeURIComponent(String(item.public_reference)), base).toString();
+        } catch { /* fail closed when the public hostname is not configured */ }
+      }
+      return { ...item, public_url };
+    });
+    sendSuccess(res, 200, items, req.requestId);
   } catch (error) {
     const code = error instanceof Error ? error.message : 'MTLEG_LIST_FAILED';
     if (code.startsWith('ORM_') || code.startsWith('OCC_')) return sendReadinessError(res, code, req.requestId);
@@ -195,6 +218,30 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
       'Select an aircraft with verified operator authorisation valid through the departure window.', req.requestId);
     return;
   }
+  const { data: fleetAircraft, error: fleetAircraftError } = await admin.from('fleet_aircraft')
+    .select('id,tail_number,model,pax_capacity')
+    .eq('id', authorization.aircraft_id).maybeSingle();
+  if (fleetAircraftError || !fleetAircraft ||
+      String(fleetAircraft.model || '').trim().toLowerCase() !== aircraftType.toLowerCase() ||
+      (aircraftRegistration && String(fleetAircraft.tail_number || '').trim().toUpperCase() !== aircraftRegistration) ||
+      !fleetAircraft.tail_number || !fleetAircraft.model ||
+      !Number.isFinite(Number(fleetAircraft.pax_capacity)) ||
+      seats > Number(fleetAircraft.pax_capacity)) {
+    sendError(res, 409, 'MTLEG_AIRCRAFT_DECLARATION_MISMATCH',
+      'The aircraft model, registration or passenger capacity does not match the selected verified operator aircraft record.', req.requestId);
+    return;
+  }
+
+  const publicBase = String(process.env.MTLEG_PUBLIC_URL || '').trim();
+  let publicOrigin: URL;
+  try {
+    publicOrigin = new URL(publicBase);
+    if (publicOrigin.protocol !== 'https:') throw new Error('HTTPS required');
+  } catch {
+    sendError(res, 503, 'MTLEG_PUBLIC_URL_NOT_CONFIGURED',
+      'The public Empty Leg hostname must be configured with a valid HTTPS URL before an opportunity can be published.', req.requestId);
+    return;
+  }
 
   const vatRate = readRate('MTLEG_VAT_RATE');
   const processingRate = readRate('MTLEG_PROCESSING_RATE_BANK_TRANSFER');
@@ -225,8 +272,8 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
     operator_id: context.operator.id,
     aircraft_authorization_id: authorization.id,
     operator_sector_reference: operatorReference,
-    aircraft_registration: aircraftRegistration || null,
-    aircraft_type: aircraftType,
+    aircraft_registration: fleetAircraft.tail_number,
+    aircraft_type: fleetAircraft.model,
     departure_icao: departure,
     arrival_icao: arrival,
     departure_window_start: departureStart.toISOString(),
@@ -245,7 +292,7 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
     public_description: String(body.public_description || '').trim().slice(0, 1200) || null,
     internal_notes: String(body.internal_notes || '').trim().slice(0, 2000) || null,
     created_by_user_id: auth.userId,
-  }).select('id,public_reference,departure_icao,arrival_icao,departure_window_start,departure_window_end,aircraft_type,aircraft_registration,available_seats,operator_net_amount,currency_code,fifteen_d_fee_amount,customer_amount,pricing_policy_version,pricing_snapshot,status,expires_at').single();
+  }).select('id,public_reference,departure_icao,arrival_icao,departure_window_start,departure_window_end,aircraft_type,aircraft_registration,available_seats,operator_net_amount,currency_code,fifteen_d_fee_amount,customer_amount,pricing_policy_version,pricing_snapshot,status,expires_at,region_id').single();
 
   if (insertError || !inventory) {
     sendError(res, 409, 'MTLEG_INVENTORY_CREATE_FAILED', 'The MTLEG opportunity could not be saved.', req.requestId);
@@ -271,77 +318,77 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
     },
   });
 
-  const { data: iccStaff, error: staffError } = await admin.from('icc_staff')
-    .select('id,auth_user_id,icc_code,authority_code')
-    .eq('account_status', 'ACTIVE').eq('employment_status', 'ACTIVE');
-  if (staffError) {
-    await admin.from('empty_leg_events').insert({
-      inventory_id: inventory.id, event_type: 'MTLEG_ICC_NOTIFICATION_QUEUE_FAILED',
-      actor_type: 'SYSTEM', actor_id: 'MTLEG_OUTBOX',
-      reason: 'ICC staff audience could not be resolved.',
-      payload: { error: staffError.message.slice(0, 180) },
-    });
-  }
-
-  let queued = 0;
-  for (const member of iccStaff || []) {
-    if (!member.auth_user_id) continue;
-    const { data: authUser } = await admin.auth.admin.getUserById(String(member.auth_user_id));
-    const email = String(authUser?.user?.email || '').trim();
-    if (!email) continue;
-    const actionBase = String(process.env.MTLEG_ICC_WORKSPACE_URL || '').trim();
-    let actionUrl: string | null = null;
-    if (actionBase) {
-      try {
-        const url = new URL(actionBase);
-        if (url.protocol === 'https:') {
-          url.searchParams.set('mtleg_inventory', String(inventory.id));
-          actionUrl = url.toString();
-        }
-      } catch { /* fail closed: the notification remains useful without a link */ }
-    }
-    await enqueueMtlegNotification(admin, {
-      eventType: 'MTLEG_INVENTORY_SUBMITTED',
-      recipientType: 'ICC',
-      recipientUserId: String(member.auth_user_id),
-      recipientEmail: email,
-      title: 'MTLEG opportunity requires verification',
-      message: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival + '. It is not public until verification and commercial approval are complete.',
-      actionPath: '/empty-legs/' + inventory.id,
-      resourceType: 'MTLEG_INVENTORY',
-      resourceId: String(inventory.id),
-      dedupeKey: 'mtleg-inventory-submitted:' + inventory.id + ':icc:' + member.auth_user_id,
-      email: {
-        subject: '15D Wings™ | MTLEG submitted for ICC verification',
-        heading: 'A confirmed empty-leg opportunity requires ICC verification.',
-        summary: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
-          '. The opportunity is not public and cannot be requested until ICC verification and commercial approval are complete.',
-        reference: String(inventory.public_reference),
-        actionUrl,
-        actionLabel: 'OPEN ICC MTLEG REVIEW',
-      },
-    });
-    queued += 1;
-  }
-  let dispatch = { claimed: 0, sent: 0, retrying: 0 };
-  try {
-    dispatch = await dispatchMtlegNotificationOutbox(admin, 25);
-  } catch (error) {
-    console.error('[15D MTLEG] Immediate notification dispatch deferred.', {
-      inventoryId: inventory.id,
-      message: error instanceof Error ? error.message : String(error),
-    });
-  }
-  await admin.from('empty_leg_events').insert({
-    inventory_id: inventory.id,
-    event_type: 'MTLEG_ICC_NOTIFICATION_QUEUED',
-    actor_type: 'SYSTEM',
-    actor_id: 'MTLEG_OUTBOX',
-    reason: 'ICC dashboard notifications and durable email delivery were queued.',
-    payload: { recipients_queued: queued, email_sent: dispatch.sent, email_retrying: dispatch.retrying },
+  const publication = await admin.rpc('mtleg_publish_operator_submission', {
+    p_inventory_id: inventory.id,
+    p_organisation_id: auth.organisationId,
+    p_orm_operator_id: context.operator.id,
+    p_operator_user_id: auth.userId,
   });
 
-  sendSuccess(res, 201, { inventory, icc_notifications_queued: queued, emails_sent: dispatch.sent, emails_pending_retry: dispatch.retrying }, req.requestId);
+  if (publication.error || publication.data?.success !== true) {
+    const reason = publication.error?.message || 'The automatic publication gate did not confirm success.';
+    await admin.from('empty_leg_events').insert({
+      inventory_id: inventory.id,
+      event_type: 'MTLEG_AUTO_PUBLICATION_BLOCKED',
+      previous_status: 'SUBMITTED',
+      new_status: 'SUBMITTED',
+      actor_type: 'SYSTEM',
+      actor_id: 'MTLEG_AUTO_PUBLISH',
+      reason: 'System validation could not complete automatic publication. ICC exception review is required.',
+      idempotency_key: 'mtleg-auto-publication-blocked:' + inventory.id,
+      payload: { error: reason.slice(0, 240), publication_mode: 'AUTOMATIC_AFTER_SYSTEM_VALIDATION' },
+    });
+    const { data: exceptionStaff } = await admin.from('icc_staff')
+      .select('auth_user_id')
+      .eq('account_status', 'ACTIVE').eq('employment_status', 'ACTIVE');
+    for (const member of exceptionStaff || []) {
+      if (!member.auth_user_id) continue;
+      const { data: permitted } = await admin.rpc('icc_user_has_permission', {
+        p_user_id: member.auth_user_id,
+        p_permission_code: 'empty_leg.manage',
+        p_region_id: inventory.region_id || null,
+      });
+      if (permitted !== true) continue;
+      const { data: authUser } = await admin.auth.admin.getUserById(String(member.auth_user_id));
+      const email = String(authUser?.user?.email || '').trim();
+      await enqueueMtlegNotification(admin, {
+        eventType: 'MTLEG_AUTO_PUBLICATION_BLOCKED',
+        recipientType: 'ICC',
+        recipientEmail: email || null,
+        recipientUserId: String(member.auth_user_id),
+        title: 'MTLEG publication exception requires attention',
+        message: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
+          ', but a system publication check did not complete. The opportunity is not public.',
+        actionPath: '/empty-legs/' + inventory.id,
+        resourceType: 'MTLEG_INVENTORY',
+        resourceId: String(inventory.id),
+        dedupeKey: 'mtleg-auto-publication-blocked:' + inventory.id + ':icc:' + member.auth_user_id,
+      });
+    }
+    return sendSuccess(res, 201, {
+      inventory: { ...inventory, status: 'SUBMITTED' },
+      publication_status: 'EXCEPTION_REVIEW_REQUIRED',
+      public_url: null,
+    }, req.requestId);
+  }
+
+  const publicUrl = new URL('/empty-legs/' + encodeURIComponent(String(inventory.public_reference)), publicOrigin).toString();
+  const publishedInventory = { ...inventory, status: 'PUBLISHED', public_url: publicUrl };
+  await admin.from('empty_leg_events').insert({
+    inventory_id: inventory.id,
+    event_type: 'MTLEG_ICC_OVERSIGHT_AVAILABLE',
+    actor_type: 'SYSTEM',
+    actor_id: 'MTLEG_AUTO_PUBLISH',
+    reason: 'The published opportunity is visible in the ICC oversight workspace. No routine ICC action or notification is required.',
+    idempotency_key: 'mtleg-icc-oversight-available:' + inventory.id,
+    payload: { publication_mode: 'AUTOMATIC_AFTER_SYSTEM_VALIDATION', status: 'PUBLISHED' },
+  });
+
+  sendSuccess(res, 201, {
+    inventory: publishedInventory,
+    publication_status: 'PUBLISHED',
+    public_url: publicUrl,
+  }, req.requestId);
 });
 
 

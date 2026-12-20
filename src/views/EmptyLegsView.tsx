@@ -10,6 +10,9 @@ type Authorization = {
   authority_reference: string | null;
   valid_from: string;
   valid_until: string | null;
+  aircraft_registration: string;
+  aircraft_model: string;
+  pax_capacity: number;
 };
 type Inventory = {
   id: string;
@@ -28,6 +31,7 @@ type Inventory = {
   status: string;
   expires_at: string;
   pricing_policy_version?: string;
+  public_url?: string | null;
 };
 type Interest = {
   id: string; requester_name: string | null; requester_email: string; requested_seats: number;
@@ -92,7 +96,13 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
       setInterests(interestRows);
       setNotifications(inbox);
       if (!form.aircraft_authorization_id && access.aircraft_authorizations.length) {
-        setForm(current => ({ ...current, aircraft_authorization_id: access.aircraft_authorizations[0].id }));
+        const first = access.aircraft_authorizations[0];
+        setForm(current => ({
+          ...current,
+          aircraft_authorization_id: first.id,
+          aircraft_type: first.aircraft_model,
+          aircraft_registration: first.aircraft_registration,
+        }));
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'MTLEG workspace could not be loaded.');
@@ -112,15 +122,17 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
     setError('');
     setSuccess('');
     try {
-      await occApi.submitMtleg({
+      const result = await occApi.submitMtleg({
         ...form,
         available_seats: Number(form.available_seats),
         operator_net_amount: Number(form.operator_net_amount),
         departure_window_start: new Date(form.departure_window_start).toISOString(),
         departure_window_end: new Date(form.departure_window_end).toISOString(),
         expires_at: new Date(form.expires_at).toISOString(),
-      });
-      setSuccess('Opportunity submitted. It is not public until ICC verification and approval are complete.');
+      }) as { publication_status?: string; public_url?: string | null };
+      setSuccess(result.publication_status === 'PUBLISHED'
+        ? 'System checks passed. Your empty leg is now published and visible to customers and brokers.'
+        : 'Your submission was saved, but an automatic publication check needs ICC exception review. It is not public yet.');
       setForm(current => ({
         ...current,
         departure_icao: '', arrival_icao: '', departure_window_start: '',
@@ -163,14 +175,14 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
 
   return (
     <div className="space-y-6">
-      <section className="rounded-2xl border border-white/10 bg-[#10131B] p-5 sm:p-6">
+      <section className="rounded-2xl border border-[#C5A059]/25 bg-[#10131B] p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="text-[10px] tracking-[0.22em] text-sky-300 uppercase">Operator-confirmed inventory</div>
-            <h2 className="mt-2 font-display-syncopate text-sm sm:text-base text-white">Empty Leg Intelligence</h2>
+            <div className="text-[10px] tracking-[0.22em] text-[#C5A059] uppercase">Operator-confirmed inventory</div>
+            <h2 className="mt-2 font-display-syncopate uppercase text-sm sm:text-base text-white">Empty Leg Intelligence</h2>
             <p className="mt-2 max-w-2xl text-xs leading-6 text-[#B4B2C8]">
-              Submit a confirmed repositioning opportunity. 15D applies its pricing policy, ICC verifies the evidence,
-              and only approved opportunities are published.
+              Submit a genuine empty-leg opportunity that your operator has authorised. The system checks your operator standing,
+              aircraft authority, schedule and pricing. If those checks pass, your listing publishes automatically. ICC monitors exceptions.
             </p>
           </div>
           <button type="button" onClick={() => void load()} className="inline-flex items-center gap-2 rounded-xl border border-white/10 px-3 py-2 text-xs text-slate-200 hover:bg-white/5">
@@ -236,31 +248,40 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
         <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2">
             <label className={labelClass}>Verified aircraft authorisation</label>
-            <select className={inputClass} value={form.aircraft_authorization_id} onChange={e => update('aircraft_authorization_id', e.target.value)} required>
-              <option value="">Select verified aircraft authority</option>
-              {(eligibility?.aircraft_authorizations || []).map(item => <option key={item.id} value={item.id}>{item.authority_type} · {item.authority_reference || item.aircraft_id}</option>)}
+            <select className={inputClass} value={form.aircraft_authorization_id} onChange={e => {
+              const selected = eligibility?.aircraft_authorizations.find(item => item.id === e.target.value);
+              setForm(current => ({
+                ...current,
+                aircraft_authorization_id: e.target.value,
+                aircraft_type: selected?.aircraft_model || '',
+                aircraft_registration: selected?.aircraft_registration || '',
+              }));
+            }} required>
+              <option value="">Select verified aircraft</option>
+              {(eligibility?.aircraft_authorizations || []).map(item => <option key={item.id} value={item.id}>{item.aircraft_registration} · {item.aircraft_model} · {item.authority_type}</option>)}
             </select>
+            <p className="mt-1 text-[10px] text-[#858DA0]">Aircraft details are taken from the verified operator fleet record.</p>
           </div>
-          <div><label className={labelClass}>Aircraft type / model</label><input className={inputClass} value={form.aircraft_type} onChange={e => update('aircraft_type', e.target.value)} placeholder="e.g. Challenger 604" required /></div>
-          <div><label className={labelClass}>Registration</label><input className={inputClass} value={form.aircraft_registration} onChange={e => update('aircraft_registration', e.target.value.toUpperCase())} placeholder="e.g. 5N-..." /></div>
+          <div><label className={labelClass}>Aircraft type / model</label><input className={inputClass} value={form.aircraft_type} readOnly aria-readonly="true" placeholder="Select verified aircraft above" required /></div>
+          <div><label className={labelClass}>Registration</label><input className={inputClass} value={form.aircraft_registration} readOnly aria-readonly="true" placeholder="Select verified aircraft above" /></div>
           <div><label className={labelClass}>Departure ICAO</label><input className={inputClass} maxLength={4} value={form.departure_icao} onChange={e => update('departure_icao', e.target.value.toUpperCase())} placeholder="DNMM" required /></div>
           <div><label className={labelClass}>Arrival ICAO</label><input className={inputClass} maxLength={4} value={form.arrival_icao} onChange={e => update('arrival_icao', e.target.value.toUpperCase())} placeholder="DSSS" required /></div>
           <div><label className={labelClass}>Departure window starts</label><input type="datetime-local" className={inputClass} value={form.departure_window_start} onChange={e => update('departure_window_start', e.target.value)} required /></div>
           <div><label className={labelClass}>Departure window ends</label><input type="datetime-local" className={inputClass} value={form.departure_window_end} onChange={e => update('departure_window_end', e.target.value)} required /></div>
           <div><label className={labelClass}>Listing expires at</label><input type="datetime-local" className={inputClass} value={form.expires_at} onChange={e => update('expires_at', e.target.value)} required /><p className="mt-1 text-[10px] text-[#858DA0]">Must expire before the departure window begins.</p></div>
-          <div><label className={labelClass}>Available passenger seats</label><input type="number" min="1" step="1" className={inputClass} value={form.available_seats} onChange={e => update('available_seats', e.target.value)} required /></div>
+          <div><label className={labelClass}>Available passenger seats</label><input type="number" min="1" max={eligibility?.aircraft_authorizations.find(item => item.id === form.aircraft_authorization_id)?.pax_capacity} step="1" className={inputClass} value={form.available_seats} onChange={e => update('available_seats', e.target.value)} required /><p className="mt-1 text-[10px] text-[#858DA0]">Cannot exceed the selected aircraft's registered passenger capacity.</p></div>
           <div><label className={labelClass}>Operator net price</label><input type="number" min="0.01" step="0.01" className={inputClass} value={form.operator_net_amount} onChange={e => update('operator_net_amount', e.target.value)} placeholder="Operator's net amount" required /></div>
           <div><label className={labelClass}>Currency</label><select className={inputClass} value={form.currency_code} onChange={e => update('currency_code', e.target.value)}><option value="USD">USD</option><option value="NGN">NGN</option></select></div>
           <div className="sm:col-span-2"><label className={labelClass}>Operator confirmation / sector reference</label><input className={inputClass} value={form.operator_confirmation_reference} onChange={e => update('operator_confirmation_reference', e.target.value)} placeholder="Operator movement / sector reference" required /></div>
           <div className="sm:col-span-2"><label className={labelClass}>Public opportunity description</label><textarea className={inputClass} rows={3} value={form.public_description} onChange={e => update('public_description', e.target.value)} placeholder="Optional customer-facing details. Do not include confidential operational or passenger information." /></div>
           <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-white/10 bg-[#090C12] p-4">
             <input type="checkbox" checked={form.operator_confirms_availability} onChange={e => update('operator_confirms_availability', e.target.checked)} className="mt-0.5 accent-sky-500" />
-            <span className="text-xs leading-5 text-slate-200">I confirm that this is a genuine, currently confirmed repositioning opportunity; the operator controls the underlying flight; the aircraft authority selected above is valid; and I am authorised to submit this opportunity. I understand that ICC verification is still required before publication.</span>
+            <span className="text-xs leading-5 text-slate-200">I confirm that this is a genuine intended aircraft movement, the operator controls the underlying flight, the selected aircraft authority is valid, the information and commercial terms are accurate, and I am authorised to submit this opportunity. I understand that publication does not guarantee continued availability or confirm a passenger booking, and that the operator must reconfirm availability before a firm customer offer.</span>
           </label>
           <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-3">
             <p className="max-w-xl text-[10px] leading-5 text-[#858DA0]">The operator submits its net price only. The server calculates the 15D fee and customer price; client-side figures cannot override the pricing engine.</p>
             <button type="submit" disabled={!canSubmit || saving || loading} className="inline-flex items-center gap-2 rounded-xl bg-[#1877F2] px-5 py-3 text-xs font-semibold text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40">
-              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Submit for ICC verification
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Submit and publish opportunity
             </button>
           </div>
         </form>
@@ -273,6 +294,12 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
           <div className="space-y-3">{items.map(item => <article key={item.id} className="rounded-xl border border-white/10 bg-[#090C12] p-4">
             <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2 text-white"><Plane className="h-4 w-4 text-sky-300" /><span className="text-sm font-medium">{item.departure_icao} → {item.arrival_icao}</span></div><div className="mt-1 text-[10px] text-[#9E9CB5]">{item.aircraft_type} {item.aircraft_registration || ''} · {item.available_seats} seats</div></div><span className="rounded-full border border-white/10 px-2.5 py-1 text-[10px] text-slate-200">{item.status.replaceAll('_', ' ')}</span></div>
             <div className="mt-3 grid gap-2 sm:grid-cols-3"><div><div className="text-[9px] uppercase text-[#858DA0]">Departure window</div><div className="mt-1 text-xs text-slate-200">{localIso(item.departure_window_start)}</div></div><div><div className="text-[9px] uppercase text-[#858DA0]">Customer price</div><div className="mt-1 text-xs text-white">{item.currency_code} {Number(item.customer_amount).toLocaleString()}</div></div><div><div className="text-[9px] uppercase text-[#858DA0]">Expiry</div><div className="mt-1 flex items-center gap-1 text-xs text-slate-200"><Clock3 className="h-3 w-3" />{localIso(item.expires_at)}</div></div></div>
+            {item.public_url && (
+              <div className="mt-3 flex flex-col gap-2 rounded-xl border border-sky-400/20 bg-sky-950/20 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0"><div className="text-[9px] uppercase tracking-wider text-sky-200">Public opportunity link</div><p className="mt-1 truncate text-[11px] text-slate-200">{item.public_url}</p></div>
+                <a href={item.public_url} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center justify-center rounded-lg bg-[#1877F2] px-3 py-2 text-[10px] font-semibold text-white">Open public page ↗</a>
+              </div>
+            )}
           </article>)}</div>}
       </section>
     </div>
