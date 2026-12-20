@@ -113,15 +113,17 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
     setError('');
     setSuccess('');
     try {
-      await occApi.submitMtleg({
+      const result = await occApi.submitMtleg({
         ...form,
         available_seats: Number(form.available_seats),
         operator_net_amount: Number(form.operator_net_amount),
         departure_window_start: new Date(form.departure_window_start).toISOString(),
         departure_window_end: new Date(form.departure_window_end).toISOString(),
         expires_at: new Date(form.expires_at).toISOString(),
-      });
-      setSuccess('Opportunity submitted. It is not public until ICC verification and approval are complete.');
+      }) as { publication_status?: string; public_url?: string | null };
+      setSuccess(result.publication_status === 'PUBLISHED'
+        ? 'System checks passed. Your empty leg is now published and visible to customers and brokers.'
+        : 'Your submission was saved, but an automatic publication check needs ICC exception review. It is not public yet.');
       setForm(current => ({
         ...current,
         departure_icao: '', arrival_icao: '', departure_window_start: '',
@@ -170,8 +172,8 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
             <div className="text-[10px] tracking-[0.22em] text-[#C5A059] uppercase">Operator-confirmed inventory</div>
             <h2 className="mt-2 font-display-syncopate uppercase text-sm sm:text-base text-white">Empty Leg Intelligence</h2>
             <p className="mt-2 max-w-2xl text-xs leading-6 text-[#B4B2C8]">
-              Submit a confirmed repositioning opportunity. 15D applies its pricing policy, ICC verifies the evidence,
-              and only approved opportunities are published.
+              Submit a genuine empty-leg opportunity that your operator has authorised. The system checks your operator standing,
+              aircraft authority, schedule and pricing. If those checks pass, your listing publishes automatically. ICC monitors exceptions.
             </p>
           </div>
           <button type="button" onClick={() => void load()} className="inline-flex items-center gap-2 rounded-xl border border-white/10 px-3 py-2 text-xs text-slate-200 hover:bg-white/5">
@@ -256,12 +258,12 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
           <div className="sm:col-span-2"><label className={labelClass}>Public opportunity description</label><textarea className={inputClass} rows={3} value={form.public_description} onChange={e => update('public_description', e.target.value)} placeholder="Optional customer-facing details. Do not include confidential operational or passenger information." /></div>
           <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-white/10 bg-[#090C12] p-4">
             <input type="checkbox" checked={form.operator_confirms_availability} onChange={e => update('operator_confirms_availability', e.target.checked)} className="mt-0.5 accent-sky-500" />
-            <span className="text-xs leading-5 text-slate-200">I confirm that this is a genuine, currently confirmed repositioning opportunity; the operator controls the underlying flight; the aircraft authority selected above is valid; and I am authorised to submit this opportunity. I understand that ICC verification is still required before publication.</span>
+            <span className="text-xs leading-5 text-slate-200">I confirm that this is a genuine intended aircraft movement, the operator controls the underlying flight, the selected aircraft authority is valid, the information and commercial terms are accurate, and I am authorised to submit this opportunity. I understand that publication does not guarantee continued availability or confirm a passenger booking, and that the operator must reconfirm availability before a firm customer offer.</span>
           </label>
           <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-3">
             <p className="max-w-xl text-[10px] leading-5 text-[#858DA0]">The operator submits its net price only. The server calculates the 15D fee and customer price; client-side figures cannot override the pricing engine.</p>
             <button type="submit" disabled={!canSubmit || saving || loading} className="inline-flex items-center gap-2 rounded-xl bg-[#1877F2] px-5 py-3 text-xs font-semibold text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40">
-              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Submit for ICC verification
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Submit and publish opportunity
             </button>
           </div>
         </form>
