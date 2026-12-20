@@ -47,7 +47,8 @@ begin
   for share;
   if not found or v_org.orm_operator_id is null
      or v_org.orm_operator_id::text <> p_orm_operator_id::text
-     or v_org.standing <> 'ACTIVE' or v_org.closure_status <> 'NONE' then
+     or coalesce(v_org.standing,'') <> 'ACTIVE'
+     or coalesce(v_org.closure_status,'') <> 'NONE' then
     raise exception 'Operator organisation is not currently eligible for MTLEG publication' using errcode='23514';
   end if;
 
@@ -94,7 +95,11 @@ begin
   end if;
 
   if coalesce(trim(v_item.pricing_policy_version),'') = ''
-     or v_item.pricing_snapshot is null
+     or jsonb_typeof(v_item.pricing_snapshot) is distinct from 'object'
+     or coalesce(v_item.pricing_snapshot->>'policyVersion','') <> v_item.pricing_policy_version
+     or coalesce((v_item.pricing_snapshot->>'operatorNetAmount')::numeric,-1) <> v_item.operator_net_amount
+     or coalesce((v_item.pricing_snapshot->>'platformFeeAmount')::numeric,-1) <> v_item.fifteen_d_fee_amount
+     or coalesce((v_item.pricing_snapshot->>'customerTotal')::numeric,-1) <> v_item.customer_amount
      or v_item.customer_amount < v_item.operator_net_amount + v_item.fifteen_d_fee_amount then
     raise exception 'A server-calculated and internally consistent pricing snapshot is required' using errcode='23514';
   end if;
