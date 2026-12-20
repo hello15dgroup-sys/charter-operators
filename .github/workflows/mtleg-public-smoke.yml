@@ -1,0 +1,61 @@
+name: MTLEG public surface smoke test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/routes/publicMtleg.ts"
+      - "worker/index.ts"
+      - "wrangler.toml"
+      - ".github/workflows/mtleg-public-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-surface:
+    name: Verify deployed MTLEG public routes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch public inventory feed
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
+            "https://operator.15dwings.com.ng/api/public/empty-legs" -o /tmp/mtleg-feed.json
+          python3 - <<'PY'
+          import json
+          with open('/tmp/mtleg-feed.json', encoding='utf-8') as f:
+              payload = json.load(f)
+          assert isinstance(payload.get('items'), list), 'Feed must expose an items array'
+          forbidden = {
+              'operator_id', 'organisation_id', 'operator_net_amount',
+              'internal_notes', 'source_mission_id', 'created_by_user_id',
+              'pricing_snapshot', 'aircraft_registration'
+          }
+          for item in payload['items']:
+              leaked = forbidden.intersection(item)
+              assert not leaked, f'Internal fields exposed: {sorted(leaked)}'
+          print(f"Public feed OK: {len(payload['items'])} published item(s); allowlisted fields only.")
+          PY
+
+      - name: Verify server-rendered opportunity directory
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
+            "https://operator.15dwings.com.ng/empty-legs" -o /tmp/mtleg-directory.html
+          grep -qi "EMPTY LEG INTELLIGENCE" /tmp/mtleg-directory.html
+          grep -qi "15D WINGS" /tmp/mtleg-directory.html
+          echo "Public HTML directory is served by the Worker."
+
+      - name: Verify crawler directives and sitemap
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
+            "https://operator.15dwings.com.ng/robots.txt" -o /tmp/mtleg-robots.txt
+          grep -Fq "Allow: /empty-legs" /tmp/mtleg-robots.txt
+          curl --fail --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
+            "https://operator.15dwings.com.ng/sitemap.xml" -o /tmp/mtleg-sitemap.xml
+          grep -qi "<urlset" /tmp/mtleg-sitemap.xml
+          echo "Robots directives and XML sitemap are reachable."
