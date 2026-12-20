@@ -207,6 +207,17 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
     return;
   }
 
+  const publicBase = String(process.env.MTLEG_PUBLIC_URL || '').trim();
+  let publicOrigin: URL;
+  try {
+    publicOrigin = new URL(publicBase);
+    if (publicOrigin.protocol !== 'https:') throw new Error('HTTPS required');
+  } catch {
+    sendError(res, 503, 'MTLEG_PUBLIC_URL_NOT_CONFIGURED',
+      'The public Empty Leg hostname must be configured with a valid HTTPS URL before an opportunity can be published.', req.requestId);
+    return;
+  }
+
   const vatRate = readRate('MTLEG_VAT_RATE');
   const processingRate = readRate('MTLEG_PROCESSING_RATE_BANK_TRANSFER');
   const usdPerCurrencyUnit = currency === 'USD' ? 1 : readPositiveRate('MTLEG_USD_PER_NGN');
@@ -282,6 +293,48 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
     },
   });
 
+  const publication = await admin.rpc('mtleg_publish_operator_submission', {
+    p_inventory_id: inventory.id,
+    p_organisation_id: auth.organisationId,
+    p_orm_operator_id: context.operator.id,
+    p_operator_user_id: auth.userId,
+  });
+
+  if (publication.error || publication.data?.success !== true) {
+    const reason = publication.error?.message || 'The automatic publication gate did not confirm success.';
+    await admin.from('empty_leg_events').insert({
+      inventory_id: inventory.id,
+      event_type: 'MTLEG_AUTO_PUBLICATION_BLOCKED',
+      previous_status: 'SUBMITTED',
+      new_status: 'SUBMITTED',
+      actor_type: 'SYSTEM',
+      actor_id: 'MTLEG_AUTO_PUBLISH',
+      reason: 'System validation could not complete automatic publication. ICC exception review is required.',
+      idempotency_key: 'mtleg-auto-publication-blocked:' + inventory.id,
+      payload: { error: reason.slice(0, 240), publication_mode: 'AUTOMATIC_AFTER_SYSTEM_VALIDATION' },
+    });
+    await enqueueMtlegNotification(admin, {
+      eventType: 'MTLEG_AUTO_PUBLICATION_BLOCKED',
+      recipientType: 'ICC',
+      recipientEmail: null,
+      recipientUserId: null,
+      title: 'MTLEG publication exception requires attention',
+      message: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
+        ', but a system publication check did not complete. The opportunity is not public.',
+      actionPath: '/empty-legs/' + inventory.id,
+      resourceType: 'MTLEG_INVENTORY',
+      resourceId: String(inventory.id),
+      dedupeKey: 'mtleg-auto-publication-blocked:' + inventory.id + ':icc',
+    });
+    return sendSuccess(res, 201, {
+      inventory: { ...inventory, status: 'SUBMITTED' },
+      publication_status: 'EXCEPTION_REVIEW_REQUIRED',
+      public_url: null,
+    }, req.requestId);
+  }
+
+  const publicUrl = new URL('/empty-legs/' + encodeURIComponent(String(inventory.public_reference)), publicOrigin).toString();
+  const publishedInventory = { ...inventory, status: 'PUBLISHED', public_url: publicUrl };
   const { data: iccStaff, error: staffError } = await admin.from('icc_staff')
     .select('id,auth_user_id,icc_code,authority_code')
     .eq('account_status', 'ACTIVE').eq('employment_status', 'ACTIVE');
@@ -289,7 +342,7 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
     await admin.from('empty_leg_events').insert({
       inventory_id: inventory.id, event_type: 'MTLEG_ICC_NOTIFICATION_QUEUE_FAILED',
       actor_type: 'SYSTEM', actor_id: 'MTLEG_OUTBOX',
-      reason: 'ICC staff audience could not be resolved.',
+      reason: 'ICC oversight notification audience could not be resolved.',
       payload: { error: staffError.message.slice(0, 180) },
     });
   }
@@ -309,27 +362,28 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
           url.searchParams.set('mtleg_inventory', String(inventory.id));
           actionUrl = url.toString();
         }
-      } catch { /* fail closed: the notification remains useful without a link */ }
+      } catch { /* notification remains useful without a link */ }
     }
     await enqueueMtlegNotification(admin, {
-      eventType: 'MTLEG_INVENTORY_SUBMITTED',
+      eventType: 'MTLEG_AUTO_PUBLISHED',
       recipientType: 'ICC',
       recipientUserId: String(member.auth_user_id),
       recipientEmail: email,
-      title: 'MTLEG opportunity requires verification',
-      message: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival + '. It is not public until verification and commercial approval are complete.',
+      title: 'MTLEG opportunity automatically published',
+      message: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
+        '. System validation passed and the opportunity is now public. ICC oversight is required only if an exception is identified.',
       actionPath: '/empty-legs/' + inventory.id,
       resourceType: 'MTLEG_INVENTORY',
       resourceId: String(inventory.id),
-      dedupeKey: 'mtleg-inventory-submitted:' + inventory.id + ':icc:' + member.auth_user_id,
+      dedupeKey: 'mtleg-auto-published:' + inventory.id + ':icc:' + member.auth_user_id,
       email: {
-        subject: '15D Wings™ | MTLEG submitted for ICC verification',
-        heading: 'A confirmed empty-leg opportunity requires ICC verification.',
+        subject: '15D Wings™ | MTLEG opportunity published',
+        heading: 'A new operator-declared empty-leg opportunity is now public.',
         summary: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
-          '. The opportunity is not public and cannot be requested until ICC verification and commercial approval are complete.',
+          '. Automated identity, eligibility, aircraft-authorisation, schedule and pricing checks passed. No routine ICC approval was required.',
         reference: String(inventory.public_reference),
         actionUrl,
-        actionLabel: 'OPEN ICC MTLEG REVIEW',
+        actionLabel: 'OPEN ICC OVERSIGHT',
       },
     });
     queued += 1;
@@ -338,21 +392,28 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
   try {
     dispatch = await dispatchMtlegNotificationOutbox(admin, 25);
   } catch (error) {
-    console.error('[15D MTLEG] Immediate notification dispatch deferred.', {
+    console.error('[15D MTLEG] ICC oversight notification dispatch deferred.', {
       inventoryId: inventory.id,
       message: error instanceof Error ? error.message : String(error),
     });
   }
   await admin.from('empty_leg_events').insert({
     inventory_id: inventory.id,
-    event_type: 'MTLEG_ICC_NOTIFICATION_QUEUED',
+    event_type: 'MTLEG_ICC_OVERSIGHT_NOTIFIED',
     actor_type: 'SYSTEM',
     actor_id: 'MTLEG_OUTBOX',
-    reason: 'ICC dashboard notifications and durable email delivery were queued.',
+    reason: 'ICC was notified for oversight; publication did not require manual ICC approval.',
     payload: { recipients_queued: queued, email_sent: dispatch.sent, email_retrying: dispatch.retrying },
   });
 
-  sendSuccess(res, 201, { inventory, icc_notifications_queued: queued, emails_sent: dispatch.sent, emails_pending_retry: dispatch.retrying }, req.requestId);
+  sendSuccess(res, 201, {
+    inventory: publishedInventory,
+    publication_status: 'PUBLISHED',
+    public_url: publicUrl,
+    icc_oversight_notifications_queued: queued,
+    emails_sent: dispatch.sent,
+    emails_pending_retry: dispatch.retrying,
+  }, req.requestId);
 });
 
 
