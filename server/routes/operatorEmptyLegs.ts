@@ -101,12 +101,24 @@ operatorEmptyLegsRouter.get('/eligibility', async (req: AuthenticatedRequest, re
     const usable = (authorizations || []).filter(item =>
       !item.valid_until || new Date(item.valid_until).getTime() >= Date.now() + 60_000
     );
+    const aircraftAuthorizations = await Promise.all(usable.map(async item => {
+      const { data: aircraft, error: aircraftError } = await admin.from('fleet_aircraft')
+        .select('id,tail_number,model,pax_capacity')
+        .eq('id', item.aircraft_id).maybeSingle();
+      if (aircraftError || !aircraft) return null;
+      return {
+        ...item,
+        aircraft_registration: aircraft.tail_number,
+        aircraft_model: aircraft.model,
+        pax_capacity: aircraft.pax_capacity,
+      };
+    }));
     sendSuccess(res, 200, {
       enabled: true,
       organisation_id: org.id,
       orm_operator_id: operator.id,
       orm_ready: true,
-      aircraft_authorizations: usable,
+      aircraft_authorizations: aircraftAuthorizations.filter(Boolean),
       pricing_policy: { version: 'MTLEG_NET_FLOOR_12_V1', floor_usd: 600, rate: 0.12, crossover_usd: 5000 },
       pricing_configuration_ready: readRate('MTLEG_VAT_RATE') !== null &&
         readRate('MTLEG_PROCESSING_RATE_BANK_TRANSFER') !== null,
@@ -206,6 +218,19 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
       'Select an aircraft with verified operator authorisation valid through the departure window.', req.requestId);
     return;
   }
+  const { data: fleetAircraft, error: fleetAircraftError } = await admin.from('fleet_aircraft')
+    .select('id,tail_number,model,pax_capacity')
+    .eq('id', authorization.aircraft_id).maybeSingle();
+  if (fleetAircraftError || !fleetAircraft ||
+      String(fleetAircraft.model || '').trim().toLowerCase() !== aircraftType.toLowerCase() ||
+      (aircraftRegistration && String(fleetAircraft.tail_number || '').trim().toUpperCase() !== aircraftRegistration) ||
+      !fleetAircraft.tail_number || !fleetAircraft.model ||
+      !Number.isFinite(Number(fleetAircraft.pax_capacity)) ||
+      seats > Number(fleetAircraft.pax_capacity)) {
+    sendError(res, 409, 'MTLEG_AIRCRAFT_DECLARATION_MISMATCH',
+      'The aircraft model, registration or passenger capacity does not match the selected verified operator aircraft record.', req.requestId);
+    return;
+  }
 
   const publicBase = String(process.env.MTLEG_PUBLIC_URL || '').trim();
   let publicOrigin: URL;
@@ -247,8 +272,8 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
     operator_id: context.operator.id,
     aircraft_authorization_id: authorization.id,
     operator_sector_reference: operatorReference,
-    aircraft_registration: aircraftRegistration || null,
-    aircraft_type: aircraftType,
+    aircraft_registration: fleetAircraft.tail_number,
+    aircraft_type: fleetAircraft.model,
     departure_icao: departure,
     arrival_icao: arrival,
     departure_window_start: departureStart.toISOString(),
