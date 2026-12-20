@@ -28,6 +28,7 @@ type Inventory = {
   status: string;
   expires_at: string;
   pricing_policy_version?: string;
+  public_url?: string | null;
 };
 type Interest = {
   id: string; requester_name: string | null; requester_email: string; requested_seats: number;
@@ -273,6 +274,12 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
           <div className="space-y-3">{items.map(item => <article key={item.id} className="rounded-xl border border-white/10 bg-[#090C12] p-4">
             <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2 text-white"><Plane className="h-4 w-4 text-sky-300" /><span className="text-sm font-medium">{item.departure_icao} → {item.arrival_icao}</span></div><div className="mt-1 text-[10px] text-[#9E9CB5]">{item.aircraft_type} {item.aircraft_registration || ''} · {item.available_seats} seats</div></div><span className="rounded-full border border-white/10 px-2.5 py-1 text-[10px] text-slate-200">{item.status.replaceAll('_', ' ')}</span></div>
             <div className="mt-3 grid gap-2 sm:grid-cols-3"><div><div className="text-[9px] uppercase text-[#858DA0]">Departure window</div><div className="mt-1 text-xs text-slate-200">{localIso(item.departure_window_start)}</div></div><div><div className="text-[9px] uppercase text-[#858DA0]">Customer price</div><div className="mt-1 text-xs text-white">{item.currency_code} {Number(item.customer_amount).toLocaleString()}</div></div><div><div className="text-[9px] uppercase text-[#858DA0]">Expiry</div><div className="mt-1 flex items-center gap-1 text-xs text-slate-200"><Clock3 className="h-3 w-3" />{localIso(item.expires_at)}</div></div></div>
+            {item.public_url && (
+              <div className="mt-3 flex flex-col gap-2 rounded-xl border border-sky-400/20 bg-sky-950/20 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0"><div className="text-[9px] uppercase tracking-wider text-sky-200">Public opportunity link</div><p className="mt-1 truncate text-[11px] text-slate-200">{item.public_url}</p></div>
+                <a href={item.public_url} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center justify-center rounded-lg bg-[#1877F2] px-3 py-2 text-[10px] font-semibold text-white">Open public page ↗</a>
+              </div>
+            )}
           </article>)}</div>}
       </section>
     </div>
