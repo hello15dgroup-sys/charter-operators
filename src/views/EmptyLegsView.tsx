@@ -10,6 +10,9 @@ type Authorization = {
   authority_reference: string | null;
   valid_from: string;
   valid_until: string | null;
+  aircraft_registration: string;
+  aircraft_model: string;
+  pax_capacity: number;
 };
 type Inventory = {
   id: string;
@@ -93,7 +96,13 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
       setInterests(interestRows);
       setNotifications(inbox);
       if (!form.aircraft_authorization_id && access.aircraft_authorizations.length) {
-        setForm(current => ({ ...current, aircraft_authorization_id: access.aircraft_authorizations[0].id }));
+        const first = access.aircraft_authorizations[0];
+        setForm(current => ({
+          ...current,
+          aircraft_authorization_id: first.id,
+          aircraft_type: first.aircraft_model,
+          aircraft_registration: first.aircraft_registration,
+        }));
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'MTLEG workspace could not be loaded.');
@@ -239,13 +248,22 @@ export const EmptyLegsView: React.FC<{ me: MeResponse; onboarding: OnboardingRea
         <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2">
             <label className={labelClass}>Verified aircraft authorisation</label>
-            <select className={inputClass} value={form.aircraft_authorization_id} onChange={e => update('aircraft_authorization_id', e.target.value)} required>
-              <option value="">Select verified aircraft authority</option>
-              {(eligibility?.aircraft_authorizations || []).map(item => <option key={item.id} value={item.id}>{item.authority_type} · {item.authority_reference || item.aircraft_id}</option>)}
+            <select className={inputClass} value={form.aircraft_authorization_id} onChange={e => {
+              const selected = eligibility?.aircraft_authorizations.find(item => item.id === e.target.value);
+              setForm(current => ({
+                ...current,
+                aircraft_authorization_id: e.target.value,
+                aircraft_type: selected?.aircraft_model || '',
+                aircraft_registration: selected?.aircraft_registration || '',
+              }));
+            }} required>
+              <option value="">Select verified aircraft</option>
+              {(eligibility?.aircraft_authorizations || []).map(item => <option key={item.id} value={item.id}>{item.aircraft_registration} · {item.aircraft_model} · {item.authority_type}</option>)}
             </select>
+            <p className="mt-1 text-[10px] text-[#858DA0]">Aircraft details are taken from the verified operator fleet record.</p>
           </div>
-          <div><label className={labelClass}>Aircraft type / model</label><input className={inputClass} value={form.aircraft_type} onChange={e => update('aircraft_type', e.target.value)} placeholder="e.g. Challenger 604" required /></div>
-          <div><label className={labelClass}>Registration</label><input className={inputClass} value={form.aircraft_registration} onChange={e => update('aircraft_registration', e.target.value.toUpperCase())} placeholder="e.g. 5N-..." /></div>
+          <div><label className={labelClass}>Aircraft type / model</label><input className={inputClass} value={form.aircraft_type} readOnly aria-readonly="true" placeholder="Select verified aircraft above" required /></div>
+          <div><label className={labelClass}>Registration</label><input className={inputClass} value={form.aircraft_registration} readOnly aria-readonly="true" placeholder="Select verified aircraft above" /></div>
           <div><label className={labelClass}>Departure ICAO</label><input className={inputClass} maxLength={4} value={form.departure_icao} onChange={e => update('departure_icao', e.target.value.toUpperCase())} placeholder="DNMM" required /></div>
           <div><label className={labelClass}>Arrival ICAO</label><input className={inputClass} maxLength={4} value={form.arrival_icao} onChange={e => update('arrival_icao', e.target.value.toUpperCase())} placeholder="DSSS" required /></div>
           <div><label className={labelClass}>Departure window starts</label><input type="datetime-local" className={inputClass} value={form.departure_window_start} onChange={e => update('departure_window_start', e.target.value)} required /></div>
