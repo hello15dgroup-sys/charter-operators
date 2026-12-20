@@ -535,7 +535,9 @@ iccEmptyLegsRouter.post('/:inventoryId/intervene', async (req: AuthenticatedRequ
   }
   try {
     const inventory = await getIccInventory(admin, inventoryId, staff);
-    const allowed = ['PUBLISHED', 'INTEREST_RECEIVED', 'OPERATOR_RECONFIRMATION', 'OFFERED', 'APPROVED', 'VALIDATED', 'COMMERCIAL_REVIEW'];
+    const allowed = action === 'UNAVAILABLE'
+      ? ['VALIDATED', 'PUBLISHED', 'INTEREST_RECEIVED', 'OPERATOR_RECONFIRMATION', 'OFFERED']
+      : ['SUBMITTED', 'VALIDATING', 'VALIDATED', 'COMMERCIAL_REVIEW', 'APPROVED', 'PUBLISHED', 'INTEREST_RECEIVED', 'OPERATOR_RECONFIRMATION', 'OFFERED'];
     if (!allowed.includes(String(inventory.status))) {
       return sendError(res, 409, 'MTLEG_INTERVENTION_STATE_INVALID', 'This opportunity cannot be changed from its current status.', req.requestId, { current_status: inventory.status });
     }
