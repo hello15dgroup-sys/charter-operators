@@ -44,7 +44,9 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
+            -D /tmp/mtleg-directory.headers \
             "https://operator.15dwings.com.ng/empty-legs" -o /tmp/mtleg-directory.html
+          grep -qi "^x-15d-mtleg-route: worker" /tmp/mtleg-directory.headers
           grep -qi "EMPTY LEG INTELLIGENCE" /tmp/mtleg-directory.html
           grep -qi "15D WINGS" /tmp/mtleg-directory.html
           echo "Public HTML directory is served by the Worker."
