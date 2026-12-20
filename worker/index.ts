@@ -259,6 +259,17 @@ export default {
         headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
       });
     }
-    return requestContextStorage.run(ctx, () => invokeNodeBridge(request, env, ctx));
+    const response = await requestContextStorage.run(ctx, () => invokeNodeBridge(request, env, ctx));
+    if (!isPublicMtlegPage) return response;
+
+    // Diagnostic header proves the server-rendered MTLEG route reached this Worker
+    // instead of being intercepted by the SPA/static-assets fallback.
+    const headers = new Headers(response.headers);
+    headers.set('X-15D-MTLEG-Route', 'worker');
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   },
 };
