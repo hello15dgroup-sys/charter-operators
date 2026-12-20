@@ -696,6 +696,7 @@ export const occApi = {
     enabled: boolean; orm_ready: boolean; aircraft_authorizations: Array<{
       id: string; aircraft_id: string; authority_type: string; authority_reference: string | null;
       valid_from: string; valid_until: string | null;
+      aircraft_registration: string; aircraft_model: string; pax_capacity: number;
     }>; pricing_configuration_ready: boolean; ngn_fx_configured: boolean;
     pricing_policy: { version: string; floor_usd: number; rate: number; crossover_usd: number };
   }>('/empty-legs/eligibility'),
