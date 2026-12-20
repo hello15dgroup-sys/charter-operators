@@ -313,19 +313,27 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
       idempotency_key: 'mtleg-auto-publication-blocked:' + inventory.id,
       payload: { error: reason.slice(0, 240), publication_mode: 'AUTOMATIC_AFTER_SYSTEM_VALIDATION' },
     });
-    await enqueueMtlegNotification(admin, {
-      eventType: 'MTLEG_AUTO_PUBLICATION_BLOCKED',
-      recipientType: 'ICC',
-      recipientEmail: null,
-      recipientUserId: null,
-      title: 'MTLEG publication exception requires attention',
-      message: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
-        ', but a system publication check did not complete. The opportunity is not public.',
-      actionPath: '/empty-legs/' + inventory.id,
-      resourceType: 'MTLEG_INVENTORY',
-      resourceId: String(inventory.id),
-      dedupeKey: 'mtleg-auto-publication-blocked:' + inventory.id + ':icc',
-    });
+    const { data: exceptionStaff } = await admin.from('icc_staff')
+      .select('auth_user_id')
+      .eq('account_status', 'ACTIVE').eq('employment_status', 'ACTIVE');
+    for (const member of exceptionStaff || []) {
+      if (!member.auth_user_id) continue;
+      const { data: authUser } = await admin.auth.admin.getUserById(String(member.auth_user_id));
+      const email = String(authUser?.user?.email || '').trim();
+      await enqueueMtlegNotification(admin, {
+        eventType: 'MTLEG_AUTO_PUBLICATION_BLOCKED',
+        recipientType: 'ICC',
+        recipientEmail: email || null,
+        recipientUserId: String(member.auth_user_id),
+        title: 'MTLEG publication exception requires attention',
+        message: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
+          ', but a system publication check did not complete. The opportunity is not public.',
+        actionPath: '/empty-legs/' + inventory.id,
+        resourceType: 'MTLEG_INVENTORY',
+        resourceId: String(inventory.id),
+        dedupeKey: 'mtleg-auto-publication-blocked:' + inventory.id + ':icc:' + member.auth_user_id,
+      });
+    }
     return sendSuccess(res, 201, {
       inventory: { ...inventory, status: 'SUBMITTED' },
       publication_status: 'EXCEPTION_REVIEW_REQUIRED',
