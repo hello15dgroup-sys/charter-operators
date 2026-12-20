@@ -32,7 +32,7 @@ function pageShell(title: string, description: string, body: string, canonical?:
     '<title>' + esc(title) + '</title><meta name="description" content="' + esc(description) + '">' + robots + canonicalTag +
     '<meta property="og:type" content="website"><meta property="og:title" content="' + esc(title) + '">' +
     '<meta property="og:description" content="' + esc(description) + '">' + ld +
-    '<style>:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#080a0f;color:#f5f7fb;font:16px/1.65 Inter,Arial,sans-serif}.wrap{width:min(100% - 32px,980px);margin:0 auto}.top{padding:25px 0;border-bottom:1px solid #252b36}.brand{font-size:12px;letter-spacing:.24em;font-weight:700;color:#fff}.brand span{display:block;margin-top:4px;font-size:9px;color:#9ca8bb;letter-spacing:.2em}.hero{padding:54px 0 30px}.eyebrow{font-size:10px;letter-spacing:.22em;color:#b9a06a;text-transform:uppercase}.hero h1{font-size:clamp(28px,5vw,46px);line-height:1.12;max-width:760px;margin:14px 0}.muted{color:#aab4c3}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}.card{display:block;border:1px solid #273142;background:#10151e;border-radius:16px;padding:20px;color:inherit;text-decoration:none}.route{font-size:22px;font-weight:700}.meta{font-size:12px;color:#9da9ba;margin-top:8px}.price{font-size:18px;font-weight:700;margin-top:18px}.btn{display:inline-block;background:#1877f2;color:white;text-decoration:none;border:0;border-radius:8px;padding:13px 18px;font-weight:700;font-size:12px;cursor:pointer}.panel{border:1px solid #293241;background:#10151e;border-radius:16px;padding:22px;margin:20px 0}.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}.field label{display:block;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#9da9ba;margin-bottom:6px}.field input,.field textarea,.field select{width:100%;border:1px solid #303b4c;border-radius:8px;background:#090d14;color:#fff;padding:12px;font:inherit}.notice{border-left:2px solid #b9a06a;background:#0b0f16;color:#aeb8c7;padding:14px;font-size:12px;margin-top:20px}.footer{border-top:1px solid #252b36;padding:22px 0;margin-top:45px;color:#778396;font-size:11px}.empty{border:1px dashed #3a4556;border-radius:14px;padding:24px;color:#aab4c3}@media(max-width:560px){.hero{padding-top:36px}}</style></head><body><header class="top"><div class="wrap"><div class="brand">15D WINGS™<span>EMPTY LEG INTELLIGENCE</span></div></div></header><main class="wrap">' + body +
+    '<style>:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;background:#f7f9fc;color:#101b31;font:16px/1.65 Lexend,Arial,sans-serif}.wrap{width:min(100% - 32px,1080px);margin:0 auto}.top{padding:23px 0;background:#fff;border-bottom:1px solid #e5eaf2}.brand{font-size:12px;letter-spacing:.24em;font-weight:700;color:#101b31}.brand span{display:block;margin-top:4px;font-size:9px;color:#63718a;letter-spacing:.2em}.hero{padding:54px 0 30px}.eyebrow{font-size:10px;letter-spacing:.22em;color:#a88748;text-transform:uppercase}.hero h1{font-size:clamp(28px,5vw,46px);line-height:1.12;max-width:760px;margin:14px 0;color:#101b31}.muted{color:#59677f}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}.card{display:block;border:1px solid #e1e7f0;background:#fff;border-radius:16px;padding:20px;color:inherit;text-decoration:none;box-shadow:0 8px 26px rgba(16,27,49,.045);transition:transform .18s,border-color .18s}.card:hover{transform:translateY(-2px);border-color:#1877f2}.route{font-size:22px;font-weight:700;color:#101b31}.meta{font-size:12px;color:#65738b;margin-top:8px}.price{font-size:18px;font-weight:700;margin-top:18px;color:#101b31}.btn{display:inline-block;background:#1877f2;color:white;text-decoration:none;border:0;border-radius:9px;padding:13px 18px;font-weight:700;font-size:12px;cursor:pointer}.panel{border:1px solid #e1e7f0;background:#fff;border-radius:16px;padding:22px;margin:20px 0;box-shadow:0 8px 26px rgba(16,27,49,.04)}.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}.field label{display:block;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#65738b;margin-bottom:6px}.field input,.field textarea,.field select{width:100%;border:1px solid #d8e0eb;border-radius:8px;background:#fff;color:#101b31;padding:12px;font:inherit}.notice{border-left:3px solid #c5a059;background:#f4f7fb;color:#53627a;padding:14px;font-size:12px;margin-top:20px}.footer{border-top:1px solid #e1e7f0;padding:22px 0;margin-top:45px;color:#718096;font-size:11px}.empty{border:1px dashed #c8d2e0;border-radius:14px;padding:24px;color:#65738b;background:#fff}@media(max-width:560px){.hero{padding-top:36px}.panel{padding:17px}.route{font-size:20px}} </style></head><body><header class="top"><div class="wrap"><div class="brand">15D WINGS™<span>EMPTY LEG INTELLIGENCE</span></div></div></header><main class="wrap">' + body +
     '</main><footer class="footer"><div class="wrap">15D Wings™ · Architects of Certainty · Opportunities are confirmed for publication at the time of release; subsequent operational events may still affect execution.</div></footer></body></html>';
 }
 
@@ -108,6 +108,48 @@ async function queueInterestNotifications(admin: NonNullable<ReturnType<typeof g
     });
   }
 }
+
+publicMtlegRouter.get('/api/public/empty-legs', async (_req, res) => {
+  const admin = getSupabaseAdmin();
+  if (!admin) return res.status(503).json({ error: 'Empty-leg inventory is temporarily unavailable.' });
+  const { data, error } = await admin.from('empty_leg_inventory')
+    .select('public_reference,departure_icao,arrival_icao,departure_window_start,departure_window_end,aircraft_type,available_seats,customer_amount,currency_code,expires_at,public_description,status')
+    .in('status', ['PUBLISHED', 'INTEREST_RECEIVED'])
+    .gt('expires_at', new Date().toISOString())
+    .order('departure_window_start', { ascending: true }).limit(100);
+  if (error) return res.status(503).json({ error: 'Published opportunities could not be loaded.' });
+  const base = publicBase(_req);
+  const items = (data || []).map(item => ({
+    public_reference: item.public_reference,
+    departure_icao: item.departure_icao,
+    arrival_icao: item.arrival_icao,
+    departure_window_start: item.departure_window_start,
+    departure_window_end: item.departure_window_end,
+    aircraft_type: item.aircraft_type,
+    available_seats: item.available_seats,
+    customer_amount: item.customer_amount,
+    currency_code: item.currency_code,
+    expires_at: item.expires_at,
+    public_description: item.public_description,
+    status: item.status,
+    public_url: base ? new URL('/empty-legs/' + encodeURIComponent(String(item.public_reference)), base).toString() : null,
+  }));
+  res.set({
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Max-Age': '300',
+    'Cache-Control': 'public, max-age=45, s-maxage=60',
+    'Vary': 'Origin',
+  }).status(200).json({ items, updated_at: new Date().toISOString() });
+});
+
+publicMtlegRouter.options('/api/public/empty-legs', (_req, res) => {
+  res.set({
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Max-Age': '300',
+  }).status(204).end();
+});
 
 publicMtlegRouter.get('/robots.txt', (req, res) => {
   const base = publicBase(req);
