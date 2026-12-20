@@ -45,7 +45,8 @@ begin
   from public.organisations
   where id = p_organisation_id
   for share;
-  if not found or v_org.orm_operator_id::text <> p_orm_operator_id::text
+  if not found or v_org.orm_operator_id is null
+     or v_org.orm_operator_id::text <> p_orm_operator_id::text
      or v_org.standing <> 'ACTIVE' or v_org.closure_status <> 'NONE' then
     raise exception 'Operator organisation is not currently eligible for MTLEG publication' using errcode='23514';
   end if;
@@ -54,7 +55,9 @@ begin
   from public.operators
   where id = p_orm_operator_id
   for share;
-  if not found or not v_operator.is_active or not v_operator.is_verified or v_operator.is_frozen then
+  if not found or coalesce(v_operator.is_active,false) is not true
+     or coalesce(v_operator.is_verified,false) is not true
+     or coalesce(v_operator.is_frozen,true) is not false then
     raise exception 'ORM operator identity is not active, verified and unfrozen' using errcode='23514';
   end if;
 
@@ -63,7 +66,8 @@ begin
     raise exception 'ORM operator eligibility is no longer current' using errcode='23514';
   end if;
 
-  if v_item.operator_confirmed_at is null
+  if v_item.created_by_user_id is distinct from p_operator_user_id
+     or v_item.operator_confirmed_at is null
      or coalesce(trim(v_item.operator_sector_reference),'') = ''
      or v_item.aircraft_authorization_id is null
      or not exists (
