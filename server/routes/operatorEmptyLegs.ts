@@ -129,7 +129,18 @@ operatorEmptyLegsRouter.get('/', async (req: AuthenticatedRequest, res: Response
       .eq('organisation_id', auth.organisationId)
       .order('created_at', { ascending: false }).limit(100);
     if (error) throw error;
-    sendSuccess(res, 200, data || [], req.requestId);
+    const publicBase = String(process.env.MTLEG_PUBLIC_URL || '').trim();
+    const items = (data || []).map(item => {
+      let public_url: string | null = null;
+      if (['PUBLISHED', 'INTEREST_RECEIVED'].includes(String(item.status)) && publicBase) {
+        try {
+          const base = new URL(publicBase);
+          if (base.protocol === 'https:') public_url = new URL('/empty-legs/' + encodeURIComponent(String(item.public_reference)), base).toString();
+        } catch { /* fail closed when the public hostname is not configured */ }
+      }
+      return { ...item, public_url };
+    });
+    sendSuccess(res, 200, items, req.requestId);
   } catch (error) {
     const code = error instanceof Error ? error.message : 'MTLEG_LIST_FAILED';
     if (code.startsWith('ORM_') || code.startsWith('OCC_')) return sendReadinessError(res, code, req.requestId);
