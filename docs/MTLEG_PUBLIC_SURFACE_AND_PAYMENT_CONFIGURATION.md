@@ -53,21 +53,22 @@ Do not commit real account or wallet details to the repository. The application 
 - Card payment is intentionally not enabled in this release. A real gateway adapter, checkout-session creation, signed callback verification, idempotency and reconciliation are required. A static checkout URL is not sufficient.
 - Automated blockchain confirmation is not included; the current USDT path is evidence submission for independent verification.
 
-## Event ownership
+## Event ownership and automatic publication doctrine
 
 | Event | Owner | Meaning |
 |---|---|---|
-| `MTLEG_OFFER_VERIFICATION` | ICC | Evidence verification of the operator-submitted inventory: ORM identity, eligibility, aircraft authorisation, repositioning evidence, route/time, current operator confirmation, pricing and public disclosure. |
-| `MTLEG_INVENTORY_APPROVED` | ICC | Separate commercial approval after validation. |
-| `PUBLISHED` | ICC | Controlled publication and distribution of approved inventory. |
-| `MTLEG_INTEREST_RECEIVED` | System / Operator / ICC | Customer interest recorded; operator and region-authorised ICC users notified. |
-| `MTLEG_FORMAL_OFFER_ISSUED` | Operator | Fresh operator reconfirmation and customer-specific offer issuance. |
+| Operator declaration | Operator | The authorised operator declares a genuine intended aircraft movement, confirms the submitted facts and commercial terms, and authorises publication. |
+| `MTLEG_AUTO_PUBLISHED` | System | The server has validated operator identity and standing, ORM eligibility, verified aircraft authority, route and time window, expiry, operator confirmation and server-calculated pricing. The listing is published without routine ICC approval. |
+| `MTLEG_AUTO_PUBLICATION_BLOCKED` | System / ICC | A deterministic publication check could not complete. The listing remains unpublished and is routed to ICC for exception review. |
+| `MTLEG_ICC_INTERVENTION` | ICC | An authorised, region-scoped ICC officer records a reason and marks a listing unavailable or withdraws it. |
+| `MTLEG_INTEREST_RECEIVED` | System / Operator / ICC | Customer interest recorded; operator and relevant oversight recipients are notified. Interest is not a booking. |
+| `MTLEG_FORMAL_OFFER_ISSUED` | Operator | The operator freshly reconfirms availability and issues a customer-specific offer. |
 | `MTLEG_CUSTOMER_OFFER_ACCEPTED` | Customer | Customer accepts the issued terms; this is not mission activation. |
 | `MTLEG_PAYMENT_EVIDENCE_RECEIVED` | Customer / System | Payment reference or transaction hash received; Strategic Authority verification is pending. |
-| `MTLEG_PAYMENT_VERIFIED` | Strategic Authority | Independent settlement verification; must be added to the Authority API workflow before production activation. |
+| `MTLEG_PAYMENT_VERIFIED` | Strategic Authority | Independent settlement verification; payment verification belongs to Strategic Authority, not ICC mission coordination. |
 | `MTLEG_MISSION_ACTIVATED` | Strategic Authority / System | The normal mission activation command is recorded after all required checks. |
 
-`MTLEG_OFFER_VERIFICATION` is the ICC inventory verification event. It is not the payment-verification event. Payment verification belongs to Strategic Authority, not ICC mission coordination.
+ICC does not routinely re-verify the operator's declaration or approve every listing. It retains regional oversight, audit visibility, exception review and intervention authority. Publication is not a guarantee of continued availability or a confirmed booking. The operator must reconfirm availability before a firm customer offer. Legacy ICC verification and approval endpoints remain for historical records and controlled exception handling; they are not the normal path for new submissions.
 
 
 ## Broker published-inventory feed
@@ -83,14 +84,14 @@ The feed is intentionally public and read-only. It sends permissive CORS headers
 
 ## Stakeholder interfaces
 
-- **Operator:** `src/views/EmptyLegsView.tsx` in the OCC portal. Operators submit confirmed opportunities, manage customer interest and issue formal offers after a fresh availability reconfirmation. The operator inventory shows the canonical public link after publication.
+- **Operator:** `src/views/EmptyLegsView.tsx` in the OCC portal. Operators declare and submit genuine opportunities. Successful deterministic checks publish them automatically; operators manage customer interest and issue formal offers only after a fresh availability reconfirmation. The operator inventory shows the canonical public link after publication.
 - **ICC:** the Commercial Distribution module in `ICC-Admin-15DWings` consumes the existing ICC API through an authenticated Worker proxy. Staff must have active employment, AAL2 and the server-issued `empty_leg.manage` permission. Verification, commercial approval and publication remain separate commands.
 - **Public customer:** the server-rendered `/empty-legs` directory and individual `/empty-legs/{public_reference}` pages use the public customer visual system and remain crawlable.
 - **Broker:** the Published Empty Legs desk in `Broker-15D-Wings` reads the public JSON feed and provides canonical links for client sharing.
 
 ## Deployment configuration
 
-Set `MTLEG_PUBLIC_URL` on the charter-operators Worker to the final HTTPS public hostname before ICC publication is enabled. The publication API fails closed when this value is missing or invalid. The same value is used to generate canonical customer links and public share links. Do not substitute a guessed hostname; provision the DNS route and Worker custom domain first.
+Set `MTLEG_PUBLIC_URL` on the charter-operators Worker to the final HTTPS public hostname before operator submissions are enabled, because system-validated submissions publish immediately. The publication API fails closed when this value is missing or invalid. The same value is used to generate canonical customer links and public share links. Do not substitute a guessed hostname; provision the DNS route and Worker custom domain first.
 
 The ICC Worker requires `MTLEG_API_BASE_URL` pointing to the charter-operators Worker origin. The repository's `wrangler.toml` now declares the existing operator origin. Keep this origin aligned with the deployed charter-operators custom domain.
 
