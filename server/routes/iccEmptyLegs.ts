@@ -517,3 +517,78 @@ iccEmptyLegsRouter.post(
     }
   },
 );
+
+
+// ICC intervention is reserved for exceptions and published-listing integrity incidents.
+iccEmptyLegsRouter.post('/:inventoryId/intervene', async (req: AuthenticatedRequest, res: Response) => {
+  const admin = getSupabaseAdmin();
+  const staff = req.iccGovernance;
+  const inventoryId = String(req.params.inventoryId || '').trim();
+  const action = String(req.body?.action || '').trim().toUpperCase();
+  const reason = String(req.body?.reason || '').trim().slice(0, 1200);
+  if (!admin || !staff) return sendError(res, 503, 'MTLEG_INTERVENTION_UNAVAILABLE', 'ICC MTLEG intervention is unavailable.', req.requestId);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(inventoryId)) {
+    return sendError(res, 400, 'MTLEG_INVENTORY_ID_INVALID', 'A valid MTLEG inventory ID is required.', req.requestId);
+  }
+  if (!['WITHDRAWN', 'UNAVAILABLE'].includes(action) || !reason) {
+    return sendError(res, 400, 'MTLEG_INTERVENTION_INPUT_INVALID', 'Choose WITHDRAWN or UNAVAILABLE and provide a reason.', req.requestId);
+  }
+  try {
+    const inventory = await getIccInventory(admin, inventoryId, staff);
+    const allowed = ['PUBLISHED', 'INTEREST_RECEIVED', 'OPERATOR_RECONFIRMATION', 'OFFERED', 'APPROVED', 'VALIDATED', 'COMMERCIAL_REVIEW'];
+    if (!allowed.includes(String(inventory.status))) {
+      return sendError(res, 409, 'MTLEG_INTERVENTION_STATE_INVALID', 'This opportunity cannot be changed from its current status.', req.requestId, { current_status: inventory.status });
+    }
+    const transition = await admin.rpc('icc_transition_empty_leg', {
+      p_inventory_id: inventoryId,
+      p_to_status: action,
+      p_actor_user_id: staff.authUserId,
+      p_reason: reason,
+      p_idempotency_key: 'mtleg-icc-intervention:' + inventoryId + ':' + action + ':' + reason.slice(0, 80),
+      p_payload: { event_type: 'MTLEG_ICC_INTERVENTION', icc_code: staff.iccCode, authority_code: staff.authorityCode, intervention: action },
+    });
+    if (transition.error) throw transition.error;
+
+    const { data: org } = await admin.from('organisations').select('business_email').eq('id', inventory.organisation_id).maybeSingle();
+    const { data: operator } = await admin.from('operators').select('auth_user_id,user_id,contact_email').eq('id', inventory.operator_id).maybeSingle();
+    const operatorEmail = String(operator?.contact_email || org?.business_email || '').trim();
+    const operatorUserId = String(operator?.auth_user_id || operator?.user_id || '').trim();
+    if (operatorEmail || operatorUserId) {
+      await enqueueMtlegNotification(admin, {
+        eventType: 'MTLEG_ICC_INTERVENTION',
+        recipientType: 'OPERATOR',
+        recipientUserId: operatorUserId || null,
+        recipientEmail: operatorEmail || null,
+        recipientOrganisationId: inventory.organisation_id,
+        title: action === 'WITHDRAWN' ? '15D Wings™ removed an empty-leg listing' : '15D Wings™ marked an empty leg unavailable',
+        message: reason,
+        actionPath: '/empty-legs/' + inventory.id,
+        resourceType: 'MTLEG_INVENTORY',
+        resourceId: inventory.id,
+        dedupeKey: 'mtleg-icc-intervention-notice:' + inventory.id + ':' + action,
+        email: operatorEmail ? {
+          subject: '15D Wings™ | Empty-leg listing intervention',
+          heading: action === 'WITHDRAWN' ? 'Your empty-leg listing has been withdrawn.' : 'Your empty-leg listing has been marked unavailable.',
+          summary: reason,
+          reference: String(inventory.public_reference),
+          actionUrl: String(process.env.APP_URL || '').trim() || null,
+          actionLabel: 'OPEN OPERATOR WORKSPACE',
+        } : undefined,
+      });
+      try { await dispatchMtlegNotificationOutbox(admin, 20); } catch (error) {
+        console.error('[15D MTLEG] ICC intervention notification queued for retry.', {
+          inventoryId, message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return sendSuccess(res, 200, { inventory_id: inventoryId, status: action, intervention_recorded: true }, req.requestId);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'MTLEG intervention failed.';
+    const code = message === 'MTLEG_INVENTORY_NOT_FOUND' ? 'MTLEG_INVENTORY_NOT_FOUND' :
+      message === 'MTLEG_REGION_PERMISSION_REQUIRED' ? 'MTLEG_REGION_PERMISSION_REQUIRED' : 'MTLEG_INTERVENTION_FAILED';
+    return sendError(res, code === 'MTLEG_INVENTORY_NOT_FOUND' ? 404 : code === 'MTLEG_REGION_PERMISSION_REQUIRED' ? 403 : 409,
+      code, code === 'MTLEG_INVENTORY_NOT_FOUND' ? 'The MTLEG opportunity was not found.' :
+      code === 'MTLEG_REGION_PERMISSION_REQUIRED' ? 'Your ICC identity does not have authority for this MTLEG region.' :
+      'ICC intervention could not be completed. ' + message.slice(0, 180), req.requestId);
+  }
+});
