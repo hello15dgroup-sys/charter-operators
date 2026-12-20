@@ -711,7 +711,7 @@ export const occApi = {
     departure_window_start: string; departure_window_end: string; aircraft_type: string;
     aircraft_registration: string | null; available_seats: number; operator_net_amount: number;
     currency_code: string; fifteen_d_fee_amount: number; customer_amount: number;
-    status: string; expires_at: string; pricing_policy_version?: string;
+    status: string; expires_at: string; pricing_policy_version?: string; public_url?: string | null;
   }>>('/empty-legs'),
   getMtlegInterests: () => request<Array<{
     id: string; inventory_id: string; requester_type: string; requester_name: string | null;
