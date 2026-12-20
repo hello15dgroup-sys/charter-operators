@@ -71,12 +71,17 @@ begin
      or coalesce(trim(v_item.operator_sector_reference),'') = ''
      or v_item.aircraft_authorization_id is null
      or not exists (
-       select 1 from public.operator_aircraft_authorizations a
+       select 1
+       from public.operator_aircraft_authorizations a
+       join public.fleet_aircraft f on f.id = a.aircraft_id
        where a.id = v_item.aircraft_authorization_id
          and a.operator_id = p_orm_operator_id::text
          and a.verification_status = 'VERIFIED'
          and a.valid_from <= now()
          and (a.valid_until is null or a.valid_until >= v_item.departure_window_start)
+         and upper(trim(coalesce(f.tail_number,''))) = upper(trim(coalesce(v_item.aircraft_registration,'')))
+         and lower(trim(coalesce(f.model,''))) = lower(trim(coalesce(v_item.aircraft_type,'')))
+         and coalesce(f.pax_capacity,0) >= v_item.available_seats
      ) then
     raise exception 'Current operator declaration and verified aircraft authority are required' using errcode='23514';
   end if;
