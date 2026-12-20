@@ -137,7 +137,14 @@ iccEmptyLegsRouter.get('/:inventoryId', async (req: AuthenticatedRequest, res: R
       admin.from('empty_leg_interests').select('id,requester_type,requester_name,requester_email,requested_seats,request_details,status,created_at,updated_at').eq('inventory_id',inventory.id).order('created_at',{ascending:false}).limit(100),
     ]);
     if(eventError||interestError) throw eventError||interestError;
-    return sendSuccess(res,200,{inventory,events:events||[],interests:interests||[]},req.requestId);
+    let public_url: string | null = null;
+    if (['PUBLISHED', 'INTEREST_RECEIVED'].includes(String(inventory.status))) {
+      try {
+        const base = new URL(String(process.env.MTLEG_PUBLIC_URL || '').trim());
+        if (base.protocol === 'https:') public_url = new URL('/empty-legs/' + encodeURIComponent(String(inventory.public_reference)), base).toString();
+      } catch { /* public hostname is not configured */ }
+    }
+    return sendSuccess(res,200,{inventory,events:events||[],interests:interests||[],public_url},req.requestId);
   } catch(error) {
     const code=error instanceof Error?error.message:'MTLEG_DETAIL_FAILED';
     return sendError(res,code==='MTLEG_INVENTORY_NOT_FOUND'?404:code==='MTLEG_REGION_PERMISSION_REQUIRED'?403:503,
