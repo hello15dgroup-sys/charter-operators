@@ -343,84 +343,21 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
 
   const publicUrl = new URL('/empty-legs/' + encodeURIComponent(String(inventory.public_reference)), publicOrigin).toString();
   const publishedInventory = { ...inventory, status: 'PUBLISHED', public_url: publicUrl };
-  const { data: iccStaff, error: staffError } = await admin.from('icc_staff')
-    .select('id,auth_user_id,icc_code,authority_code')
-    .eq('account_status', 'ACTIVE').eq('employment_status', 'ACTIVE');
-  if (staffError) {
-    await admin.from('empty_leg_events').insert({
-      inventory_id: inventory.id, event_type: 'MTLEG_ICC_NOTIFICATION_QUEUE_FAILED',
-      actor_type: 'SYSTEM', actor_id: 'MTLEG_OUTBOX',
-      reason: 'ICC oversight notification audience could not be resolved.',
-      payload: { error: staffError.message.slice(0, 180) },
-    });
-  }
-
-  let queued = 0;
-  for (const member of iccStaff || []) {
-    if (!member.auth_user_id) continue;
-    const { data: authUser } = await admin.auth.admin.getUserById(String(member.auth_user_id));
-    const email = String(authUser?.user?.email || '').trim();
-    if (!email) continue;
-    const actionBase = String(process.env.MTLEG_ICC_WORKSPACE_URL || '').trim();
-    let actionUrl: string | null = null;
-    if (actionBase) {
-      try {
-        const url = new URL(actionBase);
-        if (url.protocol === 'https:') {
-          url.searchParams.set('mtleg_inventory', String(inventory.id));
-          actionUrl = url.toString();
-        }
-      } catch { /* notification remains useful without a link */ }
-    }
-    await enqueueMtlegNotification(admin, {
-      eventType: 'MTLEG_AUTO_PUBLISHED',
-      recipientType: 'ICC',
-      recipientUserId: String(member.auth_user_id),
-      recipientEmail: email,
-      title: 'MTLEG opportunity automatically published',
-      message: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
-        '. System validation passed and the opportunity is now public. ICC oversight is required only if an exception is identified.',
-      actionPath: '/empty-legs/' + inventory.id,
-      resourceType: 'MTLEG_INVENTORY',
-      resourceId: String(inventory.id),
-      dedupeKey: 'mtleg-auto-published:' + inventory.id + ':icc:' + member.auth_user_id,
-      email: {
-        subject: '15D Wings™ | MTLEG opportunity published',
-        heading: 'A new operator-declared empty-leg opportunity is now public.',
-        summary: context.org.legal_name + ' submitted ' + departure + ' to ' + arrival +
-          '. Automated identity, eligibility, aircraft-authorisation, schedule and pricing checks passed. No routine ICC approval was required.',
-        reference: String(inventory.public_reference),
-        actionUrl,
-        actionLabel: 'OPEN ICC OVERSIGHT',
-      },
-    });
-    queued += 1;
-  }
-  let dispatch = { claimed: 0, sent: 0, retrying: 0 };
-  try {
-    dispatch = await dispatchMtlegNotificationOutbox(admin, 25);
-  } catch (error) {
-    console.error('[15D MTLEG] ICC oversight notification dispatch deferred.', {
-      inventoryId: inventory.id,
-      message: error instanceof Error ? error.message : String(error),
-    });
-  }
   await admin.from('empty_leg_events').insert({
     inventory_id: inventory.id,
-    event_type: 'MTLEG_ICC_OVERSIGHT_NOTIFIED',
+    event_type: 'MTLEG_ICC_OVERSIGHT_AVAILABLE',
     actor_type: 'SYSTEM',
-    actor_id: 'MTLEG_OUTBOX',
-    reason: 'ICC was notified for oversight; publication did not require manual ICC approval.',
-    payload: { recipients_queued: queued, email_sent: dispatch.sent, email_retrying: dispatch.retrying },
+    actor_id: 'MTLEG_AUTO_PUBLISH',
+    reason: 'The published opportunity is visible in the ICC oversight workspace. No routine ICC action or notification is required.',
+    idempotency_key: 'mtleg-icc-oversight-available:' + inventory.id,
+    payload: { publication_mode: 'AUTOMATIC_AFTER_SYSTEM_VALIDATION', status: 'PUBLISHED' },
   });
 
   sendSuccess(res, 201, {
     inventory: publishedInventory,
     publication_status: 'PUBLISHED',
     public_url: publicUrl,
-    icc_oversight_notifications_queued: queued,
-    emails_sent: dispatch.sent,
-    emails_pending_retry: dispatch.retrying,
+    icc_oversight_notifications_queued: 0,
   }, req.requestId);
 });
 
