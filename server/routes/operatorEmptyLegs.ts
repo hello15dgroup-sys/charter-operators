@@ -267,7 +267,7 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
     public_description: String(body.public_description || '').trim().slice(0, 1200) || null,
     internal_notes: String(body.internal_notes || '').trim().slice(0, 2000) || null,
     created_by_user_id: auth.userId,
-  }).select('id,public_reference,departure_icao,arrival_icao,departure_window_start,departure_window_end,aircraft_type,aircraft_registration,available_seats,operator_net_amount,currency_code,fifteen_d_fee_amount,customer_amount,pricing_policy_version,pricing_snapshot,status,expires_at').single();
+  }).select('id,public_reference,departure_icao,arrival_icao,departure_window_start,departure_window_end,aircraft_type,aircraft_registration,available_seats,operator_net_amount,currency_code,fifteen_d_fee_amount,customer_amount,pricing_policy_version,pricing_snapshot,status,expires_at,region_id').single();
 
   if (insertError || !inventory) {
     sendError(res, 409, 'MTLEG_INVENTORY_CREATE_FAILED', 'The MTLEG opportunity could not be saved.', req.requestId);
@@ -317,7 +317,13 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
       .select('auth_user_id')
       .eq('account_status', 'ACTIVE').eq('employment_status', 'ACTIVE');
     for (const member of exceptionStaff || []) {
-      if (!member.auth_user_id) continue;
+      if (!member.auth_user_id || !inventory.region_id) continue;
+      const { data: permitted } = await admin.rpc('icc_user_has_permission', {
+        p_user_id: member.auth_user_id,
+        p_permission_code: 'empty_leg.manage',
+        p_region_id: inventory.region_id,
+      });
+      if (permitted !== true) continue;
       const { data: authUser } = await admin.auth.admin.getUserById(String(member.auth_user_id));
       const email = String(authUser?.user?.email || '').trim();
       await enqueueMtlegNotification(admin, {
@@ -357,7 +363,6 @@ operatorEmptyLegsRouter.post('/', async (req: AuthenticatedRequest, res: Respons
     inventory: publishedInventory,
     publication_status: 'PUBLISHED',
     public_url: publicUrl,
-    icc_oversight_notifications_queued: 0,
   }, req.requestId);
 });
 
