@@ -68,7 +68,7 @@ Do not commit real account or wallet details to the repository. The application 
 | `MTLEG_PAYMENT_VERIFIED` | Strategic Authority | Independent settlement verification; payment verification belongs to Strategic Authority, not ICC mission coordination. |
 | `MTLEG_MISSION_ACTIVATED` | Strategic Authority / System | The normal mission activation command is recorded after all required checks. |
 
-ICC does not routinely re-verify the operator's declaration or approve every listing. It retains regional oversight, audit visibility, exception review and intervention authority. Publication is not a guarantee of continued availability or a confirmed booking. The operator must reconfirm availability before a firm customer offer. Legacy ICC verification and approval endpoints remain for historical records and controlled exception handling; they are not the normal path for new submissions.
+ICC does not routinely re-verify the operator's declaration or approve every listing. The system checks operator identity and standing, ORM eligibility, verified aircraft authority, the exact aircraft model/registration and passenger capacity against the authorised fleet record, route and time window, expiry, operator declaration and server-calculated pricing. ICC retains regional oversight, audit visibility, exception review and intervention authority. Publication is not a guarantee of continued availability or a confirmed booking. The operator must reconfirm availability before a firm customer offer. Legacy ICC verification and approval endpoints remain for historical records and controlled exception handling; they are not the normal path for new submissions.
 
 
 ## Broker published-inventory feed
