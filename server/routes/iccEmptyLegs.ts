@@ -546,7 +546,7 @@ iccEmptyLegsRouter.post('/:inventoryId/intervene', async (req: AuthenticatedRequ
       p_to_status: action,
       p_actor_user_id: staff.authUserId,
       p_reason: reason,
-      p_idempotency_key: 'mtleg-icc-intervention:' + inventoryId + ':' + action + ':' + reason.slice(0, 80),
+      p_idempotency_key: 'mtleg-icc-intervention:' + inventoryId + ':' + action + ':' + reason,
       p_payload: { event_type: 'MTLEG_ICC_INTERVENTION', icc_code: staff.iccCode, authority_code: staff.authorityCode, intervention: action },
     });
     if (transition.error) throw transition.error;
