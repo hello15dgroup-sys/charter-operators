@@ -19,7 +19,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   // Never cache API responses, authenticated records, documents, or mission data.
-  if (/^\\/(api|v1|sessions|missions|authority|empty-legs)(\\/|$)/.test(url.pathname)) return;
+  if (/^\/(api|v1|sessions|missions|authority|empty-legs)(\/|$)/.test(url.pathname)) return;
   if (request.mode === 'navigate') {
     event.respondWith((async () => {
       try {
@@ -35,7 +35,7 @@ self.addEventListener('fetch', (event) => {
     })());
     return;
   }
-  if (url.pathname.startsWith('/assets/') || /\\.(?:js|css|svg|png|webp|woff2?)$/i.test(url.pathname)) {
+  if (url.pathname.startsWith('/assets/') || /\.(?:js|css|svg|png|webp|woff2?)$/i.test(url.pathname)) {
     event.respondWith((async () => {
       const cached = await caches.match(request);
       if (cached) return cached;
