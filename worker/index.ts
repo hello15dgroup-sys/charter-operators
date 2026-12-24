@@ -49,7 +49,7 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'GAS_URL',
     'GAS_MAIL_SECRET',
     'OCC_SESSION_SECRET',
-    'COMMS_PROVISIONING_SECRET',
+    'COMMS_OCC_PROVISIONING_SECRET',
     'COMMS_OCC_ISSUER_SECRET',
     'OCC_MFA_ENCRYPTION_KEY',
     'OCC_FILE_SIGNING_SECRET',
@@ -94,7 +94,7 @@ async function signProvisioningBody(secret: string, timestamp: string, raw: stri
 async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Response> {
   if (!env.COMMS_SERVICE) return new Response(JSON.stringify({ success: false, error: { code: 'COMMS_SERVICE_NOT_BOUND', message: 'Shared communications service is unavailable.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
   const issuerSecret = String(env.COMMS_OCC_ISSUER_SECRET || '').trim();
-  const provisioningSecret = String(env.COMMS_PROVISIONING_SECRET || '').trim();
+  const provisioningSecret = String(env.COMMS_OCC_PROVISIONING_SECRET || '').trim();
   if (issuerSecret.length < 32 || provisioningSecret.length < 32) return new Response(JSON.stringify({ success: false, error: { code: 'COMMS_CREDENTIALS_NOT_CONFIGURED', message: 'OCC communications signing is not configured.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
   const auth = request.headers.get('Authorization') || '';
@@ -157,7 +157,7 @@ async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Re
   const signature = await signProvisioningBody(provisioningSecret, timestamp, raw);
   const provisionResponse = await env.COMMS_SERVICE.fetch(new Request('https://15d-comms.internal/v1/internal/conversations/provision', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-15D-Timestamp': timestamp, 'X-15D-Signature': signature },
+    headers: { 'Content-Type': 'application/json', 'X-15D-Issuer': 'occ', 'X-15D-Timestamp': timestamp, 'X-15D-Signature': signature },
     body: raw,
   }));
   const provisionResult = await provisionResponse.json().catch(() => ({} as any));
