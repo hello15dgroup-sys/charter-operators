@@ -22,7 +22,7 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity?:string}
       setLoading(true);setError('');
       try{
         if(!token)throw new Error('Your OCC session is unavailable. Sign in again.');
-        const response=await fetch('/api/comms/conversations?scope_type=ORM',{headers:{Authorization:'Bearer '+token},cache:'no-store'});
+        const response=await fetch('/api/comms/conversations?scope_type=ORM',{headers:{Authorization:'Bearer '+token,'X-15D-ORM-Identity':ormIdentity},cache:'no-store'});
         const data=await response.json().catch(()=>({}));
         if(!response.ok||!data?.success)throw new Error(data?.error?.message||'Could not load the ORM communications room.');
         const room=(data.conversations||[]).find((item:Conversation)=>item.scope_type==='ORM'&&item.channel_type==='ORM_DIRECT')||null;
@@ -49,12 +49,13 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity?:string}
         const history=await historyResponse.json().catch(()=>({}));
         if(!historyResponse.ok||!history?.success)throw new Error(history?.error?.message||'Could not load conversation history.');
         if(active)setMessages(history.messages||[]);
-        const ticketResponse=await fetch('/api/comms/socket-ticket',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({conversation_id:conversation.id})});
+        const ticketResponse=await fetch('/api/comms/socket-ticket',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','X-15D-ORM-Identity':ormIdentity},body:JSON.stringify({conversation_id:conversation.id})});
         const ticket=await ticketResponse.json().catch(()=>({}));
         if(!ticketResponse.ok||!ticket?.ticket)throw new Error(ticket?.error?.message||'Could not establish a secure chat connection.');
         const socketUrl=new URL('/api/comms/conversations/'+conversation.id+'/socket',window.location.origin);
         socketUrl.protocol=window.location.protocol==='https:'?'wss:':'ws:';
         socketUrl.searchParams.set('ticket',String(ticket.ticket));
+        socketUrl.searchParams.set('orm_identity',ormIdentity || conversation.scope_key);
         socket=new WebSocket(socketUrl.toString());socketRef.current=socket;
         socket.onopen=()=>{if(active)setConnected(true);};
         socket.onmessage=(event)=>{
