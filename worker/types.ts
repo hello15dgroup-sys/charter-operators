@@ -16,6 +16,10 @@ export interface OccWorkerEnv {
   ASSETS: CloudflareAssetsBinding;
   /** Shared internal communications Worker service binding. */
   COMMS_SERVICE: CloudflareServiceBinding;
+  /** Shared HMAC key used only for trusted internal room provisioning. */
+  COMMS_PROVISIONING_SECRET?: string;
+  /** Must match the "occ" key in 15d-comms COMMS_ISSUER_KEYS. */
+  COMMS_OCC_ISSUER_SECRET?: string;
 
   // Non-secret runtime variables declared under [vars] in wrangler.toml
   NODE_ENV?: string;
