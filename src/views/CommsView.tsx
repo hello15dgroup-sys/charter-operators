@@ -28,8 +28,10 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string})
         const room=(data.conversations||[]).find((item:Conversation)=>item.scope_type==='ORM'&&item.channel_type==='ORM_DIRECT')||null;
         if(active){
           setConversation(room);
-          if(room)setStatus(room.status);
-          else setError('No active ORM chat is available. ICC may have suspended or discontinued the conversation, or your organisation relationship is not linked.');
+          if(room){
+            setStatus(room.status);
+            if(room.status!=='ACTIVE')setError(room.status==='CLOSED'?'ICC has permanently discontinued this ORM conversation.':'ICC has suspended this ORM conversation.');
+          } else setError('No ORM chat is available. Your organisation relationship may not be linked.');
         }
       }catch(e:any){if(active)setError(e?.message||'Could not load OCC communications.');}
       finally{if(active)setLoading(false);}
