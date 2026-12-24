@@ -5,7 +5,7 @@ import { setDocumentIntelligenceBinding } from '../server/services/documentIntel
 import { initPersistence, persistStoreNow } from '../server/services/persistence.ts';
 import { store } from '../server/store.ts';
 import { getSupabaseAdmin } from '../server/services/supabase.ts';
-import { verifySessionToken } from '../server/auth.ts';
+import { verifySessionToken, ROLE_PERMISSIONS } from '../server/auth.ts';
 import { assessMissionIntelligence } from '../server/services/missionIntelligence.ts';
 import { dispatchMtlegNotificationOutbox } from '../server/services/mtlegOutbox.ts';
 import type { CloudflareExecutionContext, OccWorkerEnv } from './types.ts';
@@ -109,9 +109,13 @@ async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Re
 
   const [{ data: user }, { data: membership }, { data: organisation }] = await Promise.all([
     db.from('operator_users').select('id,account_status,email_verified').eq('id', session.uid).maybeSingle(),
-    db.from('organisation_memberships').select('user_id,organisation_id').eq('user_id', session.uid).eq('organisation_id', session.orgId).eq('status', 'ACTIVE').maybeSingle(),
+    db.from('organisation_memberships').select('user_id,organisation_id,role').eq('user_id', session.uid).eq('organisation_id', session.orgId).eq('status', 'ACTIVE').maybeSingle(),
     db.from('organisations').select('id,orm_operator_id').eq('id', session.orgId).maybeSingle(),
   ]);
+  const rolePermissions = membership ? (ROLE_PERMISSIONS[String(membership.role) as keyof typeof ROLE_PERMISSIONS] || []) : [];
+  if (!rolePermissions.includes('VIEW_ORGANISATION')) {
+    return new Response(JSON.stringify({ success: false, error: { code: 'COMMS_PERMISSION_DENIED', message: 'Your OCC role does not have permission to access the organisation communications channel.' } }), { status: 403, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  }
   if (!user || user.account_status !== 'ACTIVE' || user.email_verified !== true || !membership || !organisation?.orm_operator_id) {
     return new Response(JSON.stringify({ success: false, error: { code: 'ORM_RELATIONSHIP_UNVERIFIED', message: 'An active verified OCC user and linked ORM identity are required.' } }), { status: 403, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
   }
