@@ -7,6 +7,7 @@ import {
   FileCheck2,
   Landmark,
   LayoutGrid,
+  MessageSquare,
   LogOut,
   Plane,
   RefreshCw,
@@ -54,6 +55,7 @@ import type {
   WithdrawalRequest,
 } from './types/occ';
 import { ActivityView } from './views/ActivityView';
+import { CommsView } from './views/CommsView';
 import { AuthView } from './views/AuthView';
 import { CommandDeckView } from './views/CommandDeckView';
 import { CompanyView } from './views/CompanyView';
@@ -72,6 +74,7 @@ type TabId =
   | 'fleet'
   | 'empty-legs'
   | 'missions'
+  | 'communications'
   | 'finance'
   | 'activity'
   | 'help';
@@ -660,6 +663,7 @@ export default function App() {
     { id: 'fleet', label: 'Fleet', icon: <Plane className="w-4 h-4" /> },
     { id: 'empty-legs', label: 'Empty Legs', icon: <Plane className="w-4 h-4" /> },
     { id: 'missions', label: 'Missions', icon: <Briefcase className="w-4 h-4" /> },
+    { id: 'communications', label: 'ICC Communications', icon: <MessageSquare className="w-4 h-4" /> },
     { id: 'finance', label: 'Finance', icon: <Landmark className="w-4 h-4" /> },
     { id: 'activity', label: 'Activity', icon: <Activity className="w-4 h-4" /> },
     { id: 'help', label: 'Help & Support', icon: <BookOpen className="w-4 h-4" /> },
@@ -672,6 +676,7 @@ export default function App() {
     fleet: 'Fleet & Operating Bases',
     'empty-legs': 'Empty Leg Intelligence',
     missions: 'Missions',
+    communications: 'ICC Communications',
     finance: 'Finance & Payments',
     activity: 'Activity & Updates',
     help: 'Help & Support',
@@ -1245,6 +1250,10 @@ export default function App() {
                 );
               }}
             />
+          )}
+
+          {activeTab === 'communications' && (
+            <CommsView token={getAuthToken() || ''} ormIdentity={me.orm_operator_code || ''} />
           )}
 
           {activeTab === 'help' && (
