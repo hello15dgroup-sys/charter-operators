@@ -36,7 +36,7 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity?:string}
     };
     void load();
     return()=>{active=false;};
-  },[token]);
+  },[token,ormIdentity]);
 
   useEffect(()=>{
     if(!conversation||!token||conversation.status!=='ACTIVE')return;
@@ -45,7 +45,7 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity?:string}
     setMessages([]);setError('');
     const connect=async()=>{
       try{
-        const historyResponse=await fetch('/api/comms/conversations/'+conversation.id+'/messages?limit=60',{headers:{Authorization:'Bearer '+token},cache:'no-store'});
+        const historyResponse=await fetch('/api/comms/conversations/'+conversation.id+'/messages?limit=60',{headers:{Authorization:'Bearer '+token,'X-15D-ORM-Identity':ormIdentity},cache:'no-store'});
         const history=await historyResponse.json().catch(()=>({}));
         if(!historyResponse.ok||!history?.success)throw new Error(history?.error?.message||'Could not load conversation history.');
         if(active)setMessages(history.messages||[]);
@@ -53,7 +53,7 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity?:string}
         const ticket=await ticketResponse.json().catch(()=>({}));
         if(!ticketResponse.ok||!ticket?.ticket)throw new Error(ticket?.error?.message||'Could not establish a secure chat connection.');
         const socketUrl=new URL('/api/comms/conversations/'+conversation.id+'/socket',window.location.origin);
-        socketUrl.protocol=window.location.protocol==='https:'?'wss:':'ws:';
+        socketUrl.protocol=socketUrl.protocol==='https:'?'wss:':'ws:';
         socketUrl.searchParams.set('ticket',String(ticket.ticket));
         socketUrl.searchParams.set('orm_identity',ormIdentity || conversation.scope_key);
         socket=new WebSocket(socketUrl.toString());socketRef.current=socket;
@@ -74,7 +74,7 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity?:string}
     };
     void connect();
     return()=>{active=false;socketRef.current=null;try{socket?.close(1000,'Conversation closed');}catch{}};
-  },[conversation,token]);
+  },[conversation,token,ormIdentity]);
 
   useEffect(()=>{bottomRef.current?.scrollIntoView({behavior:'smooth',block:'end'});},[messages]);
 
