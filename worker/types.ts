@@ -14,6 +14,8 @@ export interface CloudflareExecutionContext {
 export interface OccWorkerEnv {
   // Edge static asset distributor declared via [assets] binding = "ASSETS"
   ASSETS: CloudflareAssetsBinding;
+  /** Shared internal communications Worker service binding. */
+  COMMS_SERVICE: CloudflareServiceBinding;
 
   // Non-secret runtime variables declared under [vars] in wrangler.toml
   NODE_ENV?: string;
