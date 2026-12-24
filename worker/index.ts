@@ -171,7 +171,9 @@ async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Re
   target.pathname = incoming.pathname.replace(/^\/api\/comms(?=\/|$)/, '/v1');
   if (target.pathname === '/v1/conversations' && request.method === 'GET') target.searchParams.set('scope_type', 'ORM');
   const headers = new Headers(request.headers);
+  headers.delete('Origin');
   headers.set('Authorization', 'Bearer ' + commsToken);
+  headers.set('X-15D-ORM-Identity', ormIdentity);
   const forwarded = new Request(target.toString(), {
     method: request.method,
     headers,
