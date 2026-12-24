@@ -123,12 +123,15 @@ async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Re
   const ormIdentity = String(orm?.operator_id || '').trim().toUpperCase();
   if (!/^[A-Z0-9_-]{3,80}$/.test(ormIdentity)) return new Response(JSON.stringify({ success: false, error: { code: 'ORM_IDENTITY_INVALID', message: 'The linked ORM number could not be verified.' } }), { status: 403, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
-  // Synchronise all active verified organisation users together. One user's
-  // session refresh must never revoke another authorised OCC teammate.
+  // Synchronise only active organisation users whose own role grants
+  // VIEW_ORGANISATION. One user's session refresh must never revoke another
+  // authorised OCC teammate or silently grant access to a restricted role.
   const { data: activeLinks, error: linksError } = await db.from('organisation_memberships')
-    .select('user_id').eq('organisation_id', session.orgId).eq('status', 'ACTIVE');
+    .select('user_id,role').eq('organisation_id', session.orgId).eq('status', 'ACTIVE');
   if (linksError) return new Response(JSON.stringify({ success: false, error: { code: 'ORM_MEMBERSHIP_LOOKUP_FAILED', message: 'OCC organisation membership could not be verified.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-  const userIds = [...new Set((activeLinks || []).map((row: any) => String(row.user_id)).filter(Boolean))];
+  const userIds = [...new Set((activeLinks || [])
+    .filter((row: any) => (ROLE_PERMISSIONS[String(row.role) as keyof typeof ROLE_PERMISSIONS] || []).includes('VIEW_ORGANISATION'))
+    .map((row: any) => String(row.user_id)).filter(Boolean))];
   const { data: activeUsers, error: usersError } = userIds.length
     ? await db.from('operator_users').select('id,email_verified,account_status').in('id', userIds).eq('account_status', 'ACTIVE').eq('email_verified', true)
     : { data: [], error: null };
