@@ -5,7 +5,7 @@ import { NeoCard, NeoInset } from '../components/NeumorphicPrimitives';
 type Conversation = { id:string; channel_type:string; scope_type:string; scope_key:string; status:'ACTIVE'|'SUSPENDED'|'CLOSED' };
 type Message = { id:string; seq?:number; actor_type:string; actor_id:string; body:string; created_at:string };
 
-export function CommsView({token,ormIdentity}:{token:string;ormIdentity?:string}) {
+export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string}) {
   const [conversation,setConversation]=useState<Conversation|null>(null);
   const [messages,setMessages]=useState<Message[]>([]);
   const [draft,setDraft]=useState('');
