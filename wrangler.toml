@@ -18,9 +18,6 @@ enabled = true
 [build]
 command = "npm run build"
 
-# ------------------------------------------------------------------------------
-# Static Assets Distribution (served on GET / HEAD requests via Cloudflare Edge)
-# ------------------------------------------------------------------------------
 [assets]
 directory = "./dist"
 binding = "ASSETS"
@@ -32,19 +29,16 @@ run_worker_first = ["/v1/*", "/api/*", "/empty-legs", "/empty-legs/*", "/sitemap
 binding = "DOCUMENT_INTELLIGENCE"
 service = "document-api"
 
+[[services]]
+binding = "COMMS_SERVICE"
+service = "15d-comms"
+
 [triggers]
 crons = ["*/15 * * * *"]
 
 [durable_objects]
 bindings = []
 
-# ------------------------------------------------------------------------------
-# Runtime Environment Variables (Non-Sensitive)
-# Configure sensitive secrets separately via `wrangler secret put` or Dashboard
-# Secrets (`GEMINI_API_KEY`, `OCC_FILE_SIGNING_SECRET`, `OCC_SESSION_SECRET`,
-# `OCC_MFA_ENCRYPTION_KEY`, `SUPABASE_SERVICE_ROLE_KEY`).
-# Optional OPEN_METEO_BASE_URL points to a separately operated HTTPS Open-Meteo instance.
-# ------------------------------------------------------------------------------
 [vars]
 NODE_ENV = "production"
 APP_URL = "https://charter-operator.15dwingsltd.workers.dev"
@@ -64,8 +58,6 @@ ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"
 OPEN_METEO_BASE_URL = ""
 
-# Isolated values for Cloudflare Workers Builds preview deployments.
-# Do not point preview builds at production Supabase or production workers.
 [previews.vars]
 NODE_ENV = "preview"
 OPEN_METEO_BASE_URL = ""
