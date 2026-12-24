@@ -5,6 +5,7 @@ import { setDocumentIntelligenceBinding } from '../server/services/documentIntel
 import { initPersistence, persistStoreNow } from '../server/services/persistence.ts';
 import { store } from '../server/store.ts';
 import { getSupabaseAdmin } from '../server/services/supabase.ts';
+import { verifySessionToken } from '../server/auth.ts';
 import { assessMissionIntelligence } from '../server/services/missionIntelligence.ts';
 import { dispatchMtlegNotificationOutbox } from '../server/services/mtlegOutbox.ts';
 import type { CloudflareExecutionContext, OccWorkerEnv } from './types.ts';
@@ -48,6 +49,8 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'GAS_URL',
     'GAS_MAIL_SECRET',
     'OCC_SESSION_SECRET',
+    'COMMS_PROVISIONING_SECRET',
+    'COMMS_OCC_ISSUER_SECRET',
     'OCC_MFA_ENCRYPTION_KEY',
     'OCC_FILE_SIGNING_SECRET',
     'OCC_COMPLIANCE_SHARED_SECRET',
@@ -66,6 +69,110 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
       }
     }
   }
+}
+
+function base64Url(value: string): string {
+  return btoa(value).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function signCommsJwt(payload: Record<string, unknown>, secret: string): Promise<string> {
+  const header = base64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const body = base64Url(JSON.stringify(payload));
+  const unsigned = header + '.' + body;
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(unsigned)));
+  const encodedSignature = btoa(String.fromCharCode(...signature)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return unsigned + '.' + encodedSignature;
+}
+
+async function signProvisioningBody(secret: string, timestamp: string, raw: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(timestamp + '.' + raw)));
+  return btoa(String.fromCharCode(...signature)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Response> {
+  if (!env.COMMS_SERVICE) return new Response(JSON.stringify({ success: false, error: { code: 'COMMS_SERVICE_NOT_BOUND', message: 'Shared communications service is unavailable.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  const issuerSecret = String(env.COMMS_OCC_ISSUER_SECRET || '').trim();
+  const provisioningSecret = String(env.COMMS_PROVISIONING_SECRET || '').trim();
+  if (issuerSecret.length < 32 || provisioningSecret.length < 32) return new Response(JSON.stringify({ success: false, error: { code: 'COMMS_CREDENTIALS_NOT_CONFIGURED', message: 'OCC communications signing is not configured.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+
+  const auth = request.headers.get('Authorization') || '';
+  const bearer = auth.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+  if (!bearer) return new Response(JSON.stringify({ success: false, error: { code: 'AUTHENTICATION_REQUIRED', message: 'A valid OCC session is required.' } }), { status: 401, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  const session = await verifySessionToken(bearer);
+  if (!session) return new Response(JSON.stringify({ success: false, error: { code: 'SESSION_INVALID_OR_EXPIRED', message: 'OCC session has expired or been revoked.' } }), { status: 401, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  if (session.orgId === '__PLATFORM__') return new Response(JSON.stringify({ success: false, error: { code: 'ORM_IDENTITY_REQUIRED', message: 'A platform-only session has no ORM relationship identity.' } }), { status: 403, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+
+  const db = getSupabaseAdmin();
+  if (!db) return new Response(JSON.stringify({ success: false, error: { code: 'IDENTITY_STORE_UNAVAILABLE', message: 'OCC identity storage is unavailable.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+
+  const [{ data: user }, { data: membership }, { data: organisation }] = await Promise.all([
+    db.from('operator_users').select('id,account_status,email_verified').eq('id', session.uid).maybeSingle(),
+    db.from('organisation_memberships').select('user_id,organisation_id').eq('user_id', session.uid).eq('organisation_id', session.orgId).eq('status', 'ACTIVE').maybeSingle(),
+    db.from('organisations').select('id,orm_operator_id').eq('id', session.orgId).maybeSingle(),
+  ]);
+  if (!user || user.account_status !== 'ACTIVE' || user.email_verified !== true || !membership || !organisation?.orm_operator_id) {
+    return new Response(JSON.stringify({ success: false, error: { code: 'ORM_RELATIONSHIP_UNVERIFIED', message: 'An active verified OCC user and linked ORM identity are required.' } }), { status: 403, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  }
+  const { data: orm } = await db.from('operators').select('operator_id').eq('id', organisation.orm_operator_id).maybeSingle();
+  const ormIdentity = String(orm?.operator_id || '').trim().toUpperCase();
+  if (!/^[A-Z0-9_-]{3,80}$/.test(ormIdentity)) return new Response(JSON.stringify({ success: false, error: { code: 'ORM_IDENTITY_INVALID', message: 'The linked ORM number could not be verified.' } }), { status: 403, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+
+  // Synchronise all active verified organisation users together. One user's
+  // session refresh must never revoke another authorised OCC teammate.
+  const { data: activeLinks, error: linksError } = await db.from('organisation_memberships')
+    .select('user_id').eq('organisation_id', session.orgId).eq('status', 'ACTIVE');
+  if (linksError) return new Response(JSON.stringify({ success: false, error: { code: 'ORM_MEMBERSHIP_LOOKUP_FAILED', message: 'OCC organisation membership could not be verified.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  const userIds = [...new Set((activeLinks || []).map((row: any) => String(row.user_id)).filter(Boolean))];
+  const { data: activeUsers, error: usersError } = userIds.length
+    ? await db.from('operator_users').select('id,email_verified,account_status').in('id', userIds).eq('account_status', 'ACTIVE').eq('email_verified', true)
+    : { data: [], error: null };
+  if (usersError || !(activeUsers || []).some((row: any) => String(row.id) === session.uid)) return new Response(JSON.stringify({ success: false, error: { code: 'ORM_MEMBERSHIP_LOOKUP_FAILED', message: 'No active verified OCC users were found for this ORM relationship.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+
+  const now = Math.floor(Date.now() / 1000);
+  const commsToken = await signCommsJwt({
+    iss: 'occ', sub: session.uid, actor_type: 'OCC', actor_id: ormIdentity,
+    orm_identity: ormIdentity, org_id: session.orgId, aud: '15d-comms',
+    iat: now, exp: now + 300,
+  }, issuerSecret);
+
+  const memberships = (activeUsers || []).map((row: any) => ({
+    user_id: String(row.id), actor_type: 'OCC', actor_id: ormIdentity, role: 'OCC_OPERATOR',
+    can_voice: false, can_video: false, can_screen_share: false,
+  }));
+  const raw = JSON.stringify({
+    conversation_key: 'orm:' + ormIdentity + ':icc-occ',
+    scope_type: 'ORM', scope_key: ormIdentity, channel_type: 'ORM_DIRECT',
+    memberships,
+  });
+  const timestamp = String(now);
+  const signature = await signProvisioningBody(provisioningSecret, timestamp, raw);
+  const provisionResponse = await env.COMMS_SERVICE.fetch(new Request('https://15d-comms.internal/v1/internal/conversations/provision', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-15D-Timestamp': timestamp, 'X-15D-Signature': signature },
+    body: raw,
+  }));
+  const provisionResult = await provisionResponse.json().catch(() => ({} as any));
+  if (!provisionResponse.ok || !provisionResult?.success) {
+    return new Response(JSON.stringify({ success: false, error: { code: 'ORM_CONVERSATION_PROVISION_FAILED', message: provisionResult?.error?.message || provisionResult?.error || 'OCC conversation could not be provisioned.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  }
+
+  const incoming = new URL(request.url);
+  const target = new URL(request.url);
+  target.protocol = 'https:';
+  target.host = '15d-comms.internal';
+  target.pathname = incoming.pathname.replace(/^\/api\/comms(?=\/|$)/, '/v1');
+  if (target.pathname === '/v1/conversations' && request.method === 'GET') target.searchParams.set('scope_type', 'ORM');
+  const headers = new Headers(request.headers);
+  headers.set('Authorization', 'Bearer ' + commsToken);
+  const forwarded = new Request(target.toString(), {
+    method: request.method,
+    headers,
+    body: request.method !== 'GET' && request.method !== 'HEAD' ? request.body : undefined,
+    redirect: 'manual',
+  });
+  return env.COMMS_SERVICE.fetch(forwarded);
 }
 
 async function ensurePersistenceReady(): Promise<void> {
@@ -218,6 +325,7 @@ export default {
     latestExecutionContext = ctx;
 
     const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/comms')) return handleCommsProxy(request, env);
     const isApiRoute =
       url.pathname.startsWith('/v1/') || url.pathname.startsWith('/api/');
     const isPublicMtlegPage =
