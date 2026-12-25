@@ -47,17 +47,15 @@ The MEL and latest maintenance log are uploaded once to the aircraft record and 
 AviationWeather.gov is the primary aviation-specific source for worldwide METAR and TAF products. Its Data API is public, rate-limited and requires server-side access with a custom User-Agent and sensible caching. Google Weather is the secondary general-weather provider and requires a Google Weather API key stored only as a Cloudflare secret on the central Worker. The central Worker is deployed separately with `wrangler.weather.toml` and consumed through the `WEATHER_INTELLIGENCE` Cloudflare service binding. Google daily forecasts are available for up to 10 days; missions outside the returned forecast horizon must be reported as forecast-unavailable rather than treated as favourable. Other public model datasets may be added as tertiary sources after validation.
 
 - The initial route sample uses departure, destination and a geographic midpoint. It is a screening sample, not a full route/altitude weather model.
-- Pressure-level indicators cover model pressure surfaces from 850 to 150 hPa. They are not a flight-path vertical profile and do not establish liquid water content, aircraft-specific icing envelopes or exact flight-level conditions.
-- Freezing drizzle/rain WMO codes are escalated for priority operational review; they do not automatically determine that de-icing is required.
 - Google Weather is general-weather information, not an approved aviation weather briefing. It does not establish flight-level turbulence, wind shear, icing, aircraft-specific limitations or dispatchability.
 - AviationWeather.gov METAR/TAF are station products and do not replace en-route SIGMET/AIRMET coverage checks, NOTAM review, upper-air products or operator briefing procedures.
-- Possible icing is flagged from temperature/moisture/cloud indicators only. It is not a definitive icing forecast and never automatically means de-icing is required.
+- No aircraft icing, turbulence or wind-shear inference is generated from Google general-weather data.
 - Snow/cold/wet indicators request review of runway condition, braking action, winter-operations procedures and de-icing facilities.
 - Unavailable or out-of-horizon weather data is reported as unavailable; it is never treated as favourable.
 
 ## Maintenance/weather cross-check
 
-An open or deferred maintenance item that references ice-protection/heating systems is escalated for authorised review when possible icing indicators are present. A tyre, brake, anti-skid or landing-gear item is similarly escalated when cold/wet/snow indicators are present.
+General cold/wet indicators may prompt review of an open tyre, brake, anti-skid or landing-gear item. Google Weather does not establish an icing environment; any ice-protection assessment must use the operator-approved aviation briefing and aircraft-specific procedures.
 
 The system does not infer a dispatch prohibition from a keyword match. The actual approved MEL item, revision, category, rectification interval, operating limitations, procedures and aircraft configuration must be reviewed by authorised personnel.
 
