@@ -161,30 +161,22 @@ async function getWeatherIntelligencePoint(
     if (!response.ok) throw new Error('Central weather service returned HTTP ' + response.status);
     const payload = await response.json() as Record<string, any>;
     const general = payload.general_weather || {};
-    const rows = Array.isArray(general.hourly) ? general.hourly : [];
-    const dayRows = rows.filter((row: any) => String(row.time || '').slice(0, 10) === targetDate);
-    const values = (key: string) => dayRows.map((row: any) => row[key]).filter((value: unknown): value is number => typeof value === 'number' && Number.isFinite(value));
-    const temps = values('temperature_c');
-    const precip = values('precipitation_mm');
-    const cloud = values('cloud_cover_pct');
-    const visibility = values('visibility_km');
-    const wind = values('wind_speed_kmh');
-    const gusts = values('wind_gust_kmh');
-    const thunder = values('thunderstorm_probability_pct');
+    const dailyRows = Array.isArray(general.daily) ? general.daily : [];
+    const targetForecast = dailyRows.find((row: any) => String(row.date || '') === targetDate) || null;
     const summary = {
-      minimum_temperature_c: temps.length ? Math.min(...temps) : null,
-      maximum_temperature_c: temps.length ? Math.max(...temps) : null,
-      maximum_precipitation_mm_per_hour: precip.length ? Math.max(...precip) : null,
+      minimum_temperature_c: targetForecast?.temp_min_c ?? null,
+      maximum_temperature_c: targetForecast?.temp_max_c ?? null,
+      precipitation_mm_total: targetForecast?.precipitation_mm ?? null,
       maximum_snowfall_cm_per_hour: null,
-      maximum_cloud_cover_pct: cloud.length ? Math.max(...cloud) : null,
-      minimum_visibility_m: visibility.length ? Math.min(...visibility) * 1000 : null,
-      maximum_wind_speed_kmh: wind.length ? Math.max(...wind) : null,
-      maximum_wind_gust_kmh: gusts.length ? Math.max(...gusts) : null,
-      maximum_thunderstorm_probability_pct: thunder.length ? Math.max(...thunder) : null,
+      maximum_cloud_cover_pct: targetForecast?.max_cloud_cover_pct ?? null,
+      minimum_visibility_m: typeof targetForecast?.min_visibility_km === 'number' ? targetForecast.min_visibility_km * 1000 : null,
+      maximum_wind_speed_kmh: targetForecast?.max_wind_speed_kmh ?? null,
+      maximum_wind_gust_kmh: targetForecast?.max_wind_gust_kmh ?? null,
+      maximum_thunderstorm_probability_pct: targetForecast?.max_thunderstorm_probability_pct ?? null,
       possible_icing_indicator_hours: [],
       pressure_level_icing_indicators: [],
       freezing_precipitation_hours: [],
-      forecast_hours_for_target_date: dayRows.length,
+      forecast_days_for_target_date: targetForecast ? 1 : 0,
     };
     return {
       label, latitude, longitude,
@@ -194,15 +186,15 @@ async function getWeatherIntelligencePoint(
         model_time_zone: general.time_zone || 'UTC',
         target_date: targetDate,
         current: general.current || null,
-        hourly: rows,
-        daily: general.daily || [],
+        hourly: [],
+        daily: dailyRows,
         summary,
         freshness: payload.freshness || null,
         aviation_weather: payload.aviation || null,
       } : null,
       error: general.status === 'NOT_CONFIGURED' ? 'Google Weather API key is not configured on the central service.'
         : general.status === 'UNAVAILABLE' || general.status === 'ERROR' ? 'Google general-weather data is currently unavailable.'
-        : undefined,
+        : !targetForecast ? 'Google Weather has no daily forecast for the requested mission date (forecast horizon is limited).' : undefined,
     };
   } catch (error) {
     return {
@@ -801,7 +793,7 @@ export async function assessMissionIntelligence(params: {
       evidence_refs: [],
     });
     weatherSnapshot.route_points = weatherPoints;
-    const usableForecastPoints = weatherPoints.filter((point) => point.forecast && Number((point.forecast as any)?.summary?.forecast_hours_for_target_date || 0) > 0).length;
+    const usableForecastPoints = weatherPoints.filter((point) => point.forecast && Number((point.forecast as any)?.summary?.forecast_days_for_target_date || 0) > 0).length;
     weatherSnapshot.route_forecast_status = usableForecastPoints === points.length ? 'AVAILABLE'
       : usableForecastPoints > 0 ? 'PARTIAL' : 'UNAVAILABLE';
     weatherSnapshot.provider_status = usableForecastPoints === points.length ? 'AVAILABLE' : usableForecastPoints > 0 ? 'PARTIAL' : 'AVIATION_STATION_PRODUCTS_ONLY';
@@ -845,7 +837,7 @@ export async function assessMissionIntelligence(params: {
   const coldWetPoints = weatherPoints.filter((point) => {
     const summary = (point.forecast as any)?.summary;
     return typeof summary?.minimum_temperature_c === 'number' && summary.minimum_temperature_c <= 2 &&
-      (Number(summary.maximum_precipitation_mm_per_hour || 0) > 0 || Number(summary.maximum_snowfall_cm_per_hour || 0) > 0);
+      (Number(summary.precipitation_mm_total || 0) > 0 || Number(summary.maximum_snowfall_cm_per_hour || 0) > 0);
   });
 
   if (icingPoints.length) add({
