@@ -99,6 +99,7 @@ function buildDaily(hours) {
       max_wind_speed_kmh: winds.length ? Math.max(...winds) : null,
       max_wind_gust_kmh: gusts.length ? Math.max(...gusts) : null,
       max_thunderstorm_probability_pct: thunder.length ? Math.max(...thunder) : null,
+      condition_text: rows.find((row) => row.condition)?.condition || null,
       hourly_count: rows.length,
     };
   });
