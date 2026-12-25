@@ -10,7 +10,7 @@ It does **not** certify airworthiness, decide MEL dispatchability, determine tha
 
 1. **Document Intelligence v3.2.0** remains the document extraction and deterministic validation service.
 2. **Aircraft Maintenance Evidence** holds the aircraft-specific approved MEL, latest maintenance log, maintenance release/CRS, and (where separately maintained) deferred-defect register.
-3. **Weather screening** queries NOAA Aviation Weather Center METAR/TAF products. Optional route-model forecasts can be added through an independently operated Open-Meteo instance.
+3. **Weather screening** queries the private 15D Weather Intelligence Worker. AviationWeather.gov supplies METAR/TAF station products; Google Weather supplies general current conditions and hourly forecasts.
 4. **Mission Intelligence** compares route/date indicators with open maintenance records, extracted maintenance-log entries, the mission crew manifest and operator personnel credentials.
 5. **Mission Operations Log** stores each finding and assessment as an append-only event.
 
@@ -38,18 +38,19 @@ The MEL and latest maintenance log are uploaded once to the aircraft record and 
 - Current aircraft MEL, latest maintenance log and maintenance release evidence.
 - Structured maintenance-log entries returned by Document Intelligence.
 - Airport coordinates from the OCC airfield registry.
-- Open-Meteo hourly surface temperature, dew point, precipitation, snowfall, cloud cover, visibility, wind, freezing-level height, WMO weather codes and pressure-level temperature/humidity/cloud indicators from 850 to 150 hPa.
-- NOAA aviation METAR and TAF products for departure and destination stations.
+- Google Weather API current conditions and hourly forecasts (up to 240 hours), normalised into temperature, precipitation, wind/gust, visibility, cloud cover, pressure and thunderstorm-probability fields.
+- AviationWeather.gov METAR and TAF products for departure and destination stations, where the supplied airport identifier is a valid ICAO station code.
+- Data freshness and provider status metadata returned by the central service.
 
 ## Weather screening safeguards
 
-NOAA Aviation Weather Center METAR and TAF products are the no-subscription baseline. Its Data API documents worldwide METAR and TAF coverage, while PIREPs/AIREPs are primarily US and North Atlantic; station products do not provide a global en-route forecast. The system therefore reports route-model forecast coverage as unavailable unless `OPEN_METEO_BASE_URL` is configured to an independently operated Open-Meteo instance. No API key is required for that self-hosted endpoint. Do not point the production Worker at Open-Meteo's public free API, whose hosted service is intended for non-commercial use. Self-hosting is commercially permitted, but the Open-Meteo server is AGPL-3.0 and its weather data is CC BY 4.0; comply with the AGPL source-disclosure obligations and retain data attribution. The upstream self-hosting guide lists a minimum of 8 GB RAM and 100 GB storage, so it is not assumed to be cost-free infrastructure.
+AviationWeather.gov is the primary aviation-specific source for worldwide METAR and TAF products. Its Data API is public, rate-limited and requires server-side access with a custom User-Agent and sensible caching. Google Weather is the secondary general-weather provider and requires a Google Weather API key stored only as a Cloudflare secret on the central Worker. The central Worker is deployed separately with `wrangler.weather.toml` and consumed through the `WEATHER_INTELLIGENCE` Cloudflare service binding. Google hourly forecasts are available for up to 240 hours; missions outside the returned forecast horizon must be reported as forecast-unavailable rather than treated as favourable. Other public model datasets may be added as tertiary sources after validation.
 
 - The initial route sample uses departure, destination and a geographic midpoint. It is a screening sample, not a full route/altitude weather model.
 - Pressure-level indicators cover model pressure surfaces from 850 to 150 hPa. They are not a flight-path vertical profile and do not establish liquid water content, aircraft-specific icing envelopes or exact flight-level conditions.
 - Freezing drizzle/rain WMO codes are escalated for priority operational review; they do not automatically determine that de-icing is required.
-- A self-hosted Open-Meteo output, when configured, is model forecast data, not an approved aviation weather briefing. Without it, route-model forecast coverage is explicitly unavailable.
-- NOAA METAR/TAF are station products and do not replace en-route SIGMET, AIRMET, NOTAM, upper-air or operator briefing procedures.
+- Google Weather is general-weather information, not an approved aviation weather briefing. It does not establish flight-level turbulence, wind shear, icing, aircraft-specific limitations or dispatchability.
+- AviationWeather.gov METAR/TAF are station products and do not replace en-route SIGMET/AIRMET coverage checks, NOTAM review, upper-air products or operator briefing procedures.
 - Possible icing is flagged from temperature/moisture/cloud indicators only. It is not a definitive icing forecast and never automatically means de-icing is required.
 - Snow/cold/wet indicators request review of runway condition, braking action, winter-operations procedures and de-icing facilities.
 - Unavailable or out-of-horizon weather data is reported as unavailable; it is never treated as favourable.
