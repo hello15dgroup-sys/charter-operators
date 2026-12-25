@@ -141,6 +141,7 @@ async function getWeatherIntelligencePoint(
   longitude: number,
   targetDate: string,
   icao?: string,
+  targetTimestamp?: string,
 ): Promise<WeatherPoint> {
   if (!WEATHER_INTELLIGENCE_BINDING) {
     return {
@@ -162,7 +163,25 @@ async function getWeatherIntelligencePoint(
     const payload = await response.json() as Record<string, any>;
     const general = payload.general_weather || {};
     const dailyRows = Array.isArray(general.daily) ? general.daily : [];
-    const targetForecast = dailyRows.find((row: any) => String(row.date || '') === targetDate) || null;
+    let localTargetDate = targetDate;
+    if (targetTimestamp && general.time_zone) {
+      const instant = new Date(targetTimestamp);
+      if (Number.isFinite(instant.getTime())) {
+        try {
+          const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: general.time_zone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+          }).formatToParts(instant);
+          const dateParts = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+          localTargetDate = `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+        } catch {
+          // Keep the supplied mission date if provider timezone conversion is unavailable.
+        }
+      }
+    }
+    const targetForecast = dailyRows.find((row: any) => String(row.date || '') === localTargetDate) || null;
     const summary = {
       minimum_temperature_c: targetForecast?.temp_min_c ?? null,
       maximum_temperature_c: targetForecast?.temp_max_c ?? null,
@@ -184,7 +203,7 @@ async function getWeatherIntelligencePoint(
       forecast: general.status === 'AVAILABLE' || general.status === 'PARTIAL' ? {
         provider: 'GOOGLE_WEATHER_API',
         model_time_zone: general.time_zone || 'UTC',
-        target_date: targetDate,
+        target_date: localTargetDate,
         current: general.current || null,
         hourly: [],
         daily: dailyRows,
@@ -780,6 +799,7 @@ export async function assessMissionIntelligence(params: {
       getWeatherIntelligencePoint(
         point.label, point.lat, point.lon, targetDate,
         index === 0 ? mission.departure_airport : index === points.length - 1 ? mission.arrival_airport : undefined,
+        mission.operating_window_start,
       ),
     ));
     weatherPoints.push(...forecasts);
