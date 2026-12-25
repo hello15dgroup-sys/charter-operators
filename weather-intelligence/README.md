@@ -17,7 +17,10 @@ The worker is intentionally not exposed on workers.dev. Consumers must use a Clo
 Set `GOOGLE_WEATHER_API_KEY` with `wrangler secret put GOOGLE_WEATHER_API_KEY --config wrangler.weather.toml`. Restrict the Google key to the Weather API in Google Cloud.
 
 ## Deploy
-`npx wrangler deploy --config wrangler.weather.toml`
+1. Set the Google key: `npx wrangler secret put GOOGLE_WEATHER_API_KEY --config wrangler.weather.toml`.
+2. Deploy: `npx wrangler deploy --config wrangler.weather.toml`.
+
+A guarded GitHub Actions workflow is also available at **Actions → Deploy 15D Weather Intelligence**. It requires the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, plus the explicit confirmation text `DEPLOY`.
 
 AviationWeather.gov requires server-side requests, a custom User-Agent, sensible caching and request pacing. This service caches METAR for 2 minutes, TAF for 10 minutes, Google current conditions for 10 minutes and Google hourly forecasts for 30 minutes.
 
