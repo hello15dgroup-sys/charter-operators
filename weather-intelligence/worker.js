@@ -111,6 +111,8 @@ function normaliseDaily(row) {
     max_cloud_cover_pct: clouds.length ? Math.max(...clouds) : null,
     min_visibility_km: visibilities.length ? Math.min(...visibilities) : null,
     condition_text: [...new Set(conditions)].join(' / ') || null,
+    sunrise: row.sunEvents?.sunriseTime || null,
+    sunset: row.sunEvents?.sunsetTime || null,
   };
 }
 
