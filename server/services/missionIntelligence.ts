@@ -186,15 +186,11 @@ async function getWeatherIntelligencePoint(
       minimum_temperature_c: targetForecast?.temp_min_c ?? null,
       maximum_temperature_c: targetForecast?.temp_max_c ?? null,
       precipitation_mm_total: targetForecast?.precipitation_mm ?? null,
-      maximum_snowfall_cm_per_hour: null,
       maximum_cloud_cover_pct: targetForecast?.max_cloud_cover_pct ?? null,
       minimum_visibility_m: typeof targetForecast?.min_visibility_km === 'number' ? targetForecast.min_visibility_km * 1000 : null,
       maximum_wind_speed_kmh: targetForecast?.max_wind_speed_kmh ?? null,
       maximum_wind_gust_kmh: targetForecast?.max_wind_gust_kmh ?? null,
       maximum_thunderstorm_probability_pct: targetForecast?.max_thunderstorm_probability_pct ?? null,
-      possible_icing_indicator_hours: [],
-      pressure_level_icing_indicators: [],
-      freezing_precipitation_hours: [],
       forecast_days_for_target_date: targetForecast ? 1 : 0,
     };
     return {
@@ -850,68 +846,31 @@ export async function assessMissionIntelligence(params: {
   }
 
   const summaries = weatherPoints.map((point) => (point.forecast as any)?.summary).filter(Boolean);
-  const icingPoints = weatherPoints.filter((point) => {
-    const summary = (point.forecast as any)?.summary;
-    return Array.isArray(summary?.possible_icing_indicator_hours) && summary.possible_icing_indicator_hours.length > 0;
-  });
-  const snowPoints = weatherPoints.filter((point) => Number((point.forecast as any)?.summary?.maximum_snowfall_cm_per_hour || 0) > 0);
   const coldWetPoints = weatherPoints.filter((point) => {
     const summary = (point.forecast as any)?.summary;
     return typeof summary?.minimum_temperature_c === 'number' && summary.minimum_temperature_c <= 2 &&
-      (Number(summary.precipitation_mm_total || 0) > 0 || Number(summary.maximum_snowfall_cm_per_hour || 0) > 0);
+      Number(summary.precipitation_mm_total || 0) > 0;
   });
 
-  if (icingPoints.length) add({
-    code: 'POTENTIAL_ICING_ENVIRONMENT', severity: 'ATTENTION',
-    title: 'Potential icing environment indicated',
-    message: 'Forecast surface and/or pressure-level temperature, moisture and cloud indicators suggest a possible icing environment at one or more sampled route points. This is not a definitive icing forecast and does not determine de-icing requirements.',
-    action_required: 'Have the operator’s flight operations and maintenance personnel review official aviation weather, aircraft ice-protection capability, applicable MEL limitations and the approved de-icing/anti-icing procedures.',
-    evidence_refs: [],
-  });
-  const freezingPrecipitationPoints = weatherPoints.filter((point) =>
-    Array.isArray((point.forecast as any)?.summary?.freezing_precipitation_hours) &&
-    (point.forecast as any).summary.freezing_precipitation_hours.length > 0,
-  );
-  if (freezingPrecipitationPoints.length) add({
-    code: 'FREEZING_PRECIPITATION_INDICATED',
-    severity: 'CRITICAL_REVIEW',
-    title: 'Freezing precipitation code appears in the route forecast',
-    message: 'The forecast includes a freezing drizzle or freezing rain weather code at one or more sampled points. This is a priority operational-weather review trigger.',
-    action_required: 'Review current official METAR/TAF and applicable SIGMET products, aircraft ice-protection capability, operator winter-weather procedures and the approved de-icing/anti-icing plan with authorised flight operations personnel.',
-    evidence_refs: [],
-  });
-  if (snowPoints.length || coldWetPoints.length) add({
-    code: 'COLD_WET_OR_SNOW_CONDITIONS', severity: 'ATTENTION',
-    title: 'Cold, wet or snow conditions indicated',
-    message: 'Forecast data indicates snow or cold precipitation at one or more sampled points. Airport surface condition, runway contamination, braking action and ground de-icing considerations are not established by this forecast alone.',
-    action_required: 'Review airport runway condition reports, operator winter-operations procedures, de-icing facilities and aircraft limitations.',
+  if (coldWetPoints.length) add({
+    code: 'COLD_WET_CONDITIONS_INDICATED', severity: 'ATTENTION',
+    title: 'Cold temperatures and precipitation indicated',
+    message: 'The general forecast indicates cold temperatures with precipitation at one or more sampled points. It does not establish runway contamination, braking action, freezing precipitation or aircraft icing.',
+    action_required: 'Have the operator review current airport surface-condition information and the approved aviation weather briefing.',
     evidence_refs: [],
   });
 
-  const iceTerms = ['anti-ice', 'anti ice', 'de-ice', 'deice', 'ice protection', 'pitot heat', 'windshield heat', 'wing heat', 'engine inlet heat'];
   const tyreTerms = ['tyre', 'tire', 'brake', 'landing gear', 'anti skid', 'anti-skid'];
   const reportedDefectText = String(aircraft.reported_defects || '');
-  const reportedIceDefect = includesAny(reportedDefectText, iceTerms) ? reportedDefectText : '';
   const reportedTyreDefect = includesAny(reportedDefectText, tyreTerms) ? reportedDefectText : '';
-  const iceDefect = openRecords.find((record: any) =>
-    includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''} ${JSON.stringify(record.operational_restrictions || {})}`, iceTerms),
-  ) || explicitlyOpenLogEntries.find((record) => includesAny(recordText(record), iceTerms)) || (reportedIceDefect ? { id: 'aircraft-reported-defects', description: reportedIceDefect } : null);
-  if (icingPoints.length && iceDefect) add({
-    code: 'WEATHER_MEL_ICE_PROTECTION_INTERSECTION', severity: 'CRITICAL_REVIEW',
-    title: 'Weather indicator intersects with an open ice-protection defect',
-    message: 'A possible icing environment is indicated and an open maintenance item appears to reference an ice-protection or heating system. The system cannot determine MEL dispatchability; the aircraft-specific approved MEL and operator procedures must be reviewed.',
-    action_required: 'Escalate to the operator’s maintenance control and authorised flight operations personnel. Confirm the exact defect, approved MEL item, operating limitations, required procedures and mission applicability.',
-    evidence_refs: [String(iceDefect.id), ...(latestMel ? [String(latestMel.id)] : [])],
-  });
-
   const tyreDefect = openRecords.find((record: any) =>
     includesAny(`${record.description || ''} ${record.ata_chapter || ''} ${record.mel_reference || ''}`, tyreTerms),
   ) || explicitlyOpenLogEntries.find((record) => includesAny(recordText(record), tyreTerms)) || (reportedTyreDefect ? { id: 'aircraft-reported-defects', description: reportedTyreDefect } : null);
-  if ((snowPoints.length || coldWetPoints.length) && tyreDefect) add({
-    code: 'WEATHER_MAINTENANCE_GROUND_HANDLING_INTERSECTION', severity: 'CRITICAL_REVIEW',
-    title: 'Weather indicator intersects with an open landing-gear or braking item',
-    message: 'Cold/wet or snow conditions are indicated and an open maintenance item references tyres, brakes, anti-skid or landing gear. This is a review trigger, not a determination that the aircraft is unserviceable.',
-    action_required: 'Ask authorised maintenance and flight operations personnel to assess the defect against the approved MEL, runway conditions, aircraft limitations and the planned operation.',
+  if (coldWetPoints.length && tyreDefect) add({
+    code: 'WEATHER_MAINTENANCE_GROUND_HANDLING_INTERSECTION', severity: 'ATTENTION',
+    title: 'Cold/wet forecast intersects with an open ground-handling-related defect',
+    message: 'General weather data indicates cold temperatures with precipitation and an open maintenance item references tyres, brakes, anti-skid or landing gear. This is a review prompt only, not an aircraft serviceability or dispatch determination.',
+    action_required: 'Ask authorised maintenance and flight operations personnel to review the defect against the approved MEL, airport surface information and the planned operation.',
     evidence_refs: [String(tyreDefect.id)],
   });
 
