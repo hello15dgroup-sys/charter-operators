@@ -215,7 +215,7 @@ export default {
         retrieved_at: new Date().toISOString(),
         aviation_observation_time: Array.isArray(aviation.metar) ? aviation.metar[0]?.obsTime || aviation.metar[0]?.reportTime || null : null,
         google_current_time: google.current?.time || null,
-        forecast_hours_returned: google.hourly?.length || 0,
+        forecast_days_returned: google.daily?.length || 0,
       },
       limitations: [
         'METAR and TAF are station products; they do not describe the complete en-route atmosphere.',
