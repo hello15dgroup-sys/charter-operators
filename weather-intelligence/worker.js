@@ -171,43 +171,6 @@ async function getAviationWeather(icao) {
   };
 }
 
-async function getGoogleWeather(lat, lon, hours, apiKey) {
-  if (!apiKey) return { provider: 'GOOGLE_WEATHER_API', status: 'NOT_CONFIGURED', current: null, hourly: [], daily: [] };
-  const currentUrl = new URL(GOOGLE_ROOT + '/currentConditions:lookup');
-  currentUrl.searchParams.set('key', apiKey);
-  currentUrl.searchParams.set('location.latitude', String(lat));
-  currentUrl.searchParams.set('location.longitude', String(lon));
-  const hourlyUrl = new URL(GOOGLE_ROOT + '/forecast/hours:lookup');
-  hourlyUrl.searchParams.set('key', apiKey);
-  hourlyUrl.searchParams.set('location.latitude', String(lat));
-  hourlyUrl.searchParams.set('location.longitude', String(lon));
-  hourlyUrl.searchParams.set('hours', String(hours));
-  hourlyUrl.searchParams.set('pageSize', String(Math.min(hours, 240)));
-
-  const results = await Promise.allSettled([
-    cachedJson(currentUrl.toString(), 600),
-    cachedJson(hourlyUrl.toString(), 1800),
-  ]);
-  const currentRaw = results[0].status === 'fulfilled' ? results[0].value : null;
-  const hourlyRaw = results[1].status === 'fulfilled' ? results[1].value : null;
-  const hourly = Array.isArray(hourlyRaw?.forecastHours)
-    ? hourlyRaw.forecastHours.map((row) => normaliseWeather(row)).filter(Boolean)
-    : [];
-  const current = normaliseWeather(currentRaw, true);
-  return {
-    provider: 'GOOGLE_WEATHER_API',
-    status: current && hourly.length ? 'AVAILABLE' : current || hourly.length ? 'PARTIAL' : 'UNAVAILABLE',
-    current,
-    hourly,
-    daily: buildDaily(hourly),
-    time_zone: hourlyRaw?.timeZone?.id || currentRaw?.timeZone?.id || null,
-    errors: [
-      results[0].status === 'rejected' ? 'CURRENT_CONDITIONS_UNAVAILABLE' : null,
-      results[1].status === 'rejected' ? 'HOURLY_FORECAST_UNAVAILABLE' : null,
-    ].filter(Boolean),
-    retrieved_at: new Date().toISOString(),
-  };
-}
 
 export default {
   async fetch(request, env) {
