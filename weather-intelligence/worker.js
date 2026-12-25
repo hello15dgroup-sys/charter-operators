@@ -75,34 +75,73 @@ function normaliseWeather(row, current = false) {
   };
 }
 
-function buildDaily(hours) {
-  const groups = new Map();
-  for (const hour of hours) {
-    if (!hour.time) continue;
-    const date = hour.time.slice(0, 10);
-    const group = groups.get(date) || [];
-    group.push(hour);
-    groups.set(date, group);
-  }
-  return [...groups.entries()].map(([date, rows]) => {
-    const nums = (key) => rows.map((r) => r[key]).filter((v) => typeof v === 'number');
-    const temps = nums('temperature_c');
-    const winds = nums('wind_speed_kmh');
-    const gusts = nums('wind_gust_kmh');
-    const rain = nums('precipitation_probability_pct');
-    const thunder = nums('thunderstorm_probability_pct');
-    return {
-      date,
-      temp_min_c: temps.length ? Math.min(...temps) : null,
-      temp_max_c: temps.length ? Math.max(...temps) : null,
-      precip_prob_pct: rain.length ? Math.max(...rain) : null,
-      max_wind_speed_kmh: winds.length ? Math.max(...winds) : null,
-      max_wind_gust_kmh: gusts.length ? Math.max(...gusts) : null,
-      max_thunderstorm_probability_pct: thunder.length ? Math.max(...thunder) : null,
-      condition_text: rows.find((row) => row.condition)?.condition || null,
-      hourly_count: rows.length,
-    };
-  });
+function normaliseDaily(row) {
+  const day = row.daytimeForecast || row.fullDayForecast || {};
+  const night = row.nighttimeForecast || {};
+  const displayDate = row.displayDate || {};
+  const date = displayDate.year && displayDate.month && displayDate.day
+    ? [displayDate.year, String(displayDate.month).padStart(2, '0'), String(displayDate.day).padStart(2, '0')].join('-')
+    : String(row.interval?.startTime || '').slice(0, 10);
+  const numeric = (values) => values.map((value) => number(value)).filter((value) => value !== null);
+  const precip = numeric([day.precipitation?.probability?.percent, night.precipitation?.probability?.percent]);
+  const qpf = numeric([day.precipitation?.qpf?.quantity, night.precipitation?.qpf?.quantity]);
+  const winds = numeric([day.wind?.speed?.value, night.wind?.speed?.value]);
+  const gusts = numeric([day.wind?.gust?.value, night.wind?.gust?.value]);
+  const thunderstorms = numeric([day.thunderstormProbability, night.thunderstormProbability]);
+  const clouds = numeric([day.cloudCover, night.cloudCover]);
+  const visibilities = numeric([day.visibility?.distance, night.visibility?.distance]);
+  const conditions = [day.weatherCondition?.description?.text, night.weatherCondition?.description?.text].filter(Boolean);
+  return {
+    date,
+    temp_min_c: number(row.minTemperature?.degrees),
+    temp_max_c: number(row.maxTemperature?.degrees),
+    precip_prob_pct: precip.length ? Math.max(...precip) : null,
+    precipitation_mm: qpf.length ? Math.max(...qpf) : null,
+    max_wind_speed_kmh: winds.length ? Math.max(...winds) : null,
+    max_wind_gust_kmh: gusts.length ? Math.max(...gusts) : null,
+    max_thunderstorm_probability_pct: thunderstorms.length ? Math.max(...thunderstorms) : null,
+    max_cloud_cover_pct: clouds.length ? Math.max(...clouds) : null,
+    min_visibility_km: visibilities.length ? Math.min(...visibilities) : null,
+    condition_text: [...new Set(conditions)].join(' / ') || null,
+  };
+}
+
+async function getGoogleWeather(lat, lon, apiKey) {
+  if (!apiKey) return { provider: 'GOOGLE_WEATHER_API', status: 'NOT_CONFIGURED', current: null, hourly: [], daily: [] };
+  const currentUrl = new URL(GOOGLE_ROOT + '/currentConditions:lookup');
+  currentUrl.searchParams.set('key', apiKey);
+  currentUrl.searchParams.set('location.latitude', String(lat));
+  currentUrl.searchParams.set('location.longitude', String(lon));
+  const dailyUrl = new URL(GOOGLE_ROOT + '/forecast/days:lookup');
+  dailyUrl.searchParams.set('key', apiKey);
+  dailyUrl.searchParams.set('location.latitude', String(lat));
+  dailyUrl.searchParams.set('location.longitude', String(lon));
+  dailyUrl.searchParams.set('days', '10');
+  dailyUrl.searchParams.set('pageSize', '10');
+
+  const results = await Promise.allSettled([
+    cachedJson(currentUrl.toString(), 600),
+    cachedJson(dailyUrl.toString(), 1800),
+  ]);
+  const currentRaw = results[0].status === 'fulfilled' ? results[0].value : null;
+  const dailyRaw = results[1].status === 'fulfilled' ? results[1].value : null;
+  const current = normaliseWeather(currentRaw, true);
+  const daily = Array.isArray(dailyRaw?.forecastDays)
+    ? dailyRaw.forecastDays.map(normaliseDaily).filter((row) => row.date)
+    : [];
+  return {
+    provider: 'GOOGLE_WEATHER_API',
+    status: current && daily.length ? 'AVAILABLE' : current || daily.length ? 'PARTIAL' : 'UNAVAILABLE',
+    current,
+    hourly: [],
+    daily,
+    time_zone: dailyRaw?.timeZone?.id || currentRaw?.timeZone?.id || null,
+    errors: [
+      results[0].status === 'rejected' ? 'CURRENT_CONDITIONS_UNAVAILABLE' : null,
+      results[1].status === 'rejected' ? 'DAILY_FORECAST_UNAVAILABLE' : null,
+    ].filter(Boolean),
+    retrieved_at: new Date().toISOString(),
+  };
 }
 
 async function getAviationWeather(icao) {
@@ -199,7 +238,7 @@ export default {
         station: icao || null, provider: 'AVIATIONWEATHER_GOV', status: 'ERROR',
         reason: error instanceof Error ? error.message : 'AVIATION_PROVIDER_ERROR',
       })),
-      getGoogleWeather(lat, lon, hours, env.GOOGLE_WEATHER_API_KEY).catch((error) => ({
+      getGoogleWeather(lat, lon, env.GOOGLE_WEATHER_API_KEY).catch((error) => ({
         provider: 'GOOGLE_WEATHER_API', status: 'ERROR', current: null, hourly: [], daily: [],
         errors: [error instanceof Error ? error.message : 'GOOGLE_PROVIDER_ERROR'],
       })),
