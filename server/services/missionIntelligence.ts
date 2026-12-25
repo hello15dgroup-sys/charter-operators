@@ -151,8 +151,7 @@ async function getWeatherIntelligencePoint(
   const endpoint = new URL('https://15d-weather-intelligence.internal/v1/point');
   endpoint.searchParams.set('lat', String(latitude));
   endpoint.searchParams.set('lon', String(longitude));
-  endpoint.searchParams.set('hours', '240');
-  if (icao) endpoint.searchParams.set('icao', icao);
+    if (icao) endpoint.searchParams.set('icao', icao);
   try {
     const response = await WEATHER_INTELLIGENCE_BINDING.fetch(new Request(endpoint.toString(), {
       method: 'GET',
