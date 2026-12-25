@@ -144,8 +144,9 @@ async function getWeatherIntelligencePoint(
 ): Promise<WeatherPoint> {
   if (!WEATHER_INTELLIGENCE_BINDING) {
     return {
-      label, latitude, longitude, forecast: null, aviation: null,
-      error: 'Central 15D Weather Intelligence service binding is not configured.',
+      label, latitude, longitude, forecast: null,
+      aviation: icao ? await getAviationWeather(icao) : null,
+      error: 'Central 15D Weather Intelligence service binding is not configured; only direct AviationWeather.gov station fallback was attempted.',
     };
   }
   const endpoint = new URL('https://15d-weather-intelligence.internal/v1/point');
@@ -197,7 +198,8 @@ async function getWeatherIntelligencePoint(
     };
   } catch (error) {
     return {
-      label, latitude, longitude, forecast: null, aviation: null,
+      label, latitude, longitude, forecast: null,
+      aviation: icao ? await getAviationWeather(icao) : null,
       error: error instanceof Error ? error.message : 'Central weather service request failed.',
     };
   }
