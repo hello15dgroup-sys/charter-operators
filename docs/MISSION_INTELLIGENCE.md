@@ -10,7 +10,7 @@ It does **not** certify airworthiness, decide MEL dispatchability, determine tha
 
 1. **Document Intelligence v3.2.0** remains the document extraction and deterministic validation service.
 2. **Aircraft Maintenance Evidence** holds the aircraft-specific approved MEL, latest maintenance log, maintenance release/CRS, and (where separately maintained) deferred-defect register.
-3. **Weather screening** queries the private 15D Weather Intelligence Worker. AviationWeather.gov supplies METAR/TAF station products; Google Weather supplies general current conditions and hourly forecasts.
+3. **Weather screening** queries the private 15D Weather Intelligence Worker. AviationWeather.gov supplies METAR/TAF station products; Google Weather supplies general current conditions and daily forecasts.
 4. **Mission Intelligence** compares route/date indicators with open maintenance records, extracted maintenance-log entries, the mission crew manifest and operator personnel credentials.
 5. **Mission Operations Log** stores each finding and assessment as an append-only event.
 
@@ -38,13 +38,13 @@ The MEL and latest maintenance log are uploaded once to the aircraft record and 
 - Current aircraft MEL, latest maintenance log and maintenance release evidence.
 - Structured maintenance-log entries returned by Document Intelligence.
 - Airport coordinates from the OCC airfield registry.
-- Google Weather API current conditions and hourly forecasts (up to 240 hours), normalised into temperature, precipitation, wind/gust, visibility, cloud cover, pressure and thunderstorm-probability fields.
+- Google Weather API current conditions and daily forecasts (up to 10 days), normalised into temperature, precipitation, wind/gust, visibility, cloud cover, pressure and thunderstorm-probability fields.
 - AviationWeather.gov METAR and TAF products for departure and destination stations, where the supplied airport identifier is a valid ICAO station code.
 - Data freshness and provider status metadata returned by the central service.
 
 ## Weather screening safeguards
 
-AviationWeather.gov is the primary aviation-specific source for worldwide METAR and TAF products. Its Data API is public, rate-limited and requires server-side access with a custom User-Agent and sensible caching. Google Weather is the secondary general-weather provider and requires a Google Weather API key stored only as a Cloudflare secret on the central Worker. The central Worker is deployed separately with `wrangler.weather.toml` and consumed through the `WEATHER_INTELLIGENCE` Cloudflare service binding. Google hourly forecasts are available for up to 240 hours; missions outside the returned forecast horizon must be reported as forecast-unavailable rather than treated as favourable. Other public model datasets may be added as tertiary sources after validation.
+AviationWeather.gov is the primary aviation-specific source for worldwide METAR and TAF products. Its Data API is public, rate-limited and requires server-side access with a custom User-Agent and sensible caching. Google Weather is the secondary general-weather provider and requires a Google Weather API key stored only as a Cloudflare secret on the central Worker. The central Worker is deployed separately with `wrangler.weather.toml` and consumed through the `WEATHER_INTELLIGENCE` Cloudflare service binding. Google daily forecasts are available for up to 10 days; missions outside the returned forecast horizon must be reported as forecast-unavailable rather than treated as favourable. Other public model datasets may be added as tertiary sources after validation.
 
 - The initial route sample uses departure, destination and a geographic midpoint. It is a screening sample, not a full route/altitude weather model.
 - Pressure-level indicators cover model pressure surfaces from 850 to 150 hPa. They are not a flight-path vertical profile and do not establish liquid water content, aircraft-specific icing envelopes or exact flight-level conditions.
