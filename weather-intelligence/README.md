@@ -4,12 +4,12 @@ A private Cloudflare Worker consumed through Cloudflare service bindings by 15D 
 
 ## Providers
 1. AviationWeather.gov: METAR and TAF station products.
-2. Google Weather API: current conditions and hourly forecasts.
+2. Google Weather API: current conditions and daily forecasts (up to 10 days).
 3. Public model datasets: reserved for future supplementary integration.
 
 ## Endpoints
 - `GET /v1/health`
-- `GET /v1/point?lat=<latitude>&lon=<longitude>&icao=<ICAO>&hours=72`
+- `GET /v1/point?lat=<latitude>&lon=<longitude>&icao=<ICAO>`
 
 The worker is intentionally not exposed on workers.dev. Consumers must use a Cloudflare service binding named `WEATHER_INTELLIGENCE` targeting service `15d-weather-intelligence`.
 
