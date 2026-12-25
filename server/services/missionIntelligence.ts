@@ -801,7 +801,7 @@ export async function assessMissionIntelligence(params: {
       evidence_refs: [],
     });
     weatherSnapshot.route_points = weatherPoints;
-    const usableForecastPoints = weatherPoints.filter((point) => point.forecast).length;
+    const usableForecastPoints = weatherPoints.filter((point) => point.forecast && Number((point.forecast as any)?.summary?.forecast_hours_for_target_date || 0) > 0).length;
     weatherSnapshot.route_forecast_status = usableForecastPoints === points.length ? 'AVAILABLE'
       : usableForecastPoints > 0 ? 'PARTIAL' : 'UNAVAILABLE';
     weatherSnapshot.provider_status = usableForecastPoints === points.length ? 'AVAILABLE' : usableForecastPoints > 0 ? 'PARTIAL' : 'AVIATION_STATION_PRODUCTS_ONLY';
@@ -820,7 +820,12 @@ export async function assessMissionIntelligence(params: {
       evidence_refs: [],
     });
   } else {
-    weatherSnapshot.provider_status = 'NOAA_STATION_PRODUCTS_ONLY';
+    const [departureStation, destinationStation] = await Promise.all([
+      getAviationWeather(mission.departure_airport),
+      getAviationWeather(mission.arrival_airport),
+    ]);
+    weatherSnapshot.aviation_weather = { departure: departureStation, destination: destinationStation };
+    weatherSnapshot.provider_status = 'AVIATION_STATION_PRODUCTS_ONLY';
     weatherSnapshot.route_forecast_status = 'UNAVAILABLE';
     add({
       code: 'ROUTE_WEATHER_COORDINATES_UNAVAILABLE', severity: 'ATTENTION',
