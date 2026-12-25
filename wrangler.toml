@@ -33,6 +33,10 @@ service = "document-api"
 binding = "COMMS_SERVICE"
 service = "15d-comms"
 
+[[services]]
+binding = "WEATHER_INTELLIGENCE"
+service = "15d-weather-intelligence"
+
 [triggers]
 crons = ["*/15 * * * *"]
 
