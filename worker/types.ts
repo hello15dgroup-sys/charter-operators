@@ -48,8 +48,6 @@ export interface OccWorkerEnv {
   AIRFIELD_WORKER_URL?: string;
   ALLOW_SANDBOX_MODE?: string;
   OCC_SEED_DEMO?: string;
-  /** Optional self-hosted Open-Meteo endpoint; leave unset for NOAA-only weather screening. */
-  OPEN_METEO_BASE_URL?: string;
 
   // Encrypted Cloudflare Secrets declared under [secrets] / wrangler secret put
   SUPABASE_SERVICE_ROLE_KEY?: string;
