@@ -14,14 +14,18 @@ async function cachedJson(url, ttlSeconds, headers = {}) {
   const local = memoryCache.get(url);
   if (local && local.expiresAt > now) return local.value;
 
-  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
   const key = new Request(url, { method: 'GET' });
   if (cache) {
-    const hit = await cache.match(key);
-    if (hit) {
-      const value = await hit.json();
-      memoryCache.set(url, { value, expiresAt: now + Math.min(ttlSeconds, 60) * 1000 });
-      return value;
+    try {
+      const hit = await cache.match(key);
+      if (hit) {
+        const value = await hit.json();
+        memoryCache.set(url, { value, expiresAt: now + Math.min(ttlSeconds, 60) * 1000 });
+        return value;
+      }
+    } catch {
+      // Edge cache is an optimisation; provider requests remain authoritative.
     }
   }
 
@@ -35,10 +39,14 @@ async function cachedJson(url, ttlSeconds, headers = {}) {
   memoryCache.set(url, { value, expiresAt: now + ttlSeconds * 1000 });
   while (memoryCache.size > 500) memoryCache.delete(memoryCache.keys().next().value);
   if (cache) {
-    const stored = new Response(JSON.stringify(value), {
-      headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=' + ttlSeconds },
-    });
-    await cache.put(key, stored);
+    try {
+      const stored = new Response(JSON.stringify(value), {
+        headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=' + ttlSeconds },
+      });
+      await cache.put(key, stored);
+    } catch {
+      // Cache failures must not turn a successful provider response into a failure.
+    }
   }
   return value;
 }
@@ -178,7 +186,7 @@ export default {
     if (request.method !== 'GET') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
     if (url.pathname === '/v1/health') {
       return json({
-        status: 'ok',
+        status: env.GOOGLE_WEATHER_API_KEY ? 'ok' : 'degraded',
         service: '15d-weather-intelligence',
         providers: {
           aviationweather_gov: 'PUBLIC_API',
