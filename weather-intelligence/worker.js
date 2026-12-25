@@ -122,10 +122,12 @@ async function getGoogleWeather(lat, lon, apiKey) {
   currentUrl.searchParams.set('key', apiKey);
   currentUrl.searchParams.set('location.latitude', String(lat));
   currentUrl.searchParams.set('location.longitude', String(lon));
+  currentUrl.searchParams.set('unitsSystem', 'METRIC');
   const dailyUrl = new URL(GOOGLE_ROOT + '/forecast/days:lookup');
   dailyUrl.searchParams.set('key', apiKey);
   dailyUrl.searchParams.set('location.latitude', String(lat));
   dailyUrl.searchParams.set('location.longitude', String(lon));
+  dailyUrl.searchParams.set('unitsSystem', 'METRIC');
   dailyUrl.searchParams.set('days', '10');
   dailyUrl.searchParams.set('pageSize', '10');
 
