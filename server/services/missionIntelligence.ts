@@ -19,8 +19,18 @@ type WeatherPoint = {
   latitude: number;
   longitude: number;
   forecast: Record<string, unknown> | null;
+  aviation?: Record<string, unknown> | null;
   error?: string;
 };
+
+type WeatherServiceBinding = {
+  fetch(request: Request | string, init?: RequestInit): Promise<Response>;
+};
+let WEATHER_INTELLIGENCE_BINDING: WeatherServiceBinding | null = null;
+
+export function setWeatherIntelligenceBinding(binding?: WeatherServiceBinding): void {
+  WEATHER_INTELLIGENCE_BINDING = binding || null;
+}
 
 const WEATHER_CACHE = new Map<string, { expiresAt: number; value: unknown }>();
 const WEATHER_CACHE_TTL_MS = 8 * 60 * 1000;
@@ -101,7 +111,7 @@ export function buildRouteWeatherPoints(
     Math.cos(lat1) * Math.cos(lat2) * Math.sin((lon2 - lon1) / 2) ** 2,
   ));
   const distanceNm = delta * 3440.065;
-  const count = Math.max(2, Math.min(12, Math.ceil(distanceNm / 350) + 1));
+  const count = Math.max(2, Math.min(3, Math.ceil(distanceNm / 1200) + 1));
   const sinDelta = Math.sin(delta);
   const points = Array.from({ length: count }, (_, index) => {
     const fraction = count === 1 ? 0 : index / (count - 1);
@@ -125,135 +135,80 @@ export function hasWeatherProductData(value: unknown): boolean {
   return Boolean(value && typeof value === 'object' && Object.keys(value as Record<string, unknown>).length > 0);
 }
 
-async function getOpenMeteoPoint(
+async function getWeatherIntelligencePoint(
   label: string,
   latitude: number,
   longitude: number,
   targetDate: string,
+  icao?: string,
 ): Promise<WeatherPoint> {
-  const configuredBaseUrl = String(process.env.OPEN_METEO_BASE_URL || '').trim();
-  if (!configuredBaseUrl) {
+  if (!WEATHER_INTELLIGENCE_BINDING) {
     return {
-      label, latitude, longitude, forecast: null,
-      error: 'Route forecast provider is not configured. NOAA METAR/TAF station products are checked separately; route forecast coverage remains unavailable.',
+      label, latitude, longitude, forecast: null, aviation: null,
+      error: 'Central 15D Weather Intelligence service binding is not configured.',
     };
   }
-  let forecastEndpoint: URL;
+  const endpoint = new URL('https://15d-weather-intelligence.internal/v1/point');
+  endpoint.searchParams.set('lat', String(latitude));
+  endpoint.searchParams.set('lon', String(longitude));
+  endpoint.searchParams.set('hours', '240');
+  if (icao) endpoint.searchParams.set('icao', icao);
   try {
-    const base = new URL(configuredBaseUrl);
-    const localDevelopment = ['localhost', '127.0.0.1'].includes(base.hostname);
-    if ((!localDevelopment && base.protocol !== 'https:') || base.username || base.password || base.search || base.hash) {
-      throw new Error('OPEN_METEO_BASE_URL must be an HTTPS self-hosted endpoint without embedded credentials or query parameters.');
-    }
-    forecastEndpoint = new URL('/v1/forecast', base);
-  } catch (error) {
-    return { label, latitude, longitude, forecast: null, error: error instanceof Error ? error.message : 'Self-hosted forecast endpoint is invalid.' };
-  }
-  const params = new URLSearchParams({
-    latitude: String(latitude),
-    longitude: String(longitude),
-    start_date: targetDate,
-    end_date: targetDate,
-    forecast_days: '16',
-    hourly: [
-      'temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'cloud_cover',
-      'visibility', 'wind_speed_10m', 'wind_gusts_10m', 'weather_code', 'freezing_level_height',
-      ...[850, 700, 600, 500, 400, 300, 250, 200, 150].flatMap((level) => [
-        `temperature_${level}hPa`,
-        `dew_point_${level}hPa`,
-        `relative_humidity_${level}hPa`,
-        `cloud_cover_${level}hPa`,
-      ]),
-    ].join(','),
-    timezone: 'UTC',
-  });
-  try {
-    const payload = await fetchJson(`${forecastEndpoint.toString()}?${params.toString()}`);
-    const hourly = payload?.hourly || {};
-    const times: string[] = Array.isArray(hourly.time) ? hourly.time : [];
-    const pressureLevels = [850, 700, 600, 500, 400, 300, 250, 200, 150];
-    const rows = times.map((time, index) => ({
-      time,
-      temperature_c: hourly.temperature_2m?.[index] ?? null,
-      dew_point_c: hourly.dew_point_2m?.[index] ?? null,
-      precipitation_mm: hourly.precipitation?.[index] ?? null,
-      snowfall_cm: hourly.snowfall?.[index] ?? null,
-      cloud_cover_pct: hourly.cloud_cover?.[index] ?? null,
-      visibility_m: hourly.visibility?.[index] ?? null,
-      wind_speed_kmh: hourly.wind_speed_10m?.[index] ?? null,
-      wind_gusts_kmh: hourly.wind_gusts_10m?.[index] ?? null,
-      weather_code: hourly.weather_code?.[index] ?? null,
-      freezing_level_height_m: hourly.freezing_level_height?.[index] ?? null,
-      pressure_levels: pressureLevels.map((level) => ({
-        pressure_hpa: level,
-        temperature_c: hourly[`temperature_${level}hPa`]?.[index] ?? null,
-        dew_point_c: hourly[`dew_point_${level}hPa`]?.[index] ?? null,
-        relative_humidity_pct: hourly[`relative_humidity_${level}hPa`]?.[index] ?? null,
-        cloud_cover_pct: hourly[`cloud_cover_${level}hPa`]?.[index] ?? null,
-      })),
+    const response = await WEATHER_INTELLIGENCE_BINDING.fetch(new Request(endpoint.toString(), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
     }));
-    if (!rows.length) throw new Error('No forecast values were returned for the requested mission date.');
-    const nums = (key: keyof typeof rows[number]) => rows.map((r) => r[key]).filter((v): v is number => typeof v === 'number');
-    const minTemp = nums('temperature_c').length ? Math.min(...nums('temperature_c')) : null;
-    const maxTemp = nums('temperature_c').length ? Math.max(...nums('temperature_c')) : null;
-    const maxPrecip = nums('precipitation_mm').length ? Math.max(...nums('precipitation_mm')) : null;
-    const maxSnow = nums('snowfall_cm').length ? Math.max(...nums('snowfall_cm')) : null;
-    const maxCloud = nums('cloud_cover_pct').length ? Math.max(...nums('cloud_cover_pct')) : null;
-    const minVisibility = nums('visibility_m').length ? Math.min(...nums('visibility_m')) : null;
-    const pressureLevelIcingIndicators = rows.flatMap((row) =>
-      row.pressure_levels
-        .filter((level) =>
-          typeof level.temperature_c === 'number' &&
-          level.temperature_c >= -20 && level.temperature_c <= 0 &&
-          ((typeof level.relative_humidity_pct === 'number' && level.relative_humidity_pct >= 80) ||
-           (typeof level.cloud_cover_pct === 'number' && level.cloud_cover_pct >= 70 &&
-            typeof level.dew_point_c === 'number' && Math.abs(level.temperature_c - level.dew_point_c) <= 3)),
-        )
-        .map((level) => ({
-          time: row.time,
-          pressure_hpa: level.pressure_hpa,
-          temperature_c: level.temperature_c,
-          relative_humidity_pct: level.relative_humidity_pct,
-          cloud_cover_pct: level.cloud_cover_pct,
-        })),
-    );
-    const surfaceIcingHours = rows.filter((row) =>
-      typeof row.temperature_c === 'number' &&
-      row.temperature_c >= -20 && row.temperature_c <= 2 &&
-      ((typeof row.precipitation_mm === 'number' && row.precipitation_mm > 0) ||
-       (typeof row.cloud_cover_pct === 'number' && row.cloud_cover_pct >= 80 &&
-        typeof row.dew_point_c === 'number' && Math.abs(row.temperature_c - row.dew_point_c) <= 3)),
-    ).map((row) => row.time);
-    const possibleIcingHours = [...new Set([
-      ...surfaceIcingHours,
-      ...pressureLevelIcingIndicators.map((indicator) => indicator.time),
-    ])];
-    const freezingPrecipitationHours = rows
-      .filter((row) => [56, 57, 66, 67].includes(Number(row.weather_code)))
-      .map((row) => row.time);
+    if (!response.ok) throw new Error('Central weather service returned HTTP ' + response.status);
+    const payload = await response.json() as Record<string, any>;
+    const general = payload.general_weather || {};
+    const rows = Array.isArray(general.hourly) ? general.hourly : [];
+    const dayRows = rows.filter((row: any) => String(row.time || '').slice(0, 10) === targetDate);
+    const values = (key: string) => dayRows.map((row: any) => row[key]).filter((value: unknown): value is number => typeof value === 'number' && Number.isFinite(value));
+    const temps = values('temperature_c');
+    const precip = values('precipitation_mm');
+    const cloud = values('cloud_cover_pct');
+    const visibility = values('visibility_km');
+    const wind = values('wind_speed_kmh');
+    const gusts = values('wind_gust_kmh');
+    const thunder = values('thunderstorm_probability_pct');
+    const summary = {
+      minimum_temperature_c: temps.length ? Math.min(...temps) : null,
+      maximum_temperature_c: temps.length ? Math.max(...temps) : null,
+      maximum_precipitation_mm_per_hour: precip.length ? Math.max(...precip) : null,
+      maximum_snowfall_cm_per_hour: null,
+      maximum_cloud_cover_pct: cloud.length ? Math.max(...cloud) : null,
+      minimum_visibility_m: visibility.length ? Math.min(...visibility) * 1000 : null,
+      maximum_wind_speed_kmh: wind.length ? Math.max(...wind) : null,
+      maximum_wind_gust_kmh: gusts.length ? Math.max(...gusts) : null,
+      maximum_thunderstorm_probability_pct: thunder.length ? Math.max(...thunder) : null,
+      possible_icing_indicator_hours: [],
+      pressure_level_icing_indicators: [],
+      freezing_precipitation_hours: [],
+      forecast_hours_for_target_date: dayRows.length,
+    };
     return {
       label, latitude, longitude,
-      forecast: {
-        provider: 'OPEN_METEO',
-        model_time_zone: payload?.timezone || 'UTC',
+      aviation: payload.aviation || null,
+      forecast: general.status === 'AVAILABLE' || general.status === 'PARTIAL' ? {
+        provider: 'GOOGLE_WEATHER_API',
+        model_time_zone: general.time_zone || 'UTC',
         target_date: targetDate,
+        current: general.current || null,
         hourly: rows,
-        summary: {
-          minimum_temperature_c: minTemp,
-          maximum_temperature_c: maxTemp,
-          maximum_precipitation_mm_per_hour: maxPrecip,
-          maximum_snowfall_cm_per_hour: maxSnow,
-          maximum_cloud_cover_pct: maxCloud,
-          minimum_visibility_m: minVisibility,
-          possible_icing_indicator_hours: possibleIcingHours,
-          pressure_level_icing_indicators: pressureLevelIcingIndicators,
-          freezing_precipitation_hours: freezingPrecipitationHours,
-          minimum_freezing_level_height_m: nums('freezing_level_height_m').length ? Math.min(...nums('freezing_level_height_m')) : null,
-        },
-      },
+        daily: general.daily || [],
+        summary,
+        freshness: payload.freshness || null,
+        aviation_weather: payload.aviation || null,
+      } : null,
+      error: general.status === 'NOT_CONFIGURED' ? 'Google Weather API key is not configured on the central service.'
+        : general.status === 'UNAVAILABLE' || general.status === 'ERROR' ? 'Google general-weather data is currently unavailable.'
+        : undefined,
     };
   } catch (error) {
-    return { label, latitude, longitude, forecast: null, error: error instanceof Error ? error.message : 'Forecast unavailable' };
+    return {
+      label, latitude, longitude, forecast: null, aviation: null,
+      error: error instanceof Error ? error.message : 'Central weather service request failed.',
+    };
   }
 }
 
@@ -815,40 +770,41 @@ export async function assessMissionIntelligence(params: {
     limitations: [
       'NOAA METAR and TAF are airport-station products and do not provide a complete en-route weather forecast.',
       'Station observations and forecasts do not replace the operator-approved aviation weather briefing, SIGMET/AIRMET, NOTAM or route/altitude review.',
-      'If an independently operated Open-Meteo endpoint is configured, its model output remains screening data, not an approved aviation weather briefing.',
+      'Google Weather provides general weather information only; it is not an approved aviation weather briefing and does not provide a flight-level turbulence, wind-shear or icing assessment.',
       'Any sampled route coordinates are weather-screening points only; they are not the filed route or aircraft trajectory.',
     ],
   };
 
-  // Station products are independent of airport coordinates and route-model availability.
-  const [depMetar, destMetar] = await Promise.all([
-    getAviationWeather(mission.departure_airport),
-    getAviationWeather(mission.arrival_airport),
-  ]);
-  weatherSnapshot.aviation_weather = { departure: depMetar, destination: destMetar };
-  const aviationWeather = weatherSnapshot.aviation_weather as Record<string, any>;
-  if (aviationWeather.departure?.status !== 'AVAILABLE' || aviationWeather.destination?.status !== 'AVAILABLE') add({
-    code: 'OFFICIAL_STATION_WEATHER_UNAVAILABLE', severity: 'ATTENTION',
-    title: 'Official METAR/TAF station data is incomplete',
-    message: 'The aviation weather provider did not return both METAR and TAF products for each endpoint station. Some stations do not issue TAFs; obtain the applicable official products from the operator’s approved briefing source. Station products are not a substitute for an en-route aviation weather briefing.',
-    action_required: 'Obtain current applicable METAR/TAF and en-route SIGMET/AIRMET products from the operator’s approved briefing source.',
-    evidence_refs: [],
-  });
+  // Aviation station products and general forecasts are retrieved through the shared central service.
+  const aviationWeather: Record<string, any> = {};
 
   if (targetDate && departureAirport?.lat != null && departureAirport?.lon != null && arrivalAirport?.lat != null && arrivalAirport?.lon != null) {
     const points = buildRouteWeatherPoints(
       { lat: departureAirport.lat, lon: departureAirport.lon },
       { lat: arrivalAirport.lat, lon: arrivalAirport.lon },
     );
-    const forecasts = await Promise.all(points.map((point) =>
-      getOpenMeteoPoint(point.label, point.lat, point.lon, targetDate),
+    const forecasts = await Promise.all(points.map((point, index) =>
+      getWeatherIntelligencePoint(
+        point.label, point.lat, point.lon, targetDate,
+        index === 0 ? mission.departure_airport : index === points.length - 1 ? mission.arrival_airport : undefined,
+      ),
     ));
     weatherPoints.push(...forecasts);
+    aviationWeather.departure = weatherPoints[0]?.aviation || null;
+    aviationWeather.destination = weatherPoints[weatherPoints.length - 1]?.aviation || null;
+    weatherSnapshot.aviation_weather = aviationWeather;
+    if (aviationWeather.departure?.status !== 'AVAILABLE' || aviationWeather.destination?.status !== 'AVAILABLE') add({
+      code: 'OFFICIAL_STATION_WEATHER_UNAVAILABLE', severity: 'ATTENTION',
+      title: 'Official METAR/TAF station data is incomplete',
+      message: 'AviationWeather.gov did not return both METAR and TAF products for both endpoint station identifiers. Some stations do not issue TAFs, and an IATA code cannot be used as an ICAO station identifier. Missing products have not been treated as favourable conditions.',
+      action_required: 'Confirm the airport ICAO identifiers and obtain the applicable official station products and operator-approved route briefing.',
+      evidence_refs: [],
+    });
     weatherSnapshot.route_points = weatherPoints;
     const usableForecastPoints = weatherPoints.filter((point) => point.forecast).length;
     weatherSnapshot.route_forecast_status = usableForecastPoints === points.length ? 'AVAILABLE'
       : usableForecastPoints > 0 ? 'PARTIAL' : 'UNAVAILABLE';
-    weatherSnapshot.provider_status = usableForecastPoints > 0 ? 'PARTIAL_OR_AVAILABLE' : 'NOAA_STATION_PRODUCTS_ONLY';
+    weatherSnapshot.provider_status = usableForecastPoints === points.length ? 'AVAILABLE' : usableForecastPoints > 0 ? 'PARTIAL' : 'AVIATION_STATION_PRODUCTS_ONLY';
     if (usableForecastPoints > 0 && usableForecastPoints < points.length) add({
       code: 'PARTIAL_ROUTE_WEATHER_COVERAGE', severity: 'ATTENTION',
       title: 'Weather coverage is incomplete along the route sample',
@@ -859,7 +815,7 @@ export async function assessMissionIntelligence(params: {
     if (!usableForecastPoints) add({
       code: 'WEATHER_FORECAST_UNAVAILABLE', severity: 'ATTENTION',
       title: 'Route-model forecast unavailable',
-      message: 'No route-model forecast provider is configured or no usable forecast data was returned. NOAA airport-station METAR/TAF checks were performed separately; they do not establish en-route conditions.',
+      message: 'Google general-weather forecasts were unavailable or not configured. AviationWeather.gov airport-station products were checked separately; they do not establish en-route conditions.',
       action_required: 'Use the operator-approved aviation weather briefing for the complete route and request a refreshed assessment when a route forecast source is available.',
       evidence_refs: [],
     });
@@ -985,8 +941,8 @@ export async function assessMissionIntelligence(params: {
     findings,
     source_metadata: {
       weather_sources: [
-        ...(weatherPoints.some((point) => point.forecast) ? ['Open-Meteo self-hosted forecast endpoint (CC BY 4.0 attribution)'] : []),
-        'NOAA Aviation Weather Center METAR/TAF API',
+        ...(weatherPoints.some((point) => point.forecast) ? ['Google Weather API (general weather conditions and forecasts)'] : []),
+        'AviationWeather.gov METAR/TAF API',
       ],
       weather_assessed_at: now,
       scheduled_checkpoint: params.checkpoint || null,
