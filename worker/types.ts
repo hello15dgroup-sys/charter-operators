@@ -16,6 +16,8 @@ export interface OccWorkerEnv {
   ASSETS: CloudflareAssetsBinding;
   /** Shared internal communications Worker service binding. */
   COMMS_SERVICE: CloudflareServiceBinding;
+  /** Private central weather intelligence Worker service binding. */
+  WEATHER_INTELLIGENCE?: CloudflareServiceBinding;
   /** Shared HMAC key used only for trusted internal room provisioning. */
   COMMS_OCC_PROVISIONING_SECRET?: string;
   /** Must match the "occ" key in 15d-comms COMMS_ISSUER_KEYS. */
