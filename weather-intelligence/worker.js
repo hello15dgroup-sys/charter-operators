@@ -228,7 +228,6 @@ export default {
     const lat = Number(url.searchParams.get('lat'));
     const lon = Number(url.searchParams.get('lon'));
     const icao = url.searchParams.get('icao') || '';
-    const hours = Math.max(1, Math.min(240, Number(url.searchParams.get('hours') || 72)));
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
       return json({ error: 'INVALID_COORDINATES' }, 400);
     }
