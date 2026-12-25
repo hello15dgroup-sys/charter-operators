@@ -231,7 +231,7 @@ async function getAviationWeather(icao: string): Promise<Record<string, unknown>
     metar_available: metarAvailable,
     taf_available: tafAvailable,
     status: metarAvailable && tafAvailable ? 'AVAILABLE' : metarAvailable || tafAvailable ? 'PARTIAL' : 'UNAVAILABLE',
-    provider: 'NOAA_AVIATION_WEATHER_CENTER',
+    provider: 'AVIATIONWEATHER_GOV',
   };
 }
 
@@ -762,13 +762,13 @@ export async function assessMissionIntelligence(params: {
 
   const weatherPoints: WeatherPoint[] = [];
   const weatherSnapshot: Record<string, unknown> = {
-    provider_status: 'NOAA_STATION_PRODUCTS_ONLY',
+    provider_status: 'AVIATION_STATION_PRODUCTS_ONLY',
     route_forecast_status: 'UNAVAILABLE',
     target_date: targetDate,
     aviation_weather: {},
     route_points: [],
     limitations: [
-      'NOAA METAR and TAF are airport-station products and do not provide a complete en-route weather forecast.',
+      'AviationWeather.gov METAR and TAF are airport-station products and do not provide a complete en-route weather forecast.',
       'Station observations and forecasts do not replace the operator-approved aviation weather briefing, SIGMET/AIRMET, NOTAM or route/altitude review.',
       'Google Weather provides general weather information only; it is not an approved aviation weather briefing and does not provide a flight-level turbulence, wind-shear or icing assessment.',
       'Any sampled route coordinates are weather-screening points only; they are not the filed route or aircraft trajectory.',
@@ -830,7 +830,7 @@ export async function assessMissionIntelligence(params: {
     add({
       code: 'ROUTE_WEATHER_COORDINATES_UNAVAILABLE', severity: 'ATTENTION',
       title: 'Route weather could not be sampled',
-      message: 'Airport coordinates or mission timing were unavailable, so a route-model forecast could not be sampled. NOAA station products were still requested independently.',
+      message: 'Airport coordinates or mission timing were unavailable, so a Google general-weather forecast could not be sampled. AviationWeather.gov station products were still requested independently.',
       action_required: 'Confirm both airport identifiers, the airport registry coordinates and the planned departure date.',
       evidence_refs: [],
     });
