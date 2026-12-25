@@ -1,0 +1,7 @@
+name = "15d-weather-intelligence"
+main = "weather-intelligence/worker.js"
+compatibility_date = "2026-12-25"
+workers_dev = false
+
+[observability]
+enabled = true
