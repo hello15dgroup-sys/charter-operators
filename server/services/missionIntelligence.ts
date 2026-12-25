@@ -798,7 +798,7 @@ export async function assessMissionIntelligence(params: {
     const forecasts = await Promise.all(points.map((point, index) =>
       getWeatherIntelligencePoint(
         point.label, point.lat, point.lon, targetDate,
-        index === 0 ? mission.departure_airport : index === points.length - 1 ? mission.arrival_airport : undefined,
+        index === 0 ? departureAirport.icao_code : index === points.length - 1 ? arrivalAirport.icao_code : undefined,
         mission.operating_window_start,
       ),
     ));
@@ -834,8 +834,8 @@ export async function assessMissionIntelligence(params: {
     });
   } else {
     const [departureStation, destinationStation] = await Promise.all([
-      getAviationWeather(mission.departure_airport),
-      getAviationWeather(mission.arrival_airport),
+      getAviationWeather(departureAirport?.icao_code || mission.departure_airport),
+      getAviationWeather(arrivalAirport?.icao_code || mission.arrival_airport),
     ]);
     weatherSnapshot.aviation_weather = { departure: departureStation, destination: destinationStation };
     weatherSnapshot.provider_status = 'AVIATION_STATION_PRODUCTS_ONLY';
