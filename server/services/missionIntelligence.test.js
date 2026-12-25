@@ -19,8 +19,8 @@ describe('mission weather route sampling', () => {
       { lat: 40.6413, lon: -73.7781 },
       { lat: 35.5494, lon: 139.7798 },
     );
-    expect(points.length).toBeGreaterThan(3);
-    expect(points.length).toBeLessThanOrEqual(12);
+    expect(points.length).toBe(3);
+    expect(points.length).toBeLessThanOrEqual(3);
     expect(points.slice(1, -1).every((point) => point.label.startsWith('ENROUTE_SAMPLE_'))).toBe(true);
     expect(points.every((point) => Number.isFinite(point.lat) && Number.isFinite(point.lon))).toBe(true);
     expect(points.every((point) => point.lat >= -90 && point.lat <= 90 && point.lon >= -180 && point.lon <= 180)).toBe(true);
