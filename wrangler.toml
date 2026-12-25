@@ -60,7 +60,6 @@ GAS_MAIL_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxY9oQOJRkcKYVzq
 AIRFIELD_WORKER_URL = ""
 ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"
-OPEN_METEO_BASE_URL = ""
 
 [previews.vars]
 NODE_ENV = "preview"
