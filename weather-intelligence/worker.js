@@ -220,7 +220,7 @@ export default {
 
     return json({
       point: { latitude: lat, longitude: lon, icao: icao || null },
-      source_priority: ['AVIATIONWEATHER_GOV', 'GOOGLE_WEATHER_API', 'PUBLIC_MODEL_DATASETS'],
+      source_priority: ['AVIATIONWEATHER_GOV', 'GOOGLE_WEATHER_API'],
       aviation,
       general_weather: google,
       freshness: {
