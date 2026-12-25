@@ -143,7 +143,7 @@ export const MissionIntelligencePanel: React.FC<MissionIntelligencePanelProps> =
             Weather data: {weatherStatus.replaceAll('_', ' ')} · {assessment.findings?.length || 0} finding(s)
           </div>
           <div className="text-[10px] text-[#9E9CB5]">
-            Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noreferrer" className="text-sky-300 underline">Open-Meteo</a> (CC BY 4.0; screened/modified) · <a href="https://aviationweather.gov/data/api/" target="_blank" rel="noreferrer" className="text-sky-300 underline">NOAA Aviation Weather Center</a>
+            Weather data by <a href="https://aviationweather.gov/data/api/" target="_blank" rel="noreferrer" className="text-sky-300 underline">AviationWeather.gov</a> (METAR/TAF) · <a href="https://developers.google.com/maps/documentation/weather/overview" target="_blank" rel="noreferrer" className="text-sky-300 underline">Google Weather</a> (general forecast)
           </div>
           {assessment.findings?.length ? (
             <div className="space-y-2">
