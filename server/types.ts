@@ -580,11 +580,12 @@ export interface OperatingBase {
 export interface AircraftRecord {
   id: string;
   uuid: string;
+  orm_fleet_aircraft_id?: string;
   organisation_id: string;
   registration: string;
   manufacturer: string;
   model: string;
-  aircraft_category: 'ULTRA' | 'HEAVY' | 'SUPER_MIDSIZE' | 'AIRLINER';
+  aircraft_category: 'ULTRA' | 'HEAVY' | 'SUPER_MIDSIZE' | 'AIRLINER' | 'LIGHT' | 'MIDSIZE' | 'TURBOPROP';
   manufacturing_year: number;
   serial_number: string;
   passenger_capacity: number;
