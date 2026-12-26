@@ -446,7 +446,7 @@ async function syncNormalizedTables(): Promise<void> {
           licence_number: person.licence_number,
           issuing_authority: person.issuing_authority,
           qualifications: person.qualifications,
-          medical_valid_until: normalizeIsoDate(person.medical_valid_until, '2099-12-31'),
+          medical_valid_until: person.medical_valid_until ? normalizeIsoDate(person.medical_valid_until, '2099-12-31') : null,
           status: person.status,
           documents: person.documents,
           payload: person,
