@@ -2061,17 +2061,26 @@ operatorRouter.get('/fleet/aircraft-models', async (req: AuthenticatedRequest, r
     return;
   }
   const columns = 'Manufacturer,Model,Category,Type,Max_Passengers,Range_NM,Cruise_Speed_KTAS';
-  const pattern = `%${query}%`;
-  const [modelMatches, manufacturerMatches] = await Promise.all([
-    client.from('aircrafts').select(columns).ilike('Model', pattern).limit(12),
-    client.from('aircrafts').select(columns).ilike('Manufacturer', pattern).limit(8),
+  const terms = query.split(/\\s+/).filter(Boolean);
+  const modelQuery = terms.length > 1 ? terms.slice(-2).join(' ') : query;
+  const manufacturerQuery = terms.length > 1 ? terms[0] : query;
+  const [fullModelMatches, modelTailMatches, manufacturerMatches, fullManufacturerMatches] = await Promise.all([
+    client.from('aircrafts').select(columns).ilike('Model', `%${query}%`).limit(12),
+    client.from('aircrafts').select(columns).ilike('Model', `%${modelQuery}%`).limit(12),
+    client.from('aircrafts').select(columns).ilike('Manufacturer', `%${manufacturerQuery}%`).limit(8),
+    client.from('aircrafts').select(columns).ilike('Manufacturer', `%${query}%`).limit(8),
   ]);
-  if (modelMatches.error || manufacturerMatches.error) {
+  if (fullModelMatches.error || modelTailMatches.error || manufacturerMatches.error || fullManufacturerMatches.error) {
     sendError(res, 503, 'AIRCRAFT_CATALOGUE_LOOKUP_FAILED', 'Aircraft catalogue search could not be completed.', req.requestId);
     return;
   }
   const seen = new Set<string>();
-  const rows = [...(modelMatches.data || []), ...(manufacturerMatches.data || [])].filter((row) => {
+  const rows = [
+    ...(fullModelMatches.data || []),
+    ...(modelTailMatches.data || []),
+    ...(manufacturerMatches.data || []),
+    ...(fullManufacturerMatches.data || []),
+  ].filter((row) => {
     const key = `${String(row.Manufacturer || '').toLowerCase()}|${String(row.Model || '').toLowerCase()}`;
     if (!row.Manufacturer || !row.Model || seen.has(key)) return false;
     seen.add(key);
