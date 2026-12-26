@@ -657,9 +657,7 @@ export const occApi = {
   registerPersonnel: (body: {
     full_name: string;
     role: string;
-    licence_number: string;
-    issuing_authority: string;
-    qualifications: string[];
+    licence_number?: string | null;
   }) =>
     request<PersonnelRecord>('/personnel', {
       method: 'POST',
