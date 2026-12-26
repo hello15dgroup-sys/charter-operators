@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { FileUp, Loader2, MapPin, Plane, Plus, Users, Wrench } from 'lucide-react';
 import { AirportSearchInput } from '../components/AirportSearchInput';
 import { DocumentIntelligenceCard } from '../components/DocumentIntelligenceCard';
+import { AircraftMediaPanel } from '../components/AircraftMediaPanel';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import {
   AuthoritativeStateText,
@@ -477,6 +478,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                <AircraftMediaPanel aircraftId={ac.id} registration={ac.registration} />
 
                 {/* Aircraft Document Upload Drawer */}
                 {acDocTargetId === ac.id && (
