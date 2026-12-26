@@ -106,7 +106,6 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const [passengerCapacity, setPassengerCapacity] = useState('');
   const [homeBaseId, setHomeBaseId] = useState('');
   const [ownershipType, setOwnershipType] = useState('OWNED');
-  const [homeBaseLabel, setHomeBaseLabel] = useState('');
   const [aircraftSaveError, setAircraftSaveError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -335,7 +334,6 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     const id = e.target.value;
                     const base = bases.find((item) => item.data.id === id)?.data;
                     setHomeBaseId(id);
-                    setHomeBaseLabel(base ? `${base.airport_icao} — ${base.airport_name}` : '');
                   }}
                   className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2.5 text-xs text-white"
                 >
@@ -382,7 +380,6 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     setSerialNumber('');
                     setPassengerCapacity('');
                     setHomeBaseId('');
-                    setHomeBaseLabel('');
                     setOwnershipType('OWNED');
                     setShowNewAircraft(false);
                   } catch (error) {
