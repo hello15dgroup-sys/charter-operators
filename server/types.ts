@@ -799,6 +799,7 @@ export interface MissionEngagement {
   response_deadline: string;
   status: MissionOfferStatus;
   assigned_aircraft_id: string | null;
+  assigned_aircraft_uuid?: string | null;
   availability_confirmed: boolean;
   commitment_confirmed: boolean;
   latest_heartbeat: {
