@@ -50,7 +50,8 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string})
     let reconnectScheduled=false;
     setMessages([]);setError('');setConnected(false);
     const scheduleReconnect=()=>{
-      if(!active||reconnectScheduled||reconnectAttempt>=8)return;
+      if(!active||reconnectScheduled)return;
+      if(reconnectAttempt>=8){setError('Automatic reconnection stopped. Select Reconnect to try again.');return;}
       reconnectScheduled=true;
       const delay=Math.min(1000*Math.pow(2,reconnectAttempt),30000);
       reconnectAttempt+=1;
