@@ -76,7 +76,7 @@ begin
     new.organisation_id,
     case when tg_op = 'INSERT' then 'SUBMITTED' else 'AMENDED' end,
     to_jsonb(new),
-    coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''), 'service_role')
+    coalesce(nullif(new.payload->>'submitted_by', ''), nullif(current_setting('request.jwt.claim.sub', true), ''), 'service_role')
   );
   return new;
 end;
