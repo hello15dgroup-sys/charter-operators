@@ -2061,7 +2061,7 @@ operatorRouter.get('/fleet/aircraft-models', async (req: AuthenticatedRequest, r
     return;
   }
   const columns = 'Manufacturer,Model,Category,Type,Max_Passengers,Range_NM,Cruise_Speed_KTAS';
-  const terms = query.split(/\\s+/).filter(Boolean);
+  const terms = query.split(/\s+/).filter(Boolean);
   const modelQuery = terms.length > 1 ? terms.slice(-2).join(' ') : query;
   const manufacturerQuery = terms.length > 1 ? terms[0] : query;
   const [fullModelMatches, modelTailMatches, manufacturerMatches, fullManufacturerMatches] = await Promise.all([
