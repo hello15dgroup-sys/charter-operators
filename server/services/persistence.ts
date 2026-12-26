@@ -414,7 +414,7 @@ async function syncNormalizedTables(): Promise<void> {
         await checkedUpsert('operator_aircraft_authorizations',
           durableAuthorizations.map((a) => ({
             id: a.id,
-            operator_id: a.operator_id,
+            operator_id: store.aircraft.find((aircraft) => aircraft.uuid === a.aircraft_uuid)?.orm_operator_id || a.operator_id,
             aircraft_id: store.aircraft.find((aircraft) => aircraft.uuid === a.aircraft_uuid)?.orm_fleet_aircraft_id || a.aircraft_uuid,
             authority_type: a.authority_type === 'OWNED' ? 'OWNER'
               : a.authority_type === 'DRY_LEASE' ? 'LEASE'
