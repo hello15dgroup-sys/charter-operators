@@ -941,7 +941,6 @@ export const FleetView: React.FC<FleetViewProps> = ({
               ))
             )}
           </div>
-          </div>
         </NeoCard>
       </div>
     </div>
