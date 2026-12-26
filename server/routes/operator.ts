@@ -3156,9 +3156,24 @@ operatorRouter.post('/missions/engagements/:engagement_id/acknowledge', async (r
     return;
   }
 
+  const clientMissionDb = getSupabaseAdmin();
+  if (!clientMissionDb) {
+    sendError(res, 503, 'CLIENT_MISSION_AIRCRAFT_LINK_UNAVAILABLE', 'The client mission aircraft link could not be persisted. The engagement was not accepted.', req.requestId);
+    return;
+  }
+  const { data: linkedMission, error: linkError } = await clientMissionDb.from('missions')
+    .update({ operator_aircraft_uuid: ac.uuid, operator_aircraft: ac.registration, updated_at: new Date().toISOString() })
+    .eq('id', msn.id).eq('operator_id', auth.organisationId)
+    .select('id').maybeSingle();
+  if (linkError || !linkedMission) {
+    sendError(res, 409, 'CLIENT_MISSION_AIRCRAFT_LINK_FAILED', 'The client mission could not be linked to this aircraft UUID. No acceptance was recorded.', req.requestId);
+    return;
+  }
+
   const now = new Date().toISOString();
   const prev = msn.status;
   msn.assigned_aircraft_id = ac.id;
+  msn.assigned_aircraft_uuid = ac.uuid;
   msn.status = 'ACCEPTED';
   msn.acknowledgement_decision = 'ACCEPT';
   msn.acknowledgement_at = now;
