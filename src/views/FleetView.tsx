@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { FileUp, Loader2, MapPin, Plane, Plus, Users, Wrench } from 'lucide-react';
 import { AirportSearchInput } from '../components/AirportSearchInput';
 import { DocumentIntelligenceCard } from '../components/DocumentIntelligenceCard';
@@ -11,6 +11,7 @@ import {
 import { formatFileSize, validateDocumentFileSelection } from '../lib/fileValidation';
 import { friendlyBackendMessage, humanizeDocumentType } from '../lib/plainLanguage';
 import type {
+  AircraftModelLookupItem,
   AircraftRecord,
   OnboardingReadiness,
   OperatingBase,
@@ -35,13 +36,17 @@ interface FleetViewProps {
     base_type: string;
     operational_contact: { name: string; email: string; phone: string };
   }) => Promise<void>;
+  onSearchAircraftModels: (query: string) => Promise<AircraftModelLookupItem[]>;
   onRegisterAircraft: (payload: {
     registration: string;
     manufacturer: string;
     model: string;
     aircraft_category: string;
+    manufacturing_year: number;
+    serial_number: string;
     passenger_capacity: number;
     ownership_type: string;
+    home_base_id: string;
     home_base_icao: string;
   }) => Promise<void>;
   onSubmitMaintenance: (
@@ -70,6 +75,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
   personnel,
   permissions,
   onSubmitBase,
+  onSearchAircraftModels,
   onRegisterAircraft,
   onSubmitMaintenance,
   onUploadAircraftDocFile,
@@ -87,9 +93,54 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
   const [showNewAircraft, setShowNewAircraft] = useState(false);
   const [reg, setReg] = useState('');
+  const [modelSearch, setModelSearch] = useState('');
+  const [selectedModel, setSelectedModel] = useState<AircraftModelLookupItem | null>(null);
+  const [modelResults, setModelResults] = useState<AircraftModelLookupItem[]>([]);
+  const [modelSearchLoading, setModelSearchLoading] = useState(false);
+  const [modelSearchError, setModelSearchError] = useState<string | null>(null);
+  const [manufacturer, setManufacturer] = useState('');
   const [model, setModel] = useState('');
-  const [homeBase, setHomeBase] = useState('');
-  const [homeBaseLabel, setHomeBaseLabel] = useState('');
+  const [aircraftCategory, setAircraftCategory] = useState('');
+  const [manufacturingYear, setManufacturingYear] = useState(String(new Date().getUTCFullYear()));
+  const [serialNumber, setSerialNumber] = useState('');
+  const [passengerCapacity, setPassengerCapacity] = useState('');
+  const [homeBaseId, setHomeBaseId] = useState('');
+  const [ownershipType, setOwnershipType] = useState('OWNED');
+  const [aircraftSaveError, setAircraftSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const query = modelSearch.trim();
+    if (selectedModel && query === `${selectedModel.manufacturer} ${selectedModel.model}`) {
+      setModelResults([]);
+      setModelSearchLoading(false);
+      return () => { active = false; };
+    }
+    if (query.length < 2) {
+      setModelResults([]);
+      setModelSearchLoading(false);
+      return () => { active = false; };
+    }
+    const timer = setTimeout(async () => {
+      setModelSearchLoading(true);
+      setModelSearchError(null);
+      try {
+        const items = await onSearchAircraftModels(query);
+        if (active) setModelResults(items);
+      } catch (error) {
+        if (active) {
+          setModelResults([]);
+          setModelSearchError(error instanceof Error ? error.message : 'Aircraft catalogue search failed.');
+        }
+      } finally {
+        if (active) setModelSearchLoading(false);
+      }
+    }, 280);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [modelSearch, selectedModel, onSearchAircraftModels]);
 
   // Maintenance Release form state
   const [maintAircraftId, setMaintAircraftId] = useState<string | null>(null);
@@ -176,93 +227,168 @@ export const FleetView: React.FC<FleetViewProps> = ({
         </div>
 
         {showNewAircraft && (
-          <NeoInset className="space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              <input
-                value={reg}
-                onChange={(e) => setReg(e.target.value.toUpperCase())}
-                placeholder="Tail registration (e.g. 5N-WNG)"
-                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
-              />
-              <input
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="Aircraft model (e.g. Global 6500)"
-                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-              />
-              <input
-                value={homeBase}
-                onChange={(e) => {
-                  setHomeBase(e.target.value.toUpperCase());
-                  setHomeBaseLabel('');
-                }}
-                maxLength={4}
-                placeholder="Home base ICAO (e.g. DNMM)"
-                className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular uppercase"
-              />
+          <NeoInset className="space-y-4">
+            <div>
+              <h4 className="text-sm text-white font-semibold">Register an aircraft</h4>
+              <p className="text-[11px] text-[#9E9CB5] mt-1">
+                Search the aircraft master catalogue first. Catalogue specifications are filled in automatically; enter the details specific to this airframe below.
+              </p>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-              <div className={bases.length > 0 ? 'lg:col-span-6' : 'lg:col-span-9'}>
-                <AirportSearchInput
-                  label="Lookup home base airport"
-                  placeholder="Search ICAO, IATA, or airport name..."
-                  onSelect={(airport) => {
-                    setHomeBase(airport.icao_code.slice(0, 4));
-                    setHomeBaseLabel(`${airport.icao_code} — ${airport.name}`);
-                  }}
-                />
-              </div>
-              {bases.length > 0 && (
-                <div className="lg:col-span-3 space-y-1">
-                  <label className="block text-[11px] text-[#9E9CB5]">Or select registered base</label>
-                  <select
-                    value={bases.some((b) => b.data.airport_icao === homeBase) ? homeBase : ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (!val) return;
-                      const found = bases.find((b) => b.data.airport_icao === val)?.data;
-                      setHomeBase(val);
-                      setHomeBaseLabel(found ? `${found.airport_icao} — ${found.airport_name}` : val);
-                    }}
-                    className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-                  >
-                    <option value="">Choose registered base...</option>
-                    {bases.map((b) => (
-                      <option key={b.data.id} value={b.data.airport_icao}>
-                        {b.data.airport_icao} — {b.data.airport_name}
-                      </option>
-                    ))}
-                  </select>
+            <div className="relative space-y-1">
+              <label className="block text-[11px] text-[#9E9CB5]">Aircraft manufacturer or model</label>
+              <input
+                value={modelSearch}
+                onChange={(e) => {
+                  setModelSearch(e.target.value);
+                  setSelectedModel(null);
+                  setManufacturer('');
+                  setModel('');
+                  setAircraftCategory('');
+                  setPassengerCapacity('');
+                  setModelSearchError(null);
+                }}
+                placeholder="Start typing, e.g. Bombardier Challenger 3500"
+                autoComplete="off"
+                className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-3 text-xs text-white"
+              />
+              {modelSearchLoading && <p className="text-[11px] text-sky-300">Searching aircraft catalogue…</p>}
+              {modelSearchError && <p className="text-[11px] text-rose-300">{modelSearchError}</p>}
+              {modelResults.length > 0 && (
+                <div className="absolute z-30 top-full mt-1 w-full max-h-64 overflow-y-auto rounded-xl border border-white/15 bg-[#11131B] shadow-2xl">
+                  {modelResults.map((item) => (
+                    <button
+                      type="button"
+                      key={`${item.manufacturer}-${item.model}`}
+                      onClick={() => {
+                        setSelectedModel(item);
+                        setManufacturer(item.manufacturer);
+                        setModel(item.model);
+                        setAircraftCategory(item.aircraft_category);
+                        setPassengerCapacity(item.max_passengers ? String(item.max_passengers) : '');
+                        setModelSearch(`${item.manufacturer} ${item.model}`);
+                        setModelResults([]);
+                      }}
+                      className="w-full text-left px-3 py-3 border-b border-white/10 last:border-0 hover:bg-white/5"
+                    >
+                      <span className="block text-xs text-white">{item.manufacturer} {item.model}</span>
+                      <span className="block text-[10px] text-[#9E9CB5] mt-1">
+                        {item.catalog_type || item.catalog_category || 'Aircraft'} · Max {item.max_passengers ?? '—'} passengers
+                      </span>
+                    </button>
+                  ))}
                 </div>
               )}
-              <div className="lg:col-span-3 flex items-center justify-end gap-3">
-                {homeBaseLabel && (
-                  <span className="text-[11px] text-sky-300 truncate">{homeBaseLabel}</span>
-                )}
-                <LiquidGlassButton
-                  mode="blue"
-                  disabled={!reg.trim() || !model.trim() || homeBase.trim().length < 3}
-                  onClick={async () => {
+              {!modelSearchLoading && modelSearch.trim().length >= 2 && modelResults.length === 0 && !selectedModel && !modelSearchError && (
+                <p className="text-[11px] text-[#9E9CB5]">No matching catalogue model found yet. Try the manufacturer or model name.</p>
+              )}
+            </div>
+
+            {selectedModel && (
+              <div className="rounded-xl border border-sky-400/20 bg-sky-400/5 p-3 space-y-2">
+                <div className="text-xs text-white font-medium">{manufacturer} {model}</div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
+                  <div><span className="block text-[#9E9CB5]">Aircraft class</span><span className="text-sky-200">{selectedModel.catalog_type || aircraftCategory}</span></div>
+                  <div><span className="block text-[#9E9CB5]">Catalogue max seats</span><span className="text-white">{selectedModel.max_passengers ?? 'Not listed'}</span></div>
+                  <div><span className="block text-[#9E9CB5]">Range</span><span className="text-white">{selectedModel.range_nm ? `${selectedModel.range_nm.toLocaleString()} NM` : 'Not listed'}</span></div>
+                  <div><span className="block text-[#9E9CB5]">Cruise speed</span><span className="text-white">{selectedModel.cruise_speed_ktas ? `${selectedModel.cruise_speed_ktas} KTAS` : 'Not listed'}</span></div>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <label className="space-y-1">
+                <span className="block text-[11px] text-[#9E9CB5]">Aircraft registration</span>
+                <input value={reg} onChange={(e) => setReg(e.target.value.toUpperCase())} placeholder="e.g. 5N-WNG" className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2.5 text-xs text-white font-mono-tabular uppercase" />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-[#9E9CB5]">Year of manufacture</span>
+                <input type="number" min="1900" max={new Date().getUTCFullYear()} value={manufacturingYear} onChange={(e) => setManufacturingYear(e.target.value)} placeholder="e.g. 2021" className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2.5 text-xs text-white" />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-[#9E9CB5]">Manufacturer serial number</span>
+                <input value={serialNumber} onChange={(e) => setSerialNumber(e.target.value)} placeholder="Enter aircraft serial number" className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2.5 text-xs text-white" />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-[#9E9CB5]">Passenger capacity</span>
+                <input type="number" min="1" max={selectedModel?.max_passengers || undefined} value={passengerCapacity} onChange={(e) => setPassengerCapacity(e.target.value)} placeholder="Number of seats" className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2.5 text-xs text-white" />
+                {selectedModel?.max_passengers && <span className="block text-[10px] text-[#9E9CB5]">Cannot exceed catalogue limit of {selectedModel.max_passengers}.</span>}
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-[#9E9CB5]">Aircraft category</span>
+                <input value={aircraftCategory} readOnly placeholder="Selected from catalogue" className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2.5 text-xs text-white/70" />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-[#9E9CB5]">Ownership / operating authority</span>
+                <select value={ownershipType} onChange={(e) => setOwnershipType(e.target.value)} className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2.5 text-xs text-white">
+                  <option value="OWNED">Owned</option>
+                  <option value="DRY_LEASE">Dry lease</option>
+                  <option value="ACMI_MANAGED">ACMI managed</option>
+                </select>
+              </label>
+              <label className="space-y-1 sm:col-span-2 lg:col-span-3">
+                <span className="block text-[11px] text-[#9E9CB5]">Registered home base</span>
+                <select
+                  value={homeBaseId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    const base = bases.find((item) => item.data.id === id)?.data;
+                    setHomeBaseId(id);
+                  }}
+                  className="w-full bg-[#09090D] border border-white/15 rounded-xl px-3 py-2.5 text-xs text-white"
+                >
+                  <option value="">Select a registered operating base…</option>
+                  {bases.map((base) => (
+                    <option key={base.data.id} value={base.data.id}>{base.data.airport_icao} — {base.data.airport_name}</option>
+                  ))}
+                </select>
+                {bases.length === 0 && <span className="block text-[10px] text-amber-300">Register an operating base before adding an aircraft.</span>}
+              </label>
+            </div>
+
+            {aircraftSaveError && <p className="text-xs text-rose-300">{aircraftSaveError}</p>}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-[10px] text-[#9E9CB5]">Aircraft specifications come from the master catalogue. Year, serial number, registration, seat configuration and ownership are supplied by your operator.</p>
+              <LiquidGlassButton
+                mode="blue"
+                disabled={!selectedModel || selectedModel.max_passengers == null || !reg.trim() || !manufacturingYear || !serialNumber.trim() || !passengerCapacity || !homeBaseId || Number(passengerCapacity) < 1 || Number(passengerCapacity) > selectedModel.max_passengers}
+                onClick={async () => {
+                  setAircraftSaveError(null);
+                  const base = bases.find((item) => item.data.id === homeBaseId)?.data;
+                  if (!selectedModel || !base) return;
+                  try {
                     await onRegisterAircraft({
                       registration: reg.trim().toUpperCase(),
-                      manufacturer: 'Bombardier',
-                      model: model.trim(),
-                      aircraft_category: 'ULTRA',
-                      passenger_capacity: 14,
-                      ownership_type: 'OWNED',
-                      home_base_icao: homeBase.trim().toUpperCase(),
+                      manufacturer,
+                      model,
+                      aircraft_category: aircraftCategory,
+                      manufacturing_year: Number(manufacturingYear),
+                      serial_number: serialNumber.trim(),
+                      passenger_capacity: Number(passengerCapacity),
+                      ownership_type: ownershipType,
+                      home_base_id: homeBaseId,
+                      home_base_icao: base.airport_icao,
                     });
                     setReg('');
+                    setModelSearch('');
+                    setSelectedModel(null);
+                    setModelResults([]);
+                    setManufacturer('');
                     setModel('');
-                    setHomeBase('');
-                    setHomeBaseLabel('');
+                    setAircraftCategory('');
+                    setManufacturingYear(String(new Date().getUTCFullYear()));
+                    setSerialNumber('');
+                    setPassengerCapacity('');
+                    setHomeBaseId('');
+                    setOwnershipType('OWNED');
                     setShowNewAircraft(false);
-                  }}
-                >
-                  Save aircraft
-                </LiquidGlassButton>
-              </div>
+                  } catch (error) {
+                    setAircraftSaveError(error instanceof Error ? error.message : 'Aircraft registration failed. Please review the fields and try again.');
+                  }
+                }}
+              >
+                Save aircraft
+              </LiquidGlassButton>
             </div>
           </NeoInset>
         )}

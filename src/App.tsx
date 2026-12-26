@@ -134,6 +134,11 @@ export default function App() {
     72, 76, 74, 80, 82, 79, 85, 88, 84, 81, 86, 89, 85, 83, 84, 83,
   ]);
 
+  const searchAircraftModels = useCallback(
+    (query: string) => occApi.searchAircraftModels(query),
+    [],
+  );
+
   const showToast = useCallback(
     (title: string, message: string, mode: ToastState['mode'] = 'blue') => {
       setToast({ title, message: friendlyBackendMessage(message), mode });
@@ -1007,13 +1012,17 @@ export default function App() {
                   'blue',
                 );
               }}
+              onSearchAircraftModels={searchAircraftModels}
               onRegisterAircraft={async (payload) => {
-                await runAction(
+                const result = await runAction(
                   () => occApi.registerAircraft(payload),
                   'Aircraft Added',
                   'Your aircraft has been added and awaits document & maintenance clearance.',
                   'amber',
                 );
+                if (!result) {
+                  throw new Error('Aircraft registration was not completed. Review the error notice and try again.');
+                }
               }}
               onSubmitMaintenance={async (acId, payload) => {
                 await runAction(
