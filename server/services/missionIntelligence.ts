@@ -185,6 +185,8 @@ async function getWeatherIntelligencePoint(
     const summary = {
       minimum_temperature_c: targetForecast?.temp_min_c ?? null,
       maximum_temperature_c: targetForecast?.temp_max_c ?? null,
+      feels_like_minimum_c: targetForecast?.feels_like_min_c ?? null,
+      feels_like_maximum_c: targetForecast?.feels_like_max_c ?? null,
       precipitation_mm_total: targetForecast?.precipitation_mm ?? null,
       maximum_cloud_cover_pct: targetForecast?.max_cloud_cover_pct ?? null,
       minimum_visibility_m: typeof targetForecast?.min_visibility_km === 'number' ? targetForecast.min_visibility_km * 1000 : null,
