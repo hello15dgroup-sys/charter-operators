@@ -28,7 +28,6 @@ import {
 import type {
   ActiveSessionRecord,
   AircraftRecord,
-  AircraftModelLookupItem,
   AuditEvent,
   AuthConfigResponse,
   ClosureStatusInfo,
