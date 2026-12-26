@@ -1,6 +1,7 @@
 import type {
   ActiveSessionRecord,
   AircraftRecord,
+  AircraftModelLookupItem,
   AirportLookupItem,
   AuditEvent,
   AuthConfigResponse,
@@ -604,13 +605,20 @@ export const occApi = {
       body: JSON.stringify(body),
     }),
   getFleet: () => request<Array<ResourceControls<AircraftRecord>>>('/fleet'),
+  searchAircraftModels: (query: string) =>
+    request<{ query: string; items: AircraftModelLookupItem[] }>(
+      `/fleet/aircraft-models?q=${encodeURIComponent(query)}`,
+    ).then((result) => result.items || []),
   registerAircraft: (body: {
     registration: string;
     manufacturer: string;
     model: string;
     aircraft_category: string;
+    manufacturing_year: number;
+    serial_number: string;
     passenger_capacity: number;
     ownership_type: string;
+    home_base_id: string;
     home_base_icao: string;
   }) =>
     request<ResourceControls<AircraftRecord>>('/fleet/aircraft', {
