@@ -409,13 +409,17 @@ async function syncNormalizedTables(): Promise<void> {
 
     if (store.operatorAircraftAuthorizations.length > 0) {
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const durableAuthorizations = store.operatorAircraftAuthorizations.filter((a) => uuidPattern.test(a.id) && uuidPattern.test(a.aircraft_uuid));
+      const durableAuthorizations = store.operatorAircraftAuthorizations.filter((a) =>
+        uuidPattern.test(a.id) &&
+        uuidPattern.test(a.aircraft_uuid) &&
+        Boolean(store.aircraft.find((aircraft) => aircraft.uuid === a.aircraft_uuid)?.orm_fleet_aircraft_id),
+      );
       if (durableAuthorizations.length > 0) {
         await checkedUpsert('operator_aircraft_authorizations',
           durableAuthorizations.map((a) => ({
             id: a.id,
             operator_id: store.aircraft.find((aircraft) => aircraft.uuid === a.aircraft_uuid)?.orm_operator_id || a.operator_id,
-            aircraft_id: store.aircraft.find((aircraft) => aircraft.uuid === a.aircraft_uuid)?.orm_fleet_aircraft_id || a.aircraft_uuid,
+            aircraft_id: store.aircraft.find((aircraft) => aircraft.uuid === a.aircraft_uuid)!.orm_fleet_aircraft_id!,
             authority_type: a.authority_type === 'OWNED' ? 'OWNER'
               : a.authority_type === 'DRY_LEASE' ? 'LEASE'
               : a.authority_type === 'ACMI_MANAGED' ? 'MANAGEMENT'
