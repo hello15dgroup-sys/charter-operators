@@ -2139,6 +2139,10 @@ operatorRouter.post('/fleet/aircraft', async (req: AuthenticatedRequest, res) =>
     sendError(res, 422, 'AIRCRAFT_HOME_BASE_INVALID', 'Select an operating base belonging to this organisation.', req.requestId);
     return;
   }
+  if (!auth.ormOperatorUuid) {
+    sendError(res, 409, 'ORM_OPERATOR_LINK_REQUIRED', 'Your organisation must be linked to an ORM operator identity before aircraft can be registered.', req.requestId);
+    return;
+  }
   const client = getSupabaseAdmin();
   if (!client) {
     sendError(res, 503, 'DURABLE_FLEET_STORAGE_UNAVAILABLE', 'Aircraft registration storage is unavailable.', req.requestId);
@@ -2158,6 +2162,7 @@ operatorRouter.post('/fleet/aircraft', async (req: AuthenticatedRequest, res) =>
     id: acId,
     uuid: acUuid,
     organisation_id: auth.organisationId,
+    orm_operator_id: auth.ormOperatorUuid,
     registration: reg,
     manufacturer,
     model,
@@ -2181,7 +2186,7 @@ operatorRouter.post('/fleet/aircraft', async (req: AuthenticatedRequest, res) =>
     p_aircraft_id: acId,
     p_aircraft_uuid: acUuid,
     p_organisation_id: auth.organisationId,
-    p_operator_id: auth.organisationId,
+    p_operator_id: auth.ormOperatorUuid,
     p_registration: reg,
     p_manufacturer: manufacturer,
     p_model: model,
@@ -2226,7 +2231,7 @@ operatorRouter.post('/fleet/aircraft', async (req: AuthenticatedRequest, res) =>
   }
   const ac = { ...payload, orm_fleet_aircraft_id: ormFleetAircraftId } as typeof store.aircraft[number] & { orm_fleet_aircraft_id: string };
   const { data: authorization } = await client.from('operator_aircraft_authorizations')
-    .select('id').eq('operator_id', auth.organisationId).eq('aircraft_id', ormFleetAircraftId).maybeSingle();
+    .select('id').eq('operator_id', auth.ormOperatorUuid).eq('aircraft_id', ormFleetAircraftId).maybeSingle();
   store.aircraft.push(ac);
   if (authorization?.id) {
     store.operatorAircraftAuthorizations.push({
