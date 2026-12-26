@@ -581,6 +581,7 @@ export interface AircraftRecord {
   id: string;
   uuid: string;
   orm_fleet_aircraft_id?: string;
+  orm_operator_id?: string;
   organisation_id: string;
   registration: string;
   manufacturer: string;
