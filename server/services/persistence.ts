@@ -383,6 +383,7 @@ async function syncNormalizedTables(): Promise<void> {
           organisation_id: a.organisation_id,
           registration: a.registration,
           model: a.model,
+          orm_fleet_aircraft_id: (a as typeof a & { orm_fleet_aircraft_id?: string }).orm_fleet_aircraft_id || null,
           authorisation_status: a.authorisation_status,
           maintenance_status: a.maintenance_status,
           payload: a,
@@ -414,7 +415,7 @@ async function syncNormalizedTables(): Promise<void> {
           durableAuthorizations.map((a) => ({
             id: a.id,
             operator_id: a.operator_id,
-            aircraft_id: a.aircraft_uuid,
+            aircraft_id: store.aircraft.find((aircraft) => aircraft.uuid === a.aircraft_uuid)?.orm_fleet_aircraft_id || a.aircraft_uuid,
             authority_type: a.authority_type,
             authority_reference: null,
             verification_status: a.status,
