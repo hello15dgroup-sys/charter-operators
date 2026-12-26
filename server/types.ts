@@ -606,6 +606,7 @@ export interface AircraftRecord {
 export interface PersonnelRecord {
   id: string;
   organisation_id: string;
+  submitted_by?: string;
   full_name: string;
   role: 'PIC_CAPTAIN' | 'FIRST_OFFICER' | 'DISPATCHER' | 'CERTIFYING_ENGINEER' | 'CABIN_SAFETY';
   licence_number: string | null;
