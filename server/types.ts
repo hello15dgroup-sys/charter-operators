@@ -608,10 +608,10 @@ export interface PersonnelRecord {
   organisation_id: string;
   full_name: string;
   role: 'PIC_CAPTAIN' | 'FIRST_OFFICER' | 'DISPATCHER' | 'CERTIFYING_ENGINEER' | 'CABIN_SAFETY';
-  licence_number: string;
-  issuing_authority: string;
+  licence_number: string | null;
+  issuing_authority: string | null;
   qualifications: string[];
-  medical_valid_until: string;
+  medical_valid_until: string | null;
   status: 'SUBMITTED' | 'VERIFIED' | 'EXPIRED' | 'SUSPENDED';
   credential_readiness?: 'READY' | 'PENDING_REVIEW' | 'ACTION_REQUIRED';
   credential_summary?: string;
