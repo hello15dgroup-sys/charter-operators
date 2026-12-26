@@ -15,7 +15,7 @@ jobs:
         with:
           node-version: 22
           cache: ''
-      - run: npm install --no-audit --no-fund
+      - run: npm install --legacy-peer-deps --no-audit --no-fund
       - run: npm run lint
       - run: npm run build
       - name: Dependency security audit
