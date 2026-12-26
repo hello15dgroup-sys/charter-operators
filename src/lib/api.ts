@@ -605,6 +605,14 @@ export const occApi = {
       body: JSON.stringify(body),
     }),
   getFleet: () => request<Array<ResourceControls<AircraftRecord>>>('/fleet'),
+
+  getAircraftMedia: (aircraftId: string) =>
+    request<{ aircraft_uuid: string; items: Array<Record<string, any>> }>(`/fleet/aircraft/${aircraftId}/media`),
+  uploadAircraftMedia: (aircraftId: string, formData: FormData) =>
+    requestMultipart<{ media: Record<string, any> }>(`/fleet/aircraft/${aircraftId}/media`, formData),
+  submitAircraftVirtualTour: (aircraftId: string, body: { external_url: string; title?: string; caption?: string }) =>
+    request<{ media: Record<string, any> }>(`/fleet/aircraft/${aircraftId}/media/tour`, { method: 'POST', body: JSON.stringify(body) }),
+
   searchAircraftModels: (query: string) =>
     request<{ query: string; items: AircraftModelLookupItem[] }>(
       `/fleet/aircraft-models?q=${encodeURIComponent(query)}`,
