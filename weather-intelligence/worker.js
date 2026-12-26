@@ -136,6 +136,8 @@ function normaliseDaily(row) {
     date,
     temp_min_c: temperatureC(row.minTemperature),
     temp_max_c: temperatureC(row.maxTemperature),
+    feels_like_min_c: temperatureC(row.feelsLikeMinTemperature),
+    feels_like_max_c: temperatureC(row.feelsLikeMaxTemperature),
     precip_prob_pct: precip.length ? Math.max(...precip) : null,
     precipitation_mm: qpf.length ? Math.max(...qpf) : null,
     max_wind_speed_kmh: winds.length ? Math.max(...winds) : null,
