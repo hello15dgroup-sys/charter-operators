@@ -55,6 +55,39 @@ function number(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function temperatureC(value) {
+  const degrees = number(value?.degrees);
+  if (degrees === null) return null;
+  return String(value?.unit || 'CELSIUS').toUpperCase() === 'FAHRENHEIT'
+    ? (degrees - 32) * 5 / 9
+    : degrees;
+}
+
+function windKmh(value) {
+  const speed = number(value?.value);
+  if (speed === null) return null;
+  const unit = String(value?.unit || 'KILOMETERS_PER_HOUR').toUpperCase();
+  if (unit === 'MILES_PER_HOUR') return speed * 1.609344;
+  if (unit === 'METERS_PER_SECOND') return speed * 3.6;
+  return speed;
+}
+
+function visibilityKm(value) {
+  const distance = number(value?.distance);
+  if (distance === null) return null;
+  const unit = String(value?.unit || 'KILOMETERS').toUpperCase();
+  if (unit === 'MILES') return distance * 1.609344;
+  if (unit === 'METERS') return distance / 1000;
+  return distance;
+}
+
+function precipitationMm(value) {
+  const quantity = number(value?.quantity);
+  if (quantity === null) return null;
+  const unit = String(value?.unit || 'MILLIMETERS').toUpperCase();
+  return unit === 'INCHES' ? quantity * 25.4 : quantity;
+}
+
 function normaliseWeather(row, current = false) {
   if (!row) return null;
   const wind = row.wind || {};
@@ -64,18 +97,18 @@ function normaliseWeather(row, current = false) {
     interval_end: row.interval?.endTime || null,
     condition: row.weatherCondition?.description?.text || null,
     condition_type: row.weatherCondition?.type || null,
-    temperature_c: number(row.temperature?.degrees),
-    feels_like_c: number(row.feelsLikeTemperature?.degrees),
-    dew_point_c: number(row.dewPoint?.degrees),
+    temperature_c: temperatureC(row.temperature),
+    feels_like_c: temperatureC(row.feelsLikeTemperature),
+    dew_point_c: temperatureC(row.dewPoint),
     relative_humidity_pct: number(row.relativeHumidity),
     precipitation_probability_pct: number(precipitation.probability?.percent),
     precipitation_type: precipitation.probability?.type || null,
-    precipitation_mm: number(precipitation.qpf?.quantity),
+    precipitation_mm: precipitationMm(precipitation.qpf),
     thunderstorm_probability_pct: number(row.thunderstormProbability),
-    wind_speed_kmh: number(wind.speed?.value),
+    wind_speed_kmh: windKmh(wind.speed),
     wind_direction_deg: number(wind.direction?.degrees),
-    wind_gust_kmh: number(wind.gust?.value),
-    visibility_km: number(row.visibility?.distance),
+    wind_gust_kmh: windKmh(wind.gust),
+    visibility_km: visibilityKm(row.visibility),
     cloud_cover_pct: number(row.cloudCover),
     pressure_hpa: number(row.airPressure?.meanSeaLevelMillibars),
     uv_index: number(row.uvIndex),
@@ -92,17 +125,17 @@ function normaliseDaily(row) {
     : String(row.interval?.startTime || '').slice(0, 10);
   const numeric = (values) => values.map((value) => number(value)).filter((value) => value !== null);
   const precip = numeric([day.precipitation?.probability?.percent, night.precipitation?.probability?.percent]);
-  const qpf = numeric([day.precipitation?.qpf?.quantity, night.precipitation?.qpf?.quantity]);
-  const winds = numeric([day.wind?.speed?.value, night.wind?.speed?.value]);
-  const gusts = numeric([day.wind?.gust?.value, night.wind?.gust?.value]);
+  const qpf = numeric([precipitationMm(day.precipitation?.qpf), precipitationMm(night.precipitation?.qpf)]);
+  const winds = numeric([windKmh(day.wind?.speed), windKmh(night.wind?.speed)]);
+  const gusts = numeric([windKmh(day.wind?.gust), windKmh(night.wind?.gust)]);
   const thunderstorms = numeric([day.thunderstormProbability, night.thunderstormProbability]);
   const clouds = numeric([day.cloudCover, night.cloudCover]);
-  const visibilities = numeric([day.visibility?.distance, night.visibility?.distance]);
+  const visibilities = numeric([visibilityKm(day.visibility), visibilityKm(night.visibility)]);
   const conditions = [day.weatherCondition?.description?.text, night.weatherCondition?.description?.text].filter(Boolean);
   return {
     date,
-    temp_min_c: number(row.minTemperature?.degrees),
-    temp_max_c: number(row.maxTemperature?.degrees),
+    temp_min_c: temperatureC(row.minTemperature),
+    temp_max_c: temperatureC(row.maxTemperature),
     precip_prob_pct: precip.length ? Math.max(...precip) : null,
     precipitation_mm: qpf.length ? Math.max(...qpf) : null,
     max_wind_speed_kmh: winds.length ? Math.max(...winds) : null,
