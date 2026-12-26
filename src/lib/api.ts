@@ -605,6 +605,14 @@ export const occApi = {
       body: JSON.stringify(body),
     }),
   getFleet: () => request<Array<ResourceControls<AircraftRecord>>>('/fleet'),
+
+  getAircraftMedia: (aircraftId: string) =>
+    request<{ aircraft_uuid: string; items: Array<{ id: string; media_type: string; mime_type?: string; file_name: string; file_size_bytes?: number; review_status: string; title?: string | null; caption?: string | null; signed_url?: string | null; external_url?: string | null; metadata?: Record<string, unknown> }> }>(`/fleet/aircraft/${aircraftId}/media`),
+  uploadAircraftMedia: (aircraftId: string, formData: FormData) =>
+    requestMultipart<{ media: Record<string, any> }>(`/fleet/aircraft/${aircraftId}/media`, formData),
+  submitAircraftVirtualTour: (aircraftId: string, body: { external_url: string; title?: string; caption?: string }) =>
+    request<{ media: Record<string, any> }>(`/fleet/aircraft/${aircraftId}/media/tour`, { method: 'POST', body: JSON.stringify(body) }),
+
   searchAircraftModels: (query: string) =>
     request<{ query: string; items: AircraftModelLookupItem[] }>(
       `/fleet/aircraft-models?q=${encodeURIComponent(query)}`,
@@ -657,9 +665,7 @@ export const occApi = {
   registerPersonnel: (body: {
     full_name: string;
     role: string;
-    licence_number: string;
-    issuing_authority: string;
-    qualifications: string[];
+    licence_number?: string | null;
   }) =>
     request<PersonnelRecord>('/personnel', {
       method: 'POST',

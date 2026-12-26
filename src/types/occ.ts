@@ -400,12 +400,12 @@ export interface PersonnelRecord {
   id: string;
   full_name: string;
   role: string;
-  licence_number: string;
-  issuing_authority: string;
-  qualifications: string[];
-  medical_valid_until: string;
+  licence_number: string | null;
+  issuing_authority?: string | null;
+  qualifications?: string[];
+  medical_valid_until?: string | null;
   status: string;
-  credential_readiness?: 'READY' | 'PENDING_REVIEW' | 'ACTION_REQUIRED';
+  credential_readiness?: 'READY' | 'PENDING_REVIEW' | 'ACTION_REQUIRED' | 'NOT_ASSESSED';
   credential_summary?: string;
   crew_documents?: CrewDocument[];
   updated_at: string;

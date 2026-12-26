@@ -606,14 +606,15 @@ export interface AircraftRecord {
 export interface PersonnelRecord {
   id: string;
   organisation_id: string;
+  submitted_by?: string;
   full_name: string;
   role: 'PIC_CAPTAIN' | 'FIRST_OFFICER' | 'DISPATCHER' | 'CERTIFYING_ENGINEER' | 'CABIN_SAFETY';
-  licence_number: string;
-  issuing_authority: string;
+  licence_number: string | null;
+  issuing_authority: string | null;
   qualifications: string[];
-  medical_valid_until: string;
+  medical_valid_until: string | null;
   status: 'SUBMITTED' | 'VERIFIED' | 'EXPIRED' | 'SUSPENDED';
-  credential_readiness?: 'READY' | 'PENDING_REVIEW' | 'ACTION_REQUIRED';
+  credential_readiness?: 'READY' | 'PENDING_REVIEW' | 'ACTION_REQUIRED' | 'NOT_ASSESSED';
   credential_summary?: string;
   crew_documents?: CrewDocument[];
   documents: string[];
@@ -798,6 +799,7 @@ export interface MissionEngagement {
   response_deadline: string;
   status: MissionOfferStatus;
   assigned_aircraft_id: string | null;
+  assigned_aircraft_uuid?: string | null;
   availability_confirmed: boolean;
   commitment_confirmed: boolean;
   latest_heartbeat: {
