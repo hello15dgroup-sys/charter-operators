@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, CloudSun, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, CloudSun, Loader2, RefreshCw, ShieldCheck, Thermometer, ThermometerSnowflake, ThermometerSun } from 'lucide-react';
 import { LiquidGlassButton } from './LiquidGlassButton';
 import { NeoInset } from './NeumorphicPrimitives';
 import { occApi } from '../lib/api';
@@ -16,6 +16,16 @@ const statusLabel: Record<string, string> = {
   CRITICAL_REVIEW: 'Priority technical review',
   DATA_INCOMPLETE: 'Assessment data incomplete',
 };
+
+function temperatureLabel(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'Temperature unavailable';
+  if (value <= 0) return 'Freezing';
+  if (value <= 10) return 'Cold';
+  if (value <= 18) return 'Cool';
+  if (value <= 26) return 'Mild';
+  if (value <= 32) return 'Warm';
+  return 'Hot';
+}
 
 export const MissionIntelligencePanel: React.FC<MissionIntelligencePanelProps> = ({
   missionReference,
@@ -102,6 +112,8 @@ export const MissionIntelligencePanel: React.FC<MissionIntelligencePanelProps> =
     destination?: { code?: string };
   } | undefined;
   const weatherStatus = String((assessment?.weather as Record<string, unknown> | undefined)?.provider_status || 'NOT_ASSESSED');
+  const weatherSnapshot = assessment?.weather as Record<string, any> | undefined;
+  const routeWeatherPoints = Array.isArray(weatherSnapshot?.route_points) ? weatherSnapshot.route_points : [];
 
   const assessmentTone = assessment?.assessment_status === 'CRITICAL_REVIEW'
     ? 'text-rose-300 border-rose-400/25'
@@ -145,6 +157,51 @@ export const MissionIntelligencePanel: React.FC<MissionIntelligencePanelProps> =
           <div className="text-[10px] text-[#9E9CB5]">
             Weather data by <a href="https://aviationweather.gov/data/api/" target="_blank" rel="noreferrer" className="text-sky-300 underline">AviationWeather.gov</a> (METAR/TAF) · <a href="https://developers.google.com/maps/documentation/weather/overview" target="_blank" rel="noreferrer" className="text-sky-300 underline">Google Weather</a> (general forecast)
           </div>
+          {routeWeatherPoints.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {routeWeatherPoints.map((point: any, index: number) => {
+                const forecast = point?.forecast;
+                const current = forecast?.current;
+                const summary = forecast?.summary;
+                const low = typeof summary?.minimum_temperature_c === 'number' ? summary.minimum_temperature_c : null;
+                const high = typeof summary?.maximum_temperature_c === 'number' ? summary.maximum_temperature_c : null;
+                const condition = summary?.condition || current?.condition || 'Conditions unavailable';
+                const thermalValue = low ?? (typeof current?.temperature_c === 'number' ? current.temperature_c : null);
+                return (
+                  <div key={`${point?.label || 'point'}-${index}`} className="rounded-lg border border-white/10 bg-black/20 p-2.5 space-y-1.5">
+                    <div className="text-[10px] uppercase tracking-wider text-[#9E9CB5]">{String(point?.label || 'ROUTE POINT').replaceAll('_', ' ')}</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs text-white">
+                        {thermalValue !== null && thermalValue <= 10
+                          ? <ThermometerSnowflake className="w-4 h-4 text-sky-300" />
+                          : thermalValue !== null && thermalValue >= 26
+                            ? <ThermometerSun className="w-4 h-4 text-amber-300" />
+                            : <Thermometer className="w-4 h-4 text-slate-300" />}
+                        <span className="font-mono font-semibold">
+                          {low !== null && high !== null ? `${low.toFixed(0)}°–${high.toFixed(0)}°C`
+                            : typeof current?.temperature_c === 'number' ? `${current.temperature_c.toFixed(0)}°C` : '—'}
+                        </span>
+                      </div>
+                      <span className={`text-[10px] ${thermalValue !== null && thermalValue <= 10 ? 'text-sky-300' : thermalValue !== null && thermalValue >= 26 ? 'text-amber-300' : 'text-[#9E9CB5]'}`}>
+                        {temperatureLabel(thermalValue)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#CBD5E1]">
+                      <CloudSun className="w-3.5 h-3.5 text-amber-300" />
+                      {condition}
+                    </div>
+                    {typeof summary?.maximum_wind_speed_kmh === 'number' && (
+                      <div className="text-[10px] text-[#9E9CB5]">Max wind {summary.maximum_wind_speed_kmh.toFixed(0)} km/h</div>
+                    )}
+                    {typeof summary?.maximum_thunderstorm_probability_pct === 'number' && (
+                      <div className="text-[10px] text-[#9E9CB5]">Thunderstorm probability {summary.maximum_thunderstorm_probability_pct}%</div>
+                    )}
+                    <div className="text-[9px] text-[#64748B]">Mission-day forecast · {summary?.target_date || forecast?.target_date || 'date unavailable'}</div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {assessment.findings?.length ? (
             <div className="space-y-2">
               {assessment.findings.map((finding) => (
