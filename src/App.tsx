@@ -1014,12 +1014,15 @@ export default function App() {
               }}
               onSearchAircraftModels={searchAircraftModels}
               onRegisterAircraft={async (payload) => {
-                await runAction(
+                const result = await runAction(
                   () => occApi.registerAircraft(payload),
                   'Aircraft Added',
                   'Your aircraft has been added and awaits document & maintenance clearance.',
                   'amber',
                 );
+                if (!result) {
+                  throw new Error('Aircraft registration was not completed. Review the error notice and try again.');
+                }
               }}
               onSubmitMaintenance={async (acId, payload) => {
                 await runAction(
