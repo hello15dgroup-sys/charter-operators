@@ -28,6 +28,7 @@ import {
 import type {
   ActiveSessionRecord,
   AircraftRecord,
+  AircraftModelLookupItem,
   AuditEvent,
   AuthConfigResponse,
   ClosureStatusInfo,
@@ -133,6 +134,11 @@ export default function App() {
   const [telemetrySeries, setTelemetrySeries] = useState<number[]>([
     72, 76, 74, 80, 82, 79, 85, 88, 84, 81, 86, 89, 85, 83, 84, 83,
   ]);
+
+  const searchAircraftModels = useCallback(
+    (query: string) => occApi.searchAircraftModels(query),
+    [],
+  );
 
   const showToast = useCallback(
     (title: string, message: string, mode: ToastState['mode'] = 'blue') => {
@@ -1007,6 +1013,7 @@ export default function App() {
                   'blue',
                 );
               }}
+              onSearchAircraftModels={searchAircraftModels}
               onRegisterAircraft={async (payload) => {
                 await runAction(
                   () => occApi.registerAircraft(payload),
