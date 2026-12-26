@@ -2045,6 +2045,62 @@ operatorRouter.get('/fleet', (req: AuthenticatedRequest, res) => {
   sendSuccess(res, 200, items, req.requestId);
 });
 
+operatorRouter.get('/fleet/aircraft-models', async (req: AuthenticatedRequest, res) => {
+  if (!hasPermission(req.auth!, 'MANAGE_FLEET')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot search the aircraft catalogue.', req.requestId);
+    return;
+  }
+  const query = String(req.query.q || '').trim().replace(/[,%]/g, ' ');
+  if (query.length < 2) {
+    sendSuccess(res, 200, { query, items: [] }, req.requestId);
+    return;
+  }
+  const client = getSupabaseAdmin();
+  if (!client) {
+    sendError(res, 503, 'AIRCRAFT_CATALOGUE_UNAVAILABLE', 'Aircraft catalogue is unavailable.', req.requestId);
+    return;
+  }
+  const columns = 'Manufacturer,Model,Category,Type,Max_Passengers,Range_NM,Cruise_Speed_KTAS';
+  const pattern = `%${query}%`;
+  const [modelMatches, manufacturerMatches] = await Promise.all([
+    client.from('aircrafts').select(columns).ilike('Model', pattern).limit(12),
+    client.from('aircrafts').select(columns).ilike('Manufacturer', pattern).limit(8),
+  ]);
+  if (modelMatches.error || manufacturerMatches.error) {
+    sendError(res, 503, 'AIRCRAFT_CATALOGUE_LOOKUP_FAILED', 'Aircraft catalogue search could not be completed.', req.requestId);
+    return;
+  }
+  const seen = new Set<string>();
+  const rows = [...(modelMatches.data || []), ...(manufacturerMatches.data || [])].filter((row) => {
+    const key = `${String(row.Manufacturer || '').toLowerCase()}|${String(row.Model || '').toLowerCase()}`;
+    if (!row.Manufacturer || !row.Model || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 15);
+  const items = rows.map((row) => {
+    const modelType = String(row.Type || '');
+    const normalized = modelType.toLowerCase();
+    const aircraftCategory = normalized.includes('ultra') ? 'ULTRA'
+      : normalized.includes('super midsize') ? 'SUPER_MIDSIZE'
+      : normalized.includes('heavy') || normalized.includes('large') ? 'HEAVY'
+      : normalized.includes('very light') || normalized.includes('light jet') ? 'LIGHT'
+      : normalized.includes('midsize') ? 'MIDSIZE'
+      : normalized.includes('turboprop') ? 'TURBOPROP'
+      : 'AIRLINER';
+    return {
+      manufacturer: String(row.Manufacturer),
+      model: String(row.Model),
+      catalog_category: row.Category == null ? null : String(row.Category),
+      catalog_type: row.Type == null ? null : String(row.Type),
+      aircraft_category: aircraftCategory,
+      max_passengers: row.Max_Passengers == null ? null : Number(row.Max_Passengers),
+      range_nm: row.Range_NM == null ? null : Number(row.Range_NM),
+      cruise_speed_ktas: row.Cruise_Speed_KTAS == null ? null : Number(row.Cruise_Speed_KTAS),
+    };
+  });
+  sendSuccess(res, 200, { query, items }, req.requestId);
+});
+
 operatorRouter.post('/fleet/aircraft', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'MANAGE_FLEET')) {
@@ -2054,19 +2110,19 @@ operatorRouter.post('/fleet/aircraft', async (req: AuthenticatedRequest, res) =>
   const reg = String(req.body?.registration || '').trim().toUpperCase();
   const manufacturer = String(req.body?.manufacturer || '').trim();
   const model = String(req.body?.model || '').trim();
-  const category = String(req.body?.aircraft_category || '');
+  const category = String(req.body?.aircraft_category || '').trim();
   const manufacturingYear = Number(req.body?.manufacturing_year);
   const serialNumber = String(req.body?.serial_number || '').trim();
   const passengerCapacity = Number(req.body?.passenger_capacity);
   const ownershipType = String(req.body?.ownership_type || '');
   const homeBaseId = String(req.body?.home_base_id || '').trim();
-  const allowedCategories = ['ULTRA', 'HEAVY', 'SUPER_MIDSIZE', 'AIRLINER'];
+  const allowedCategories = ['ULTRA', 'HEAVY', 'SUPER_MIDSIZE', 'AIRLINER', 'LIGHT', 'MIDSIZE', 'TURBOPROP'];
   const allowedOwnership = ['OWNED', 'DRY_LEASE', 'ACMI_MANAGED'];
-  if (!reg || !manufacturer || !model || !allowedCategories.includes(category)
+  if (!/^[A-Z0-9-]{3,12}$/.test(reg) || !manufacturer || !model || !allowedCategories.includes(category)
       || !Number.isInteger(manufacturingYear) || manufacturingYear < 1900 || manufacturingYear > new Date().getUTCFullYear()
       || !serialNumber || !Number.isInteger(passengerCapacity) || passengerCapacity < 1
       || !allowedOwnership.includes(ownershipType) || !homeBaseId) {
-    sendError(res, 400, 'INVALID_AIRCRAFT_INPUT', 'Registration, manufacturer, model, category, valid manufacturing year, serial number, passenger capacity, ownership type and home base are required.', req.requestId);
+    sendError(res, 400, 'INVALID_AIRCRAFT_INPUT', 'Enter a valid registration, catalogue model, year of manufacture, serial number, passenger capacity, ownership type and registered home base.', req.requestId);
     return;
   }
   const homeBase = store.bases.find((base) => base.id === homeBaseId && base.organisation_id === auth.organisationId);
@@ -2075,57 +2131,116 @@ operatorRouter.post('/fleet/aircraft', async (req: AuthenticatedRequest, res) =>
     return;
   }
   const client = getSupabaseAdmin();
-  if (!client) throw new Error('Durable fleet storage is unavailable.');
-  const { data: duplicate, error: duplicateError } = await client.from('aircraft')
-    .select('id,organisation_id').eq('registration', reg).maybeSingle();
-  if (duplicateError) {
-    sendError(res, 503, 'AIRCRAFT_REGISTRY_UNAVAILABLE', 'Aircraft registration could not be checked safely.', req.requestId);
+  if (!client) {
+    sendError(res, 503, 'DURABLE_FLEET_STORAGE_UNAVAILABLE', 'Aircraft registration storage is unavailable.', req.requestId);
     return;
   }
-  if (duplicate || store.aircraft.some((aircraft) => aircraft.registration.toUpperCase() === reg)) {
-    sendError(res, 409, 'AIRCRAFT_REGISTRATION_EXISTS', 'This aircraft registration is already recorded.', req.requestId);
+  const { data: organisation, error: organisationError } = await client.from('organisations')
+    .select('legal_name,trading_name,aoc_number').eq('id', auth.organisationId).maybeSingle();
+  if (organisationError || !organisation) {
+    sendError(res, 503, 'AIRCRAFT_OPERATOR_PROFILE_UNAVAILABLE', 'Operator profile could not be loaded for aircraft registration.', req.requestId);
     return;
   }
-
   const now = new Date().toISOString();
   const acId = `ac_${crypto.randomUUID().slice(0, 6)}`;
   const acUuid = crypto.randomUUID();
-  const ac = {
+  const operatorName = String(organisation.trading_name || organisation.legal_name || '').trim();
+  const payload = {
     id: acId,
     uuid: acUuid,
     organisation_id: auth.organisationId,
     registration: reg,
     manufacturer,
     model,
-    aircraft_category: category as 'ULTRA' | 'HEAVY' | 'SUPER_MIDSIZE' | 'AIRLINER',
+    aircraft_category: category,
     manufacturing_year: manufacturingYear,
     serial_number: serialNumber,
     passenger_capacity: passengerCapacity,
-    ownership_type: ownershipType as 'OWNED' | 'DRY_LEASE' | 'ACMI_MANAGED',
+    ownership_type: ownershipType,
     home_base_id: homeBase.id,
     home_base_icao: homeBase.airport_icao,
-    authorisation_status: 'PENDING' as const,
+    authorisation_status: 'PENDING',
     authorisation_reason: 'Awaiting independent operator authority and document review.',
-    maintenance_status: 'UNKNOWN' as const,
+    maintenance_status: 'UNKNOWN',
     maintenance_release_ref: null,
     next_inspection_due: '',
     reported_defects: null,
     documents: [],
     updated_at: now,
   };
-  store.aircraft.push(ac);
-  store.operatorAircraftAuthorizations.push({
-    id: crypto.randomUUID(),
-    operator_id: auth.organisationId,
-    aircraft_uuid: acUuid,
-    aircraft_id: acId,
-    registration: reg,
-    authority_type: ownershipType as 'OWNED' | 'DRY_LEASE' | 'ACMI_MANAGED',
-    status: 'PENDING',
-    valid_from: now,
-    valid_until: '',
-    revoked_at: null,
+  const { data: registrationResult, error: registrationError } = await client.rpc('operator_register_occ_aircraft', {
+    p_aircraft_id: acId,
+    p_aircraft_uuid: acUuid,
+    p_organisation_id: auth.organisationId,
+    p_operator_id: auth.organisationId,
+    p_registration: reg,
+    p_manufacturer: manufacturer,
+    p_model: model,
+    p_aircraft_category: category,
+    p_manufacturing_year: manufacturingYear,
+    p_serial_number: serialNumber,
+    p_passenger_capacity: passengerCapacity,
+    p_ownership_type: ownershipType,
+    p_home_base_id: homeBase.id,
+    p_home_base_icao: homeBase.airport_icao,
+    p_home_base_name: homeBase.airport_name,
+    p_operator_name: operatorName,
+    p_aoc_number: String(organisation.aoc_number || ''),
+    p_payload: payload,
   });
+  if (registrationError) {
+    const message = String(registrationError.message || '');
+    if (message.includes('AIRCRAFT_MODEL_NOT_IN_MASTER_CATALOGUE')) {
+      sendError(res, 422, 'AIRCRAFT_MODEL_NOT_IN_MASTER_CATALOGUE', 'Select an aircraft model from the master catalogue.', req.requestId);
+      return;
+    }
+    if (message.includes('AIRCRAFT_PASSENGER_CAPACITY_EXCEEDS_MODEL_LIMIT')) {
+      sendError(res, 422, 'AIRCRAFT_PASSENGER_CAPACITY_EXCEEDS_MODEL_LIMIT', 'Passenger capacity cannot exceed the maximum listed for this aircraft model.', req.requestId);
+      return;
+    }
+    if (message.includes('AIRCRAFT_REGISTRATION_EXISTS')) {
+      sendError(res, 409, 'AIRCRAFT_REGISTRATION_EXISTS', 'This aircraft registration is already recorded.', req.requestId);
+      return;
+    }
+    if (message.includes('INVALID_AIRCRAFT_REGISTRATION_INPUT')) {
+      sendError(res, 400, 'INVALID_AIRCRAFT_INPUT', 'The aircraft details did not pass registration validation.', req.requestId);
+      return;
+    }
+    console.error('[15D OCC] Aircraft registration RPC failed.', { requestId: req.requestId, error: message.slice(0, 240) });
+    sendError(res, 503, 'AIRCRAFT_REGISTRATION_FAILED', 'Aircraft registration could not be completed. Please try again.', req.requestId);
+    return;
+  }
+  const ormFleetAircraftId = String(registrationResult?.orm_fleet_aircraft_id || '');
+  if (!ormFleetAircraftId) {
+    sendError(res, 503, 'AIRCRAFT_REGISTRATION_LINK_MISSING', 'Aircraft was created but its fleet registry link could not be confirmed. Contact operations support before retrying.', req.requestId);
+    return;
+  }
+  const ac = { ...payload, orm_fleet_aircraft_id: ormFleetAircraftId } as typeof store.aircraft[number] & { orm_fleet_aircraft_id: string };
+  const { data: authorization } = await client.from('operator_aircraft_authorizations')
+    .select('id').eq('operator_id', auth.organisationId).eq('aircraft_id', ormFleetAircraftId).maybeSingle();
+  store.aircraft.push(ac);
+  if (authorization?.id) {
+    store.operatorAircraftAuthorizations.push({
+      id: String(authorization.id),
+      operator_id: auth.organisationId,
+      aircraft_uuid: acUuid,
+      aircraft_id: acId,
+      registration: reg,
+      authority_type: ownershipType as 'OWNED' | 'DRY_LEASE' | 'ACMI_MANAGED',
+      status: 'PENDING',
+      valid_from: now,
+      valid_until: '',
+      revoked_at: null,
+    });
+  }
+  try {
+    await persistStoreNow();
+  } catch (error) {
+    console.error('[15D OCC] Aircraft snapshot persistence failed after normalized registration.', {
+      requestId: req.requestId,
+      error: error instanceof Error ? error.message.slice(0, 240) : 'Unknown error',
+    });
+  }
   sendSuccess(res, 201, envelopeAircraft(ac, auth), req.requestId);
 });
 
