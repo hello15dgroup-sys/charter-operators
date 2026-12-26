@@ -2301,7 +2301,7 @@ operatorRouter.post(
   crewDocumentUploadHandler,
 );
 
-operatorRouter.post('/personnel', (req: AuthenticatedRequest, res) => {
+operatorRouter.post('/personnel', async (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
   if (!hasPermission(auth, 'MANAGE_PERSONNEL')) {
     sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot register personnel.', req.requestId);
