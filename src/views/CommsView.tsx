@@ -12,6 +12,7 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string})
   const [loading,setLoading]=useState(true);
   const [connected,setConnected]=useState(false);
   const [error,setError]=useState('');
+  const [reloadKey,setReloadKey]=useState(0);
   const [status,setStatus]=useState<'ACTIVE'|'SUSPENDED'|'CLOSED'>('ACTIVE');
   const socketRef=useRef<WebSocket|null>(null);
   const bottomRef=useRef<HTMLDivElement|null>(null);
@@ -38,44 +39,62 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string})
     };
     void load();
     return()=>{active=false;};
-  },[token,ormIdentity]);
+  },[token,ormIdentity,reloadKey]);
 
   useEffect(()=>{
     if(!conversation||!token||conversation.status!=='ACTIVE')return;
     let active=true;
     let socket:WebSocket|null=null;
-    setMessages([]);setError('');
-    const connect=async()=>{
+    let reconnectTimer:ReturnType<typeof setTimeout>|null=null;
+    let reconnectAttempt=0;
+    let reconnectScheduled=false;
+    setMessages([]);setError('');setConnected(false);
+    const scheduleReconnect=()=>{
+      if(!active||reconnectScheduled||reconnectAttempt>=8)return;
+      reconnectScheduled=true;
+      const delay=Math.min(1000*Math.pow(2,reconnectAttempt),30000);
+      reconnectAttempt+=1;
+      setError('Connection interrupted. Reconnecting…');
+      reconnectTimer=setTimeout(()=>{reconnectScheduled=false;void connectSocket();},delay);
+    };
+    const connectSocket=async()=>{
+      if(!active)return;
       try{
-        const historyResponse=await fetch('/api/comms/conversations/'+conversation.id+'/messages?limit=60',{headers:{Authorization:'Bearer '+token,'X-15D-ORM-Identity':ormIdentity},cache:'no-store'});
-        const history=await historyResponse.json().catch(()=>({}));
-        if(!historyResponse.ok||!history?.success)throw new Error(history?.error?.message||'Could not load conversation history.');
-        if(active)setMessages(history.messages||[]);
         const ticketResponse=await fetch('/api/comms/socket-ticket',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','X-15D-ORM-Identity':ormIdentity},body:JSON.stringify({conversation_id:conversation.id})});
         const ticket=await ticketResponse.json().catch(()=>({}));
         if(!ticketResponse.ok||!ticket?.ticket)throw new Error(ticket?.error?.message||'Could not establish a secure chat connection.');
+        if(!active)return;
         const socketUrl=new URL('/api/comms/conversations/'+conversation.id+'/socket',window.location.origin);
         socketUrl.protocol=socketUrl.protocol==='https:'?'wss:':'ws:';
         socketUrl.searchParams.set('ticket',String(ticket.ticket));
         socketUrl.searchParams.set('orm_identity',ormIdentity || conversation.scope_key);
         socket=new WebSocket(socketUrl.toString());socketRef.current=socket;
-        socket.onopen=()=>{if(active)setConnected(true);};
+        socket.onopen=()=>{if(active){setConnected(true);setError('');reconnectAttempt=0;}};
         socket.onmessage=(event)=>{
           try{
             const packet=JSON.parse(String(event.data));
             if(packet.type==='MESSAGE'&&packet.message)setMessages(old=>old.some(m=>m.id===packet.message.id)?old:[...old,packet.message]);
             if(packet.type==='CONVERSATION_STATUS_CHANGED'&&packet.status!=='ACTIVE'){
-              setStatus(packet.status);setConnected(false);
-              setError(packet.status==='CLOSED'?'ICC discontinued this ORM conversation.':'ICC suspended this ORM conversation.');
+              setStatus(packet.status);setConnected(false);setError(packet.status==='CLOSED'?'ICC discontinued this ORM conversation.':'ICC suspended this ORM conversation.');
+              active=false;
             }
           }catch{/* Ignore malformed packets. */}
         };
         socket.onerror=()=>{if(active)setError('The secure ORM chat connection was interrupted.');};
-        socket.onclose=()=>{if(active)setConnected(false);};
-      }catch(e:any){if(active)setError(e?.message||'Could not connect to ICC.');}
+        socket.onclose=()=>{if(active){setConnected(false);scheduleReconnect();}};
+      }catch(e:any){if(active){setError(e?.message||'Could not connect to ICC.');scheduleReconnect();}}
     };
-    void connect();
-    return()=>{active=false;socketRef.current=null;try{socket?.close(1000,'Conversation closed');}catch{}};
+    const loadHistory=async()=>{
+      try{
+        const historyResponse=await fetch('/api/comms/conversations/'+conversation.id+'/messages?limit=60',{headers:{Authorization:'Bearer '+token,'X-15D-ORM-Identity':ormIdentity},cache:'no-store'});
+        const history=await historyResponse.json().catch(()=>({}));
+        if(!historyResponse.ok||!history?.success)throw new Error(history?.error?.message||'Could not load conversation history.');
+        if(active)setMessages(history.messages||[]);
+        await connectSocket();
+      }catch(e:any){if(active)setError(e?.message||'Could not load conversation history.');}
+    };
+    void loadHistory();
+    return()=>{active=false;if(reconnectTimer)clearTimeout(reconnectTimer);socketRef.current=null;try{socket?.close(1000,'Conversation closed');}catch{}};
   },[conversation,token,ormIdentity]);
 
   useEffect(()=>{bottomRef.current?.scrollIntoView({behavior:'smooth',block:'end'});},[messages]);
@@ -116,7 +135,7 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string})
         <input value={draft} onChange={e=>setDraft(e.target.value)} disabled={!connected} placeholder="Message ICC…" maxLength={8000} className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-xs text-white outline-none disabled:opacity-50"/>
         <button type="submit" disabled={!draft.trim()||!connected} className="rounded-xl bg-sky-500 px-3 py-2 text-white disabled:opacity-40"><Send className="h-4 w-4"/></button>
       </form>}
-      {!loading&&!conversation&&<button type="button" onClick={()=>window.location.reload()} className="inline-flex items-center gap-2 self-start rounded-xl border border-white/10 px-3 py-2 text-xs text-white"><RefreshCw className="h-3.5 w-3.5"/>Retry</button>}
+      {!loading&&(!conversation||(conversation&&status==='ACTIVE'&&!connected))&&<button type="button" onClick={()=>{setError('');setReloadKey(value=>value+1);}} className="inline-flex items-center gap-2 self-start rounded-xl border border-white/10 px-3 py-2 text-xs text-white"><RefreshCw className="h-3.5 w-3.5"/>{conversation?'Reconnect':'Retry'}</button>}
     </NeoCard>
   </div>;
 }
