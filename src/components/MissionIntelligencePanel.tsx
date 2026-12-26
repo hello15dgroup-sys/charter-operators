@@ -190,6 +190,9 @@ export const MissionIntelligencePanel: React.FC<MissionIntelligencePanelProps> =
                       <CloudSun className="w-3.5 h-3.5 text-amber-300" />
                       {condition}
                     </div>
+                    {typeof summary?.feels_like_minimum_c === 'number' && typeof summary?.feels_like_maximum_c === 'number' && (
+                      <div className="text-[10px] text-[#9E9CB5]">Feels like {summary.feels_like_minimum_c.toFixed(0)}°–{summary.feels_like_maximum_c.toFixed(0)}°C</div>
+                    )}
                     {typeof summary?.maximum_wind_speed_kmh === 'number' && (
                       <div className="text-[10px] text-[#9E9CB5]">Max wind {summary.maximum_wind_speed_kmh.toFixed(0)} km/h</div>
                     )}
