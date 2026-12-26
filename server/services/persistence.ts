@@ -416,7 +416,10 @@ async function syncNormalizedTables(): Promise<void> {
             id: a.id,
             operator_id: a.operator_id,
             aircraft_id: store.aircraft.find((aircraft) => aircraft.uuid === a.aircraft_uuid)?.orm_fleet_aircraft_id || a.aircraft_uuid,
-            authority_type: a.authority_type,
+            authority_type: a.authority_type === 'OWNED' ? 'OWNER'
+              : a.authority_type === 'DRY_LEASE' ? 'LEASE'
+              : a.authority_type === 'ACMI_MANAGED' ? 'MANAGEMENT'
+              : a.authority_type,
             authority_reference: null,
             verification_status: a.status,
             verified_by: null,
