@@ -2276,7 +2276,8 @@ operatorRouter.get('/personnel', (req: AuthenticatedRequest, res) => {
     .filter((p) => p.organisation_id === req.auth!.organisationId)
     .map((p) => ({
       ...p,
-      ...computeCrewCredentialState(p),
+      credential_readiness: 'NOT_ASSESSED',
+      credential_summary: 'Operator-submitted information. 15D Wings™ records these details for flight coordination and does not independently certify crew credentials.',
     }));
   sendSuccess(res, 200, items, req.requestId);
 });
@@ -2307,31 +2308,53 @@ operatorRouter.post('/personnel', (req: AuthenticatedRequest, res) => {
     return;
   }
   const fullName = String(req.body?.full_name || '').trim();
-  const licenceNumber = String(req.body?.licence_number || '').trim();
+  const licenceNumber = String(req.body?.licence_number || '').trim() || null;
   const role = String(req.body?.role || '');
-  const issuingAuthority = String(req.body?.issuing_authority || '').trim();
-  const qualifications = Array.isArray(req.body?.qualifications) ? req.body.qualifications.map((value: unknown) => String(value).trim()).filter(Boolean) : [];
-  const medicalValidUntil = String(req.body?.medical_valid_until || '').trim();
   const allowedRoles = ['PIC_CAPTAIN', 'FIRST_OFFICER', 'DISPATCHER', 'CERTIFYING_ENGINEER', 'CABIN_SAFETY'];
-  if (!fullName || !licenceNumber || !allowedRoles.includes(role) || !issuingAuthority || qualifications.length === 0 || !/^\d{4}-\d{2}-\d{2}$/.test(medicalValidUntil)) {
-    sendError(res, 400, 'INVALID_PERSONNEL_INPUT', 'Full name, licence number, role, issuing authority, qualifications and medical validity date are required.', req.requestId);
+  if (!fullName || fullName.length > 160 || !allowedRoles.includes(role) || (licenceNumber && licenceNumber.length > 100)) {
+    sendError(res, 400, 'INVALID_PERSONNEL_INPUT', 'Enter a crew member name and role. Licence number is optional.', req.requestId);
     return;
   }
+  const now = new Date().toISOString();
   const person = {
     id: `prs_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: auth.organisationId,
     full_name: fullName,
     role: role as 'PIC_CAPTAIN' | 'FIRST_OFFICER' | 'DISPATCHER' | 'CERTIFYING_ENGINEER' | 'CABIN_SAFETY',
     licence_number: licenceNumber,
-    issuing_authority: issuingAuthority,
-    qualifications,
-    medical_valid_until: medicalValidUntil,
+    issuing_authority: null,
+    qualifications: [],
+    medical_valid_until: null,
     status: 'SUBMITTED' as const,
     documents: [],
-    updated_at: new Date().toISOString(),
+    updated_at: now,
   };
   store.personnel.push(person);
-  sendSuccess(res, 201, { ...person, ...computeCrewCredentialState(person) }, req.requestId);
+  try {
+    await persistStoreNow();
+  } catch (error) {
+    store.personnel.pop();
+    sendError(res, 503, 'CREW_SUBMISSION_PERSISTENCE_FAILED', 'Crew details could not be securely recorded. Please retry.', req.requestId);
+    return;
+  }
+  createAuditEvent({
+    request_id: req.requestId || 'req_crew_submission',
+    correlation_id: `CREW-${person.id}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: person.id,
+    event_type: 'OPERATOR_CREW_DETAILS_SUBMITTED',
+    previous_state: 'NOT_RECORDED',
+    resulting_state: 'OPERATOR_SUBMITTED',
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+  sendSuccess(res, 201, {
+    ...person,
+    credential_readiness: 'NOT_ASSESSED',
+    credential_summary: 'Operator-submitted information. Not independently verified by 15D Wings™.',
+  }, req.requestId);
 });
 
 // ============================================================================
