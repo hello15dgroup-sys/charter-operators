@@ -6,9 +6,6 @@
 SUPABASE_SERVICE_ROLE_KEY=""
 GEMINI_API_KEY=""
 
-# Optional non-secret: point only to an independently operated HTTPS Open-Meteo instance.
-# Leave empty for NOAA METAR/TAF-only screening.
-OPEN_METEO_BASE_URL=""
 GAS_MAIL_WEBHOOK_URL=""
 OCC_SESSION_SECRET=""
 OCC_FILE_SIGNING_SECRET=""

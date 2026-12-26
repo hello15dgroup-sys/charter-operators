@@ -7,6 +7,7 @@ import { store } from '../server/store.ts';
 import { getSupabaseAdmin } from '../server/services/supabase.ts';
 import { verifySessionToken, ROLE_PERMISSIONS } from '../server/auth.ts';
 import { assessMissionIntelligence } from '../server/services/missionIntelligence.ts';
+import { setWeatherIntelligenceBinding } from '../server/services/missionIntelligence.ts';
 import { dispatchMtlegNotificationOutbox } from '../server/services/mtlegOutbox.ts';
 import type { CloudflareExecutionContext, OccWorkerEnv } from './types.ts';
 
@@ -40,7 +41,6 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'OCC_SEED_DEMO',
     'SUPABASE_SERVICE_ROLE_KEY',
     'GEMINI_API_KEY',
-    'OPEN_METEO_BASE_URL',
     'GAS_MAIL_WEBHOOK_URL',
     'GAS_WEBHOOK_URL',
     'MAIL_GAS_URL',
@@ -236,6 +236,7 @@ export default {
     void ctx;
     syncBindingsToProcessEnv(env);
     setDocumentIntelligenceBinding(env.DOCUMENT_INTELLIGENCE);
+    setWeatherIntelligenceBinding(env.WEATHER_INTELLIGENCE);
     if ((env as unknown as { NODE_ENV?: string }).NODE_ENV !== 'production') {
       console.info('[15D OCC] Mission Intelligence scheduler skipped outside production.');
       return;
@@ -333,6 +334,7 @@ export default {
   ): Promise<Response> {
     syncBindingsToProcessEnv(env);
     setDocumentIntelligenceBinding(env.DOCUMENT_INTELLIGENCE);
+    setWeatherIntelligenceBinding(env.WEATHER_INTELLIGENCE);
     latestExecutionContext = ctx;
 
     const url = new URL(request.url);

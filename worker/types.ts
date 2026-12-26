@@ -16,6 +16,8 @@ export interface OccWorkerEnv {
   ASSETS: CloudflareAssetsBinding;
   /** Shared internal communications Worker service binding. */
   COMMS_SERVICE: CloudflareServiceBinding;
+  /** Private central weather intelligence Worker service binding. */
+  WEATHER_INTELLIGENCE?: CloudflareServiceBinding;
   /** Shared HMAC key used only for trusted internal room provisioning. */
   COMMS_OCC_PROVISIONING_SECRET?: string;
   /** Must match the "occ" key in 15d-comms COMMS_ISSUER_KEYS. */
@@ -46,8 +48,6 @@ export interface OccWorkerEnv {
   AIRFIELD_WORKER_URL?: string;
   ALLOW_SANDBOX_MODE?: string;
   OCC_SEED_DEMO?: string;
-  /** Optional self-hosted Open-Meteo endpoint; leave unset for NOAA-only weather screening. */
-  OPEN_METEO_BASE_URL?: string;
 
   // Encrypted Cloudflare Secrets declared under [secrets] / wrangler secret put
   SUPABASE_SERVICE_ROLE_KEY?: string;

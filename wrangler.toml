@@ -33,6 +33,10 @@ service = "document-api"
 binding = "COMMS_SERVICE"
 service = "15d-comms"
 
+[[services]]
+binding = "WEATHER_INTELLIGENCE"
+service = "15d-weather-intelligence"
+
 [triggers]
 crons = ["*/15 * * * *"]
 
@@ -56,11 +60,9 @@ GAS_MAIL_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxY9oQOJRkcKYVzq
 AIRFIELD_WORKER_URL = ""
 ALLOW_SANDBOX_MODE = "false"
 OCC_SEED_DEMO = "false"
-OPEN_METEO_BASE_URL = ""
 
 [previews.vars]
 NODE_ENV = "preview"
-OPEN_METEO_BASE_URL = ""
 APP_URL = "https://preview.invalid"
 MTLEG_PUBLIC_URL = ""
 MTLEG_VAT_RATE = ""
