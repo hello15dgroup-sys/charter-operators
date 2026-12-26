@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import multer from 'multer';
+import type { NextFunction, Request } from 'express';
 import { Router, type Response } from 'express';
 import {
   hashPassword,
@@ -2269,6 +2271,150 @@ operatorRouter.post(
   handleOptionalSingleFileUpload,
   maintenanceRecordHandler,
 );
+
+
+const aircraftShowcaseUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024, files: 1 },
+});
+
+function handleAircraftShowcaseUpload(req: Request, res: Response, next: NextFunction) {
+  aircraftShowcaseUpload.single('file')(req, res, (error: unknown) => {
+    if (error instanceof multer.MulterError) {
+      const authReq = req as AuthenticatedRequest;
+      const tooLarge = error.code === 'LIMIT_FILE_SIZE';
+      sendError(res, tooLarge ? 413 : 400, tooLarge ? 'AIRCRAFT_MEDIA_TOO_LARGE' : 'AIRCRAFT_MEDIA_UPLOAD_ERROR',
+        tooLarge ? 'Aircraft media is limited to 50 MB per file.' : 'The aircraft media upload could not be processed.',
+        authReq.requestId);
+      return;
+    }
+    if (error) {
+      sendError(res, 400, 'AIRCRAFT_MEDIA_UPLOAD_ERROR', 'The aircraft media upload could not be processed.',
+        (req as AuthenticatedRequest).requestId);
+      return;
+    }
+    next();
+  });
+}
+
+function isAircraftMediaMagicValid(buffer: Buffer, mime: string): boolean {
+  if (mime === 'image/jpeg') return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  if (mime === 'image/png') return buffer.subarray(0, 8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]));
+  if (mime === 'image/webp') return buffer.length >= 12 && buffer.toString('ascii',0,4) === 'RIFF' && buffer.toString('ascii',8,12) === 'WEBP';
+  if (mime === 'image/heic' || mime === 'image/heif') return buffer.length >= 12 && buffer.toString('ascii',4,8) === 'ftyp';
+  if (mime === 'application/pdf') return buffer.subarray(0,5).toString('ascii') === '%PDF-';
+  if (mime === 'video/mp4' || mime === 'video/quicktime') return buffer.length >= 12 && buffer.toString('ascii',4,8) === 'ftyp';
+  if (mime === 'video/webm') return buffer.length >= 4 && buffer.subarray(0,4).equals(Buffer.from([0x1a,0x45,0xdf,0xa3]));
+  return false;
+}
+
+const AIRCRAFT_MEDIA_ROLES = new Set([
+  'EXTERIOR_IMAGE','CABIN_IMAGE','CABIN_360_IMAGE','CABIN_360_VIDEO','SPECIFICATION_PDF',
+]);
+const AIRCRAFT_MEDIA_MIMES = new Set([
+  'image/jpeg','image/png','image/webp','image/heic','image/heif',
+  'application/pdf','video/mp4','video/quicktime','video/webm',
+]);
+
+operatorRouter.get('/fleet/aircraft/:id/media', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'MANAGE_FLEET')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot manage aircraft showcase media.', req.requestId);
+    return;
+  }
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'AIRCRAFT_MEDIA_UNAVAILABLE', 'Aircraft media service is unavailable.', req.requestId); return; }
+  const { data: aircraft, error: aircraftError } = await client.from('aircraft')
+    .select('id,uuid').eq('id', req.params.id).eq('organisation_id', auth.organisationId).maybeSingle();
+  if (aircraftError || !aircraft) { sendError(res, 404, 'AIRCRAFT_NOT_FOUND', 'Aircraft was not found in your operator fleet.', req.requestId); return; }
+  const { data, error } = await client.from('operator_aircraft_media')
+    .select('id,media_type,mime_type,file_name,file_size_bytes,review_status,created_at,title,caption,display_order,metadata,external_url,storage_bucket,storage_path')
+    .eq('organisation_id', auth.organisationId).eq('aircraft_id', aircraft.id)
+    .order('display_order', { ascending: true }).order('created_at', { ascending: false });
+  if (error) { sendError(res, 503, 'AIRCRAFT_MEDIA_LOOKUP_FAILED', 'Aircraft media could not be loaded.', req.requestId); return; }
+  const items = await Promise.all((data || []).map(async (item: any) => {
+    if (!item.storage_path) return { ...item, signed_url: null };
+    const { data: signed } = await client.storage.from(item.storage_bucket).createSignedUrl(item.storage_path, 900);
+    return { ...item, signed_url: signed?.signedUrl || null };
+  }));
+  sendSuccess(res, 200, { aircraft_uuid: aircraft.uuid, items }, req.requestId);
+});
+
+operatorRouter.post('/fleet/aircraft/:id/media', handleAircraftShowcaseUpload, async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'MANAGE_FLEET')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot upload aircraft showcase media.', req.requestId);
+    return;
+  }
+  const file = req.file;
+  if (!file?.buffer?.length) { sendError(res, 400, 'AIRCRAFT_MEDIA_FILE_REQUIRED', 'Select an aircraft image, PDF or 360-degree media file.', req.requestId); return; }
+  const mime = String(file.mimetype || '').toLowerCase();
+  const role = String(req.body?.media_role || '').trim().toUpperCase();
+  if (!AIRCRAFT_MEDIA_ROLES.has(role) || !AIRCRAFT_MEDIA_MIMES.has(mime) || !isAircraftMediaMagicValid(file.buffer, mime)) {
+    sendError(res, 415, 'AIRCRAFT_MEDIA_FORMAT_INVALID', 'File type or file contents do not match the selected aircraft media category.', req.requestId);
+    return;
+  }
+  const roleMimeValid =
+    (role === 'SPECIFICATION_PDF' && mime === 'application/pdf') ||
+    (role === 'CABIN_360_VIDEO' && mime.startsWith('video/')) ||
+    (role !== 'SPECIFICATION_PDF' && role !== 'CABIN_360_VIDEO' && mime.startsWith('image/'));
+  if (!roleMimeValid) { sendError(res, 415, 'AIRCRAFT_MEDIA_ROLE_MISMATCH', 'Choose a file format that matches the selected media category.', req.requestId); return; }
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'AIRCRAFT_MEDIA_UNAVAILABLE', 'Aircraft media service is unavailable.', req.requestId); return; }
+  const { data: aircraft, error: aircraftError } = await client.from('aircraft')
+    .select('id,uuid').eq('id', req.params.id).eq('organisation_id', auth.organisationId).maybeSingle();
+  if (aircraftError || !aircraft) { sendError(res, 404, 'AIRCRAFT_NOT_FOUND', 'Aircraft was not found in your operator fleet.', req.requestId); return; }
+  const safeName = String(file.originalname || 'aircraft-media').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100);
+  const storagePath = `${auth.organisationId}/${aircraft.uuid}/${crypto.randomUUID()}-${safeName}`;
+  const bucket = 'occ-aircraft-media';
+  const { error: storageError } = await client.storage.from(bucket).upload(storagePath, file.buffer, { contentType: mime, upsert: false });
+  if (storageError) { sendError(res, 502, 'AIRCRAFT_MEDIA_STORAGE_FAILED', 'Aircraft media could not be stored securely.', req.requestId); return; }
+  const mediaType = mime === 'application/pdf' ? 'PDF' : mime.startsWith('video/') ? 'VIDEO' : 'IMAGE';
+  const title = String(req.body?.title || '').trim().slice(0, 120) || null;
+  const caption = String(req.body?.caption || '').trim().slice(0, 500) || null;
+  const { data: media, error: insertError } = await client.from('operator_aircraft_media').insert({
+    organisation_id: auth.organisationId, aircraft_id: aircraft.id, aircraft_uuid: aircraft.uuid,
+    media_type: mediaType, storage_bucket: bucket, storage_path: storagePath, mime_type: mime,
+    file_name: safeName, file_size_bytes: file.size,
+    content_sha256: crypto.createHash('sha256').update(file.buffer).digest('hex'),
+    review_status: 'SUBMITTED', created_by: auth.userId, title, caption,
+    display_order: Number.isFinite(Number(req.body?.display_order)) ? Math.max(0, Math.min(999, Number(req.body.display_order))) : 0,
+    metadata: { media_role: role, submitted_by: auth.userId, declaration: 'OPERATOR_SUBMITTED_NOT_INDEPENDENTLY_CERTIFIED' },
+  }).select('id,media_type,mime_type,file_name,file_size_bytes,review_status,created_at,title,caption,display_order,metadata').single();
+  if (insertError || !media) {
+    await client.storage.from(bucket).remove([storagePath]);
+    sendError(res, 503, 'AIRCRAFT_MEDIA_RECORD_FAILED', 'The aircraft media record could not be saved.', req.requestId);
+    return;
+  }
+  const { data: signed } = await client.storage.from(bucket).createSignedUrl(storagePath, 900);
+  sendSuccess(res, 201, { media: { ...media, signed_url: signed?.signedUrl || null } }, req.requestId);
+});
+
+operatorRouter.post('/fleet/aircraft/:id/media/tour', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'MANAGE_FLEET')) { sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot manage aircraft showcase media.', req.requestId); return; }
+  let parsed: URL;
+  try { parsed = new URL(String(req.body?.external_url || '').trim()); } catch { sendError(res, 400, 'VIRTUAL_TOUR_URL_INVALID', 'Enter a valid HTTPS virtual-tour URL.', req.requestId); return; }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) { sendError(res, 400, 'VIRTUAL_TOUR_URL_INVALID', 'Virtual tours must use a public HTTPS URL without embedded credentials.', req.requestId); return; }
+  const client = getSupabaseAdmin();
+  if (!client) { sendError(res, 503, 'AIRCRAFT_MEDIA_UNAVAILABLE', 'Aircraft media service is unavailable.', req.requestId); return; }
+  const { data: aircraft, error: aircraftError } = await client.from('aircraft')
+    .select('id,uuid').eq('id', req.params.id).eq('organisation_id', auth.organisationId).maybeSingle();
+  if (aircraftError || !aircraft) { sendError(res, 404, 'AIRCRAFT_NOT_FOUND', 'Aircraft was not found in your operator fleet.', req.requestId); return; }
+  const url = parsed.toString();
+  const { data: media, error } = await client.from('operator_aircraft_media').insert({
+    organisation_id: auth.organisationId, aircraft_id: aircraft.id, aircraft_uuid: aircraft.uuid,
+    media_type: 'VIRTUAL_TOUR', storage_bucket: 'occ-aircraft-media', storage_path: null,
+    external_url: url, mime_type: 'text/uri-list', file_name: parsed.hostname,
+    file_size_bytes: 1, content_sha256: crypto.createHash('sha256').update(url).digest('hex'),
+    review_status: 'SUBMITTED', created_by: auth.userId, title: String(req.body?.title || 'Virtual cabin tour').slice(0,120),
+    caption: String(req.body?.caption || '').slice(0,500) || null,
+    metadata: { media_role: 'VIRTUAL_TOUR_URL', submitted_by: auth.userId, declaration: 'OPERATOR_SUBMITTED_NOT_INDEPENDENTLY_CERTIFIED' },
+  }).select('id,media_type,file_name,review_status,created_at,title,caption,metadata,external_url').single();
+  if (error || !media) { sendError(res, 503, 'AIRCRAFT_MEDIA_RECORD_FAILED', 'The virtual-tour link could not be saved.', req.requestId); return; }
+  sendSuccess(res, 201, { media }, req.requestId);
+});
+
 
 // Personnel (§5.5)
 operatorRouter.get('/personnel', (req: AuthenticatedRequest, res) => {
