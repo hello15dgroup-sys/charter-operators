@@ -2319,6 +2319,7 @@ operatorRouter.post('/personnel', async (req: AuthenticatedRequest, res) => {
   const person = {
     id: `prs_${crypto.randomUUID().slice(0, 6)}`,
     organisation_id: auth.organisationId,
+    submitted_by: auth.userId,
     full_name: fullName,
     role: role as 'PIC_CAPTAIN' | 'FIRST_OFFICER' | 'DISPATCHER' | 'CERTIFYING_ENGINEER' | 'CABIN_SAFETY',
     licence_number: licenceNumber,
