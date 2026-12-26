@@ -362,6 +362,17 @@ export interface OperatingBase {
   updated_at: string;
 }
 
+export interface AircraftModelLookupItem {
+  manufacturer: string;
+  model: string;
+  catalog_category: string | null;
+  catalog_type: string | null;
+  aircraft_category: string;
+  max_passengers: number | null;
+  range_nm: number | null;
+  cruise_speed_ktas: number | null;
+}
+
 export interface AircraftRecord {
   id: string;
   uuid?: string;
