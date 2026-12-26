@@ -58,9 +58,7 @@ interface FleetViewProps {
   onRegisterPersonnel: (payload: {
     full_name: string;
     role: string;
-    licence_number: string;
-    issuing_authority: string;
-    qualifications: string[];
+    licence_number?: string | null;
   }) => Promise<void>;
   onUploadCrewDocFile: (personnelId: string, formData: FormData) => Promise<unknown>;
   onPreviewSignedFile: (signedPath: string, fileName: string) => void;
@@ -165,9 +163,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
   // Personnel & Crew Credential upload state
   const [showNewPersonnel, setShowNewPersonnel] = useState(false);
-  const [crewName, setCrewName] = useState('Capt. Musa Abdullahi');
+  const [crewName, setCrewName] = useState('');
   const [crewRole, setCrewRole] = useState('PIC_CAPTAIN');
-  const [crewLicence, setCrewLicence] = useState('NCAA-ATPL-55120');
+  const [crewLicence, setCrewLicence] = useState('');
 
   const [crewUploadId, setCrewUploadId] = useState<string | null>(null);
   const [crewDocType, setCrewDocType] = useState('PILOT_LICENCE');
@@ -899,48 +897,28 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
           {showNewPersonnel && (
             <NeoInset className="space-y-2.5">
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  value={crewName}
-                  onChange={(e) => setCrewName(e.target.value)}
-                  placeholder="Full name"
-                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-                />
-                <select
-                  value={crewRole}
-                  onChange={(e) => setCrewRole(e.target.value)}
-                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-                >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input value={crewName} onChange={(e) => setCrewName(e.target.value)} placeholder="Full name" className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white" />
+                <select value={crewRole} onChange={(e) => setCrewRole(e.target.value)} className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
                   <option value="PIC_CAPTAIN">Captain (Pilot in Command)</option>
                   <option value="FIRST_OFFICER">First Officer</option>
                   <option value="DISPATCHER">Flight Dispatcher</option>
                   <option value="CERTIFYING_ENGINEER">Certifying Engineer</option>
+                  <option value="CABIN_SAFETY">Cabin Safety</option>
                 </select>
               </div>
-              <div className="flex gap-2">
-                <input
-                  value={crewLicence}
-                  onChange={(e) => setCrewLicence(e.target.value)}
-                  placeholder="Licence number"
-                  className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular flex-1"
-                />
-                <LiquidGlassButton
-                  mode="blue"
-                  size="xs"
-                  onClick={async () => {
-                    await onRegisterPersonnel({
-                      full_name: crewName,
-                      role: crewRole,
-                      licence_number: crewLicence,
-                      issuing_authority: 'NCAA',
-                      qualifications: ['Type Rated'],
-                    });
-                    setShowNewPersonnel(false);
-                  }}
-                >
-                  Save crew
+              <div className="flex flex-wrap gap-2">
+                <input value={crewLicence} onChange={(e) => setCrewLicence(e.target.value)} placeholder="Licence number (optional)" className="bg-[#09090D] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono-tabular flex-1" />
+                <LiquidGlassButton mode="blue" size="xs" disabled={!crewName.trim()} onClick={async () => {
+                  await onRegisterPersonnel({ full_name: crewName.trim(), role: crewRole, licence_number: crewLicence.trim() || null });
+                  setCrewName('');
+                  setCrewLicence('');
+                  setShowNewPersonnel(false);
+                }}>
+                  Save crew details
                 </LiquidGlassButton>
               </div>
+              <p className="text-[10px] text-[#9E9CB5]">These details are submitted by the operator for flight coordination. 15D Wings™ records the submission and timestamp; it does not independently certify crew credentials.</p>
             </NeoInset>
           )}
 
@@ -948,179 +926,18 @@ export const FleetView: React.FC<FleetViewProps> = ({
             {personnel.length === 0 ? (
               <NeoInset className="text-xs text-[#9E9CB5]">No crew records added yet.</NeoInset>
             ) : (
-              personnel.map((p) => {
-                const crewDocs = p.crew_documents || [];
-                return (
-                  <NeoInset key={p.id} className="space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <div className="text-xs text-white font-medium">{p.full_name}</div>
-                        <div className="font-mono-tabular text-[11px] text-[#9E9CB5] mt-0.5">
-                          {p.licence_number} · {p.qualifications.join(', ')}
-                        </div>
-                        {p.credential_summary && (
-                          <div className="text-[11px] text-[#B4B2C8] mt-0.5">
-                            {p.credential_summary}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <AuthoritativeStateText
-                          label="Crew readiness"
-                          status={p.credential_readiness || p.status}
-                        />
-                        <LiquidGlassButton
-                          mode={canManagePersonnel ? 'blue' : 'locked'}
-                          size="xs"
-                          disabled={!canManagePersonnel}
-                          onClick={() => {
-                            setCrewUploadId(crewUploadId === p.id ? null : p.id);
-                            setCrewDocNum(p.licence_number);
-                            setCrewDocFile(null);
-                            setCrewDocError(null);
-                          }}
-                        >
-                          <FileUp className="w-3 h-3" />
-                          <span>Upload credential</span>
-                        </LiquidGlassButton>
-                      </div>
-                    </div>
-
-                    {crewUploadId === p.id && (
-                      <div className="pt-2.5 border-t border-white/10 space-y-2">
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <select
-                            value={crewDocType}
-                            onChange={(e) => setCrewDocType(e.target.value)}
-                            className="bg-[#09090D] border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                          >
-                            <option value="PILOT_LICENCE">Pilot Licence (ATPL / CPL)</option>
-                            <option value="MEDICAL_CERTIFICATE">Class 1 Aviation Medical</option>
-                            <option value="TYPE_RATING_ENDORSEMENT">Type Rating &amp; Proficiency</option>
-                            <option value="ENGINEER_LICENCE">Maintenance Engineer Licence</option>
-                          </select>
-                          <input
-                            value={crewDocNum}
-                            onChange={(e) => setCrewDocNum(e.target.value)}
-                            placeholder="Licence / medical no."
-                            className="bg-[#09090D] border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white font-mono-tabular"
-                          />
-                          <input
-                            type="date"
-                            value={crewDocExpiry}
-                            onChange={(e) => setCrewDocExpiry(e.target.value)}
-                            className="bg-[#09090D] border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                          />
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <label className="flex-1 bg-[#09090D] border border-dashed border-white/20 rounded-xl px-3 py-1.5 text-xs text-[#B4B2C8] cursor-pointer hover:border-sky-400/50 flex items-center justify-between gap-2">
-                            <span className="truncate">
-                              {crewDocFile
-                                ? `${crewDocFile.name} (${formatFileSize(crewDocFile.size)})`
-                                : 'Choose PDF or image (max 20 MB)...'}
-                            </span>
-                            <FileUp className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                            <input
-                              type="file"
-                              accept=".pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
-                              className="hidden"
-                              onChange={(e) => {
-                                const f = e.target.files?.[0] || null;
-                                setCrewDocFile(f);
-                                setCrewDocError(f ? validateDocumentFileSelection(f) : null);
-                              }}
-                            />
-                          </label>
-                          <LiquidGlassButton
-                            mode="blue"
-                            size="xs"
-                            disabled={uploadingCrewDoc || !crewDocFile || Boolean(crewDocError)}
-                            onClick={async () => {
-                              const msg = validateDocumentFileSelection(crewDocFile);
-                              if (msg || !crewDocFile) {
-                                setCrewDocError(msg || 'Please choose a file.');
-                                return;
-                              }
-                              setUploadingCrewDoc(true);
-                              try {
-                                const fd = new FormData();
-                                fd.append('file', crewDocFile);
-                                fd.append('declared_doc_type', crewDocType);
-                                fd.append('title', `${humanizeDocumentType(crewDocType)} — ${p.full_name}`);
-                                fd.append('document_number', crewDocNum);
-                                fd.append('expires_at', crewDocExpiry);
-                                fd.append('issuing_authority', p.issuing_authority);
-                                await onUploadCrewDocFile(p.id, fd);
-                                setCrewUploadId(null);
-                                setCrewDocFile(null);
-                              } finally {
-                                setUploadingCrewDoc(false);
-                              }
-                            }}
-                          >
-                            {uploadingCrewDoc ? (
-                              <>
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                                <span>Reading...</span>
-                              </>
-                            ) : (
-                              <span>Submit credential</span>
-                            )}
-                          </LiquidGlassButton>
-                        </div>
-                        {crewDocError && <div className="text-xs text-rose-300">{crewDocError}</div>}
-                      </div>
-                    )}
-
-                    {crewDocs.length > 0 && (
-                      <div className="pt-2 border-t border-white/5 space-y-2">
-                        {crewDocs.map((cd) => {
-                          const canApproveCrewDoc = [
-                            'VALIDATION_PASSED',
-                            'REVIEW_REQUIRED',
-                            'SUBMITTED',
-                            'UNDER_REVIEW',
-                          ].includes(cd.status);
-                          return (
-                            <div
-                              key={cd.id}
-                              className="rounded-xl bg-black/30 border border-white/5 p-2 space-y-1.5"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                                <span className="text-slate-200">
-                                  {cd.title} · <span className="font-mono-tabular">{cd.document_number}</span> (Valid until {cd.expires_at})
-                                </span>
-                                <div className="flex items-center gap-2">
-                                  <AuthoritativeStateText status={cd.status} />
-                                  {canApproveCrewDoc && (
-                                    <LiquidGlassButton
-                                      mode="emerald"
-                                      size="xs"
-                                      onClick={() =>
-                                        onSimulateDeskWebhook('AVIATION_DESK_APPROVE_CREW_DOCUMENT', cd.id)
-                                      }
-                                    >
-                                      Simulate Approval
-                                    </LiquidGlassButton>
-                                  )}
-                                </div>
-                              </div>
-                              {cd.latest_intelligence && (
-                                <DocumentIntelligenceCard
-                                  intelligence={cd.latest_intelligence}
-                                  fileName={cd.versions[cd.versions.length - 1]?.file_name}
-                                  onPreviewFile={onPreviewSignedFile}
-                                />
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </NeoInset>
-                );
-              })
+              personnel.map((p) => (
+                <NeoInset key={p.id} className="space-y-1.5">
+                  <div className="text-xs text-white font-medium">{p.full_name}</div>
+                  <div className="text-[11px] text-[#9E9CB5]">
+                    {String(p.role).replace(/_/g, ' ')}
+                    {p.licence_number ? ` · Licence no. ${p.licence_number}` : ' · Licence number not supplied'}
+                  </div>
+                  <div className="text-[10px] text-[#9E9CB5]">Operator-submitted information · Recorded {p.updated_at ? new Date(p.updated_at).toLocaleString() : 'at submission'}</div>
+                </NeoInset>
+              ))
             )}
+          </div>
           </div>
         </NeoCard>
       </div>
