@@ -613,7 +613,7 @@ export interface PersonnelRecord {
   qualifications: string[];
   medical_valid_until: string | null;
   status: 'SUBMITTED' | 'VERIFIED' | 'EXPIRED' | 'SUSPENDED';
-  credential_readiness?: 'READY' | 'PENDING_REVIEW' | 'ACTION_REQUIRED';
+  credential_readiness?: 'READY' | 'PENDING_REVIEW' | 'ACTION_REQUIRED' | 'NOT_ASSESSED';
   credential_summary?: string;
   crew_documents?: CrewDocument[];
   documents: string[];
