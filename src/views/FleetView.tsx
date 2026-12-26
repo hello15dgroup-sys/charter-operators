@@ -351,7 +351,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
               <p className="text-[10px] text-[#9E9CB5]">Aircraft specifications come from the master catalogue. Year, serial number, registration, seat configuration and ownership are supplied by your operator.</p>
               <LiquidGlassButton
                 mode="blue"
-                disabled={!selectedModel || !reg.trim() || !manufacturingYear || !serialNumber.trim() || !passengerCapacity || !homeBaseId || Number(passengerCapacity) < 1 || (selectedModel?.max_passengers != null && Number(passengerCapacity) > selectedModel.max_passengers)}
+                disabled={!selectedModel || selectedModel.max_passengers == null || !reg.trim() || !manufacturingYear || !serialNumber.trim() || !passengerCapacity || !homeBaseId || Number(passengerCapacity) < 1 || Number(passengerCapacity) > selectedModel.max_passengers}
                 onClick={async () => {
                   setAircraftSaveError(null);
                   const base = bases.find((item) => item.data.id === homeBaseId)?.data;
