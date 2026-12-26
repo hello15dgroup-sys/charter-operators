@@ -191,6 +191,7 @@ async function getWeatherIntelligencePoint(
       maximum_wind_speed_kmh: targetForecast?.max_wind_speed_kmh ?? null,
       maximum_wind_gust_kmh: targetForecast?.max_wind_gust_kmh ?? null,
       maximum_thunderstorm_probability_pct: targetForecast?.max_thunderstorm_probability_pct ?? null,
+      condition: targetForecast?.condition_text ?? null,
       forecast_days_for_target_date: targetForecast ? 1 : 0,
     };
     return {
