@@ -1,6 +1,6 @@
--- 15D Wings OCC: aircraft showcase media and operator-submitted crew records.
--- This migration extends the existing private OCC aircraft media bucket and
--- preserves submitted crew details as operator declarations, not platform verification.
+-- 15D Wings OCC aircraft showcase media and operator-submitted crew records.
+-- Extend the existing media table created by occ_operator_fleet_media_and_orm_quote_sync.
+-- The authoritative aircraft UUID is stored as text in public.aircraft.uuid.
 
 alter table public.operator_personnel
   alter column licence_number drop not null,
@@ -11,40 +11,52 @@ alter table public.operator_personnel
   alter column issuing_authority set default '',
   alter column medical_valid_until drop default;
 
-create table if not exists public.operator_aircraft_media (
-  id uuid primary key default gen_random_uuid(),
-  aircraft_uuid uuid not null,
-  organisation_id text not null references public.organisations(id) on delete restrict,
-  media_kind text not null check (media_kind in ('EXTERIOR_IMAGE','CABIN_IMAGE','SPECIFICATION_PDF','CABIN_360_IMAGE','CABIN_360_VIDEO','VIRTUAL_TOUR_URL')),
-  storage_path text,
-  external_url text,
-  title text,
-  caption text,
-  mime_type text,
-  file_size_bytes bigint,
-  display_order integer not null default 0,
-  client_visible boolean not null default false,
-  submitted_by text not null,
-  submitted_at timestamptz not null default now(),
-  metadata jsonb not null default '{}'::jsonb,
-  constraint operator_aircraft_media_location_check check (
+alter table public.operator_aircraft_media
+  add column if not exists title text,
+  add column if not exists caption text,
+  add column if not exists display_order integer not null default 0,
+  add column if not exists metadata jsonb not null default '{}'::jsonb,
+  add column if not exists external_url text;
+
+-- Existing ownership trigger validates aircraft_id + aircraft_uuid + organisation_id.
+-- Preserve it and the existing review lifecycle; client delivery is APPROVED-only.
+alter table public.operator_aircraft_media
+  alter column storage_path drop not null;
+
+alter table public.operator_aircraft_media
+  drop constraint if exists operator_aircraft_media_media_type_check;
+alter table public.operator_aircraft_media
+  add constraint operator_aircraft_media_media_type_check
+  check (media_type = any (array['IMAGE'::text,'VIDEO'::text,'VIRTUAL_TOUR'::text,'PDF'::text]));
+
+alter table public.operator_aircraft_media
+  drop constraint if exists operator_aircraft_media_location_check;
+alter table public.operator_aircraft_media
+  add constraint operator_aircraft_media_location_check
+  check (
     (storage_path is not null and external_url is null)
     or (storage_path is null and external_url is not null)
-  )
-);
+  );
 
-create index if not exists operator_aircraft_media_aircraft_idx
-  on public.operator_aircraft_media (aircraft_uuid, client_visible, display_order);
-
-create index if not exists operator_aircraft_media_org_idx
-  on public.operator_aircraft_media (organisation_id, submitted_at desc);
+create index if not exists operator_aircraft_media_client_gallery_idx
+  on public.operator_aircraft_media (aircraft_uuid, review_status, display_order, created_at desc);
 
 alter table public.operator_aircraft_media enable row level security;
 revoke all on public.operator_aircraft_media from anon, authenticated;
 grant select, insert, update, delete on public.operator_aircraft_media to service_role;
 
--- Immutable event snapshots: every crew insert/update is retained with the
--- server-side transaction timestamp and actor supplied by the authenticated API.
+-- Keep aircraft media private. Preserve the current 50 MB storage ceiling.
+update storage.buckets
+set allowed_mime_types = array[
+  'image/jpeg','image/png','image/webp','image/heic','image/heif',
+  'application/pdf','video/mp4','video/quicktime','video/webm'
+],
+file_size_limit = 52428800,
+public = false
+where id = 'occ-aircraft-media';
+
+-- Append-only snapshots of operator-declared crew details. A timestamp proves
+-- when the declaration was recorded, not the truth or regulatory validity.
 create table if not exists public.operator_personnel_submission_events (
   id uuid primary key default gen_random_uuid(),
   personnel_id text not null,
@@ -66,7 +78,7 @@ create or replace function public.capture_operator_personnel_submission()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 begin
   insert into public.operator_personnel_submission_events (
@@ -81,6 +93,8 @@ begin
   return new;
 end;
 $$;
+revoke all on function public.capture_operator_personnel_submission() from public, anon, authenticated;
+grant execute on function public.capture_operator_personnel_submission() to service_role;
 
 drop trigger if exists operator_personnel_submission_audit on public.operator_personnel;
 create trigger operator_personnel_submission_audit
@@ -90,24 +104,16 @@ create trigger operator_personnel_submission_audit
 create or replace function public.prevent_operator_personnel_event_mutation()
 returns trigger
 language plpgsql
+set search_path = pg_catalog, public
 as $$
 begin
   raise exception 'OPERATOR_PERSONNEL_SUBMISSION_EVENTS_ARE_APPEND_ONLY';
 end;
 $$;
+revoke all on function public.prevent_operator_personnel_event_mutation() from public, anon, authenticated;
+grant execute on function public.prevent_operator_personnel_event_mutation() to service_role;
 
 drop trigger if exists operator_personnel_submission_events_immutable on public.operator_personnel_submission_events;
 create trigger operator_personnel_submission_events_immutable
   before update or delete on public.operator_personnel_submission_events
   for each row execute function public.prevent_operator_personnel_event_mutation();
-
--- Existing bucket remains private. PDF and 360-degree media formats are added;
--- the client must use the authenticated media-delivery endpoint or short-lived
--- signed URLs rather than public object URLs.
-update storage.buckets
-set allowed_mime_types = array[
-  'image/jpeg','image/png','image/webp','image/heic','image/heif',
-  'application/pdf','video/mp4','video/quicktime','video/webm'
-],
-file_size_limit = 262144000
-where id = 'occ-aircraft-media';
