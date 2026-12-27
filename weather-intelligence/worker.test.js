@@ -70,14 +70,15 @@ test('AviationWeather.gov METAR keeps the main weather response usable without G
   assert.match(general.forecast_limitation, /not a multi-day forecast/);
 });
 
-test('Google data remains preferred when configured while METAR remains available separately', () => {
+test('METAR remains primary while Google forecasts stay supplementary', () => {
   const googleCurrent = { temperature_c: 29, condition: 'Cloudy' };
   const general = buildGeneralWeather(
     { current: googleCurrent, hourly: [], daily: [{ date: '2026-12-27' }], time_zone: 'Africa/Lagos' },
     { metar: [{ temp: 27, obsTime: 1798362000 }] },
   );
-  assert.equal(general.current, googleCurrent);
-  assert.equal(general.current_provider, 'GOOGLE_WEATHER_API');
+  assert.equal(general.current_provider, 'AVIATIONWEATHER_GOV_METAR');
+  assert.equal(general.current.temperature_c, 27);
+  assert.equal(general.daily.length, 1);
   assert.equal(general.status, 'AVAILABLE');
 });
 
@@ -115,4 +116,15 @@ test('point endpoint returns METAR current weather without a Google API key', as
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('Google current conditions remain a fallback when no METAR is available', () => {
+  const googleCurrent = { temperature_c: 29, condition: 'Cloudy' };
+  const general = buildGeneralWeather(
+    { current: googleCurrent, hourly: [], daily: [], time_zone: 'Africa/Lagos' },
+    { status: 'UNAVAILABLE', metar: [], taf: [] },
+  );
+  assert.equal(general.current, googleCurrent);
+  assert.equal(general.current_provider, 'GOOGLE_WEATHER_API');
+  assert.equal(general.status, 'PARTIAL');
 });
