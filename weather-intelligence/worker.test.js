@@ -1,150 +1,130 @@
-import { describe, expect, test, afterEach } from 'bun:test';
-import weatherWorker from './worker.js';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker, { normaliseWeather, normaliseDaily, normaliseMetar, buildGeneralWeather } from './worker.js';
 
-const originalFetch = globalThis.fetch;
-
-afterEach(() => {
-  globalThis.fetch = originalFetch;
+test('negative current temperature remains FREEZING while clear sky remains SUNNY', () => {
+  const current = normaliseWeather({
+    currentTime: '2026-12-27T08:00:00Z',
+    weatherCondition: { type: 'CLEAR', description: { text: 'Sunny' } },
+    temperature: { degrees: -4, unit: 'CELSIUS' },
+    feelsLikeTemperature: { degrees: -7, unit: 'CELSIUS' },
+  }, true);
+  assert.equal(current.temperature_c, -4);
+  assert.equal(current.thermal.category, 'FREEZING');
+  assert.equal(current.condition_icon, 'sun');
+  assert.equal(current.feels_like_c, -7);
+  assert.equal(current.feels_like_thermal.category, 'FREEZING');
 });
 
-describe('15D central weather intelligence Worker', () => {
-  test('normalises AviationWeather.gov station products and Google daily weather', async () => {
-    globalThis.fetch = async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname.endsWith('/metar')) {
-        return Response.json([{ icaoId: 'DNMM', obsTime: 1798210800, rawOb: 'METAR DNMM' }]);
-      }
-      if (url.pathname.endsWith('/taf')) {
-        return Response.json([{ icaoId: 'DNMM', rawTAF: 'TAF DNMM' }]);
-      }
-      if (url.pathname.endsWith('/currentConditions:lookup')) {
-        return Response.json({
-          currentTime: '2026-12-25T15:00:00Z',
-          weatherCondition: { description: { text: 'Clear', languageCode: 'en' }, type: 'CLEAR' },
-          temperature: { degrees: 30, unit: 'CELSIUS' },
-          feelsLikeTemperature: { degrees: 31, unit: 'CELSIUS' },
-          relativeHumidity: 70,
-          wind: { direction: { degrees: 180 }, speed: { value: 10 }, gust: { value: 14 } },
-          visibility: { distance: 10 },
-          cloudCover: 5,
-          airPressure: { meanSeaLevelMillibars: 1012 },
-          isDaytime: true,
-        });
-      }
-      if (url.pathname.endsWith('/forecast/days:lookup')) {
-        return Response.json({
-          timeZone: { id: 'Africa/Lagos' },
-          forecastDays: [{
-            displayDate: { year: 2026, month: 12, day: 25 },
-            daytimeForecast: {
-              weatherCondition: { description: { text: 'Mostly sunny' }, type: 'MOSTLY_SUNNY' },
-              precipitation: { probability: { percent: 10, type: 'RAIN' }, qpf: { quantity: 0 } },
-              thunderstormProbability: 0,
-              wind: { speed: { value: 12 }, gust: { value: 18 } },
-              cloudCover: 15,
-            },
-            nighttimeForecast: {
-              weatherCondition: { description: { text: 'Partly cloudy' }, type: 'PARTLY_CLOUDY' },
-              precipitation: { probability: { percent: 20, type: 'RAIN' }, qpf: { quantity: 0.2 } },
-              thunderstormProbability: 0,
-              wind: { speed: { value: 8 }, gust: { value: 12 } },
-              cloudCover: 35,
-            },
-            maxTemperature: { degrees: 32 },
-            minTemperature: { degrees: 24 },
-          }],
-        });
-      }
-      throw new Error('Unexpected provider URL: ' + url.toString());
-    };
-
-    const response = await weatherWorker.fetch(
-      new Request('https://internal/v1/point?lat=6.5774&lon=3.3212&icao=DNMM'),
-      { GOOGLE_WEATHER_API_KEY: 'test-key' },
-    );
-    const payload = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(payload.aviation.status).toBe('AVAILABLE');
-    expect(payload.aviation.station).toBe('DNMM');
-    expect(payload.general_weather.status).toBe('AVAILABLE');
-    expect(payload.general_weather.current.temperature_c).toBe(30);
-    expect(payload.general_weather.daily[0].date).toBe('2026-12-25');
-    expect(payload.general_weather.daily[0].temp_max_c).toBe(32);
-    expect(payload.general_weather.time_zone).toBe('Africa/Lagos');
-    expect(payload.freshness.forecast_days_returned).toBe(1);
+test('daily minimum, maximum, and feels-like bounds each receive independent thermal profiles', () => {
+  const daily = normaliseDaily({
+    displayDate: { year: 2026, month: 12, day: 27 },
+    minTemperature: { degrees: -4, unit: 'CELSIUS' },
+    maxTemperature: { degrees: 27, unit: 'CELSIUS' },
+    feelsLikeMinTemperature: { degrees: -6, unit: 'CELSIUS' },
+    feelsLikeMaxTemperature: { degrees: 29, unit: 'CELSIUS' },
+    daytimeForecast: { weatherCondition: { type: 'CLEAR', description: { text: 'Sunny' } } },
   });
+  assert.equal(daily.temp_min_c, -4);
+  assert.equal(daily.min_thermal.category, 'FREEZING');
+  assert.equal(daily.temp_max_c, 27);
+  assert.equal(daily.max_thermal.category, 'WARM');
+  assert.equal(daily.feels_like_min_thermal.category, 'FREEZING');
+  assert.equal(daily.feels_like_max_thermal.category, 'WARM');
+  assert.equal(daily.condition_icon, 'sun');
+});
 
-  test('does not fabricate Google data when the API key is absent', async () => {
-    globalThis.fetch = async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname.endsWith('/metar')) return Response.json([{ icaoId: 'DNMM' }]);
-      if (url.pathname.endsWith('/taf')) return Response.json([{ icaoId: 'DNMM' }]);
-      throw new Error('Google requests must not be made without a key');
-    };
+test('thermal severity boundaries are stable', () => {
+  const cases = [[-1,'FREEZING'],[0,'FREEZING'],[1,'COLD'],[10,'COLD'],[11,'COOL'],[18,'COOL'],[19,'MILD'],[26,'MILD'],[27,'WARM'],[32,'WARM'],[33,'HOT']];
+  for (const [temperature, expected] of cases) {
+    const current = normaliseWeather({ temperature: { degrees: temperature, unit: 'CELSIUS' }, weatherCondition: { type: 'CLEAR', description: { text: 'Sunny' } } }, true);
+    assert.equal(current.thermal.category, expected);
+    assert.equal(current.condition_icon, 'sun');
+  }
+});
 
-    const response = await weatherWorker.fetch(
-      new Request('https://internal/v1/point?lat=6.5774&lon=3.3212&icao=DNMM'),
-      {},
-    );
-    const payload = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(payload.aviation.status).toBe('AVAILABLE');
-    expect(payload.general_weather.status).toBe('NOT_CONFIGURED');
-    expect(payload.general_weather.current).toBeNull();
-    expect(payload.general_weather.daily).toEqual([]);
+test('AviationWeather.gov METAR becomes a normalized current-weather fallback', () => {
+  const current = normaliseMetar({
+    icaoId: 'DNMM', obsTime: 1798362000, temp: 31, dewp: 24,
+    wdir: 240, wspd: 8, wgst: 14, visib: 6.2, altim: 29.85,
+    wxString: 'SHRA', fltCat: 'MVFR',
+    clouds: [{ cover: 'BKN', base: 1800 }], rawOb: 'METAR DNMM ...',
   });
-  test('keeps sub-zero thermal severity independent from sunny sky conditions', async () => {
-    globalThis.fetch = async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname.endsWith('/metar')) return Response.json([{ icaoId: 'EGLL', obsTime: 1798210800 }]);
-      if (url.pathname.endsWith('/taf')) return Response.json([{ icaoId: 'EGLL' }]);
-      if (url.pathname.endsWith('/currentConditions:lookup')) {
-        return Response.json({
-          currentTime: '2026-12-27T06:00:00Z',
-          weatherCondition: { description: { text: 'Sunny' }, type: 'CLEAR' },
-          temperature: { degrees: -4, unit: 'CELSIUS' },
-          feelsLikeTemperature: { degrees: -8, unit: 'CELSIUS' },
-          isDaytime: true,
-        });
-      }
-      if (url.pathname.endsWith('/forecast/days:lookup')) {
-        return Response.json({
-          timeZone: { id: 'Europe/London' },
-          forecastDays: [{
-            displayDate: { year: 2026, month: 12, day: 27 },
-            daytimeForecast: { weatherCondition: { description: { text: 'Sunny' }, type: 'CLEAR' } },
-            nighttimeForecast: { weatherCondition: { description: { text: 'Clear' }, type: 'CLEAR' } },
-            minTemperature: { degrees: -9, unit: 'CELSIUS' },
-            maxTemperature: { degrees: -2, unit: 'CELSIUS' },
-            feelsLikeMinTemperature: { degrees: -12, unit: 'CELSIUS' },
-            feelsLikeMaxTemperature: { degrees: -4, unit: 'CELSIUS' },
-          }],
-        });
-      }
-      throw new Error('Unexpected provider URL: ' + url.toString());
-    };
+  assert.equal(current.temperature_c, 31);
+  assert.equal(current.thermal.category, 'WARM');
+  assert.equal(current.wind_speed_kmh, 14.816);
+  assert.equal(current.visibility_km, 6.2 * 1.609344);
+  assert.equal(current.condition_icon, 'cloud-rain');
+  assert.equal(current.source, 'AVIATIONWEATHER_GOV_METAR');
+});
 
-    const response = await weatherWorker.fetch(
-      new Request('https://internal/v1/point?lat=51.47&lon=-0.4543&icao=EGLL'),
-      { GOOGLE_WEATHER_API_KEY: 'test-key' },
-    );
-    const payload = await response.json();
-    const current = payload.general_weather.current;
-    const daily = payload.general_weather.daily[0];
+test('AviationWeather.gov METAR keeps the main weather response usable without Google credentials', () => {
+  const general = buildGeneralWeather(
+    { provider: 'GOOGLE_WEATHER_API', status: 'NOT_CONFIGURED', current: null, hourly: [], daily: [] },
+    { provider: 'AVIATIONWEATHER_GOV', status: 'PARTIAL', metar: [{ temp: 28, dewp: 22, wspd: 5, wdir: 180, visib: 10, wxString: '', clouds: [{ cover: 'SCT' }], obsTime: 1798362000 }], taf: null },
+  );
+  assert.equal(general.status, 'PARTIAL');
+  assert.equal(general.current_provider, 'AVIATIONWEATHER_GOV_METAR');
+  assert.equal(general.current.temperature_c, 28);
+  assert.deepEqual(general.daily, []);
+  assert.match(general.forecast_limitation, /not a multi-day forecast/);
+});
 
-    expect(response.status).toBe(200);
-    expect(current.temperature_c).toBe(-4);
-    expect(current.thermal.category).toBe('FREEZING');
-    expect(current.feels_like_c).toBe(-8);
-    expect(current.feels_like_thermal.category).toBe('FREEZING');
-    expect(current.condition_icon).toBe('sun');
-    expect(daily.temp_min_c).toBe(-9);
-    expect(daily.temp_max_c).toBe(-2);
-    expect(daily.min_thermal.category).toBe('FREEZING');
-    expect(daily.max_thermal.category).toBe('FREEZING');
-    expect(daily.condition_icon).toBe('sun');
-  });
+test('METAR remains primary while Google forecasts stay supplementary', () => {
+  const googleCurrent = { temperature_c: 29, condition: 'Cloudy' };
+  const general = buildGeneralWeather(
+    { current: googleCurrent, hourly: [], daily: [{ date: '2026-12-27' }], time_zone: 'Africa/Lagos' },
+    { metar: [{ temp: 27, obsTime: 1798362000 }] },
+  );
+  assert.equal(general.current_provider, 'AVIATIONWEATHER_GOV_METAR');
+  assert.equal(general.current.temperature_c, 27);
+  assert.equal(general.daily.length, 1);
+  assert.equal(general.status, 'AVAILABLE');
+});
 
+test('health remains healthy when optional Google credentials are absent', async () => {
+  const response = await worker.fetch(new Request('https://weather.test/v1/health'), {});
+  const body = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(body.status, 'ok');
+  assert.equal(body.providers.aviationweather_gov, 'PUBLIC_API');
+  assert.equal(body.providers.google_weather_api, 'OPTIONAL_NOT_CONFIGURED');
+  assert.equal(body.capability_status.aviation_observations, 'ENABLED');
+});
+
+test('point endpoint returns METAR current weather without a Google API key', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/metar?')) return new Response(JSON.stringify([{
+      icaoId: 'DNMM', obsTime: 1798362000, temp: 30, dewp: 23, wdir: 210,
+      wspd: 7, visib: 8, altim: 29.92, wxString: 'SHRA',
+      clouds: [{ cover: 'BKN', base: 2000 }], rawOb: 'METAR DNMM ...',
+    }]), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url.includes('/taf?')) return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+    throw new Error('Unexpected upstream request: ' + url);
+  };
+  try {
+    const response = await worker.fetch(new Request('https://weather.test/v1/point?lat=6.5774&lon=3.3212&icao=DNMM'), {});
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.general_weather.status, 'PARTIAL');
+    assert.equal(body.general_weather.current_provider, 'AVIATIONWEATHER_GOV_METAR');
+    assert.equal(body.general_weather.current.temperature_c, 30);
+    assert.equal(body.general_weather.current.condition_icon, 'cloud-rain');
+    assert.equal(body.google_weather.status, 'NOT_CONFIGURED');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Google current conditions remain a fallback when no METAR is available', () => {
+  const googleCurrent = { temperature_c: 29, condition: 'Cloudy' };
+  const general = buildGeneralWeather(
+    { current: googleCurrent, hourly: [], daily: [], time_zone: 'Africa/Lagos' },
+    { status: 'UNAVAILABLE', metar: [], taf: [] },
+  );
+  assert.equal(general.current, googleCurrent);
+  assert.equal(general.current_provider, 'GOOGLE_WEATHER_API');
+  assert.equal(general.status, 'PARTIAL');
 });
