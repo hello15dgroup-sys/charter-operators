@@ -63,6 +63,32 @@ function temperatureC(value) {
     : degrees;
 }
 
+function thermalProfile(value) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  if (value <= 0) return { category: 'FREEZING', label: 'Freezing', icon: 'thermometer-snowflake' };
+  if (value <= 10) return { category: 'COLD', label: 'Cold', icon: 'thermometer-snowflake' };
+  if (value <= 18) return { category: 'COOL', label: 'Cool', icon: 'thermometer' };
+  if (value <= 25) return { category: 'MILD', label: 'Mild', icon: 'thermometer' };
+  if (value <= 30) return { category: 'WARM', label: 'Warm', icon: 'thermometer-sun' };
+  return { category: 'HOT', label: 'Hot', icon: 'thermometer-sun' };
+}
+
+function conditionIcon(condition, isDaytime = null) {
+  const type = String(condition?.type || '').toUpperCase();
+  const description = String(condition?.description?.text || '').toLowerCase();
+  const combined = type + ' ' + description;
+  if (/thunder|lightning/.test(combined)) return 'cloud-lightning';
+  if (/snow|sleet|ice/.test(combined)) return 'cloud-snow';
+  if (/drizzle/.test(combined)) return 'cloud-drizzle';
+  if (/rain|shower/.test(combined)) return 'cloud-rain';
+  if (/fog|mist|haze/.test(combined)) return 'cloud-fog';
+  if (/wind/.test(combined)) return 'wind';
+  if (/partly|mostly sunny/.test(combined)) return 'cloud-sun';
+  if (/clear|sunny/.test(combined)) return 'sun';
+  if (/cloud/.test(combined)) return 'cloud';
+  return isDaytime === false ? 'cloud' : 'cloud-sun';
+}
+
 function windKmh(value) {
   const speed = number(value?.value);
   if (speed === null) return null;
@@ -97,8 +123,11 @@ function normaliseWeather(row, current = false) {
     interval_end: row.interval?.endTime || null,
     condition: row.weatherCondition?.description?.text || null,
     condition_type: row.weatherCondition?.type || null,
+    condition_icon: conditionIcon(row.weatherCondition, row.isDaytime),
     temperature_c: temperatureC(row.temperature),
     feels_like_c: temperatureC(row.feelsLikeTemperature),
+    thermal: thermalProfile(temperatureC(row.temperature)),
+    feels_like_thermal: thermalProfile(temperatureC(row.feelsLikeTemperature)),
     dew_point_c: temperatureC(row.dewPoint),
     relative_humidity_pct: number(row.relativeHumidity),
     precipitation_probability_pct: number(precipitation.probability?.percent),
@@ -146,6 +175,11 @@ function normaliseDaily(row) {
     max_cloud_cover_pct: clouds.length ? Math.max(...clouds) : null,
     min_visibility_km: visibilities.length ? Math.min(...visibilities) : null,
     condition_text: [...new Set(conditions)].join(' / ') || null,
+    condition_icon: conditionIcon(day.weatherCondition || night.weatherCondition, true),
+    min_thermal: thermalProfile(temperatureC(row.minTemperature)),
+    max_thermal: thermalProfile(temperatureC(row.maxTemperature)),
+    feels_like_min_thermal: thermalProfile(temperatureC(row.feelsLikeMinTemperature)),
+    feels_like_max_thermal: thermalProfile(temperatureC(row.feelsLikeMaxTemperature)),
     sunrise: row.sunEvents?.sunriseTime || null,
     sunset: row.sunEvents?.sunsetTime || null,
   };

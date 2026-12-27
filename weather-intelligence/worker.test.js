@@ -95,4 +95,56 @@ describe('15D central weather intelligence Worker', () => {
     expect(payload.general_weather.current).toBeNull();
     expect(payload.general_weather.daily).toEqual([]);
   });
+  test('keeps sub-zero thermal severity independent from sunny sky conditions', async () => {
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/metar')) return Response.json([{ icaoId: 'EGLL', obsTime: 1798210800 }]);
+      if (url.pathname.endsWith('/taf')) return Response.json([{ icaoId: 'EGLL' }]);
+      if (url.pathname.endsWith('/currentConditions:lookup')) {
+        return Response.json({
+          currentTime: '2026-12-27T06:00:00Z',
+          weatherCondition: { description: { text: 'Sunny' }, type: 'CLEAR' },
+          temperature: { degrees: -4, unit: 'CELSIUS' },
+          feelsLikeTemperature: { degrees: -8, unit: 'CELSIUS' },
+          isDaytime: true,
+        });
+      }
+      if (url.pathname.endsWith('/forecast/days:lookup')) {
+        return Response.json({
+          timeZone: { id: 'Europe/London' },
+          forecastDays: [{
+            displayDate: { year: 2026, month: 12, day: 27 },
+            daytimeForecast: { weatherCondition: { description: { text: 'Sunny' }, type: 'CLEAR' } },
+            nighttimeForecast: { weatherCondition: { description: { text: 'Clear' }, type: 'CLEAR' } },
+            minTemperature: { degrees: -9, unit: 'CELSIUS' },
+            maxTemperature: { degrees: -2, unit: 'CELSIUS' },
+            feelsLikeMinTemperature: { degrees: -12, unit: 'CELSIUS' },
+            feelsLikeMaxTemperature: { degrees: -4, unit: 'CELSIUS' },
+          }],
+        });
+      }
+      throw new Error('Unexpected provider URL: ' + url.toString());
+    };
+
+    const response = await weatherWorker.fetch(
+      new Request('https://internal/v1/point?lat=51.47&lon=-0.4543&icao=EGLL'),
+      { GOOGLE_WEATHER_API_KEY: 'test-key' },
+    );
+    const payload = await response.json();
+    const current = payload.general_weather.current;
+    const daily = payload.general_weather.daily[0];
+
+    expect(response.status).toBe(200);
+    expect(current.temperature_c).toBe(-4);
+    expect(current.thermal.category).toBe('FREEZING');
+    expect(current.feels_like_c).toBe(-8);
+    expect(current.feels_like_thermal.category).toBe('FREEZING');
+    expect(current.condition_icon).toBe('sun');
+    expect(daily.temp_min_c).toBe(-9);
+    expect(daily.temp_max_c).toBe(-2);
+    expect(daily.min_thermal.category).toBe('FREEZING');
+    expect(daily.max_thermal.category).toBe('FREEZING');
+    expect(daily.condition_icon).toBe('sun');
+  });
+
 });
