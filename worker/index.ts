@@ -9,6 +9,8 @@ import { verifySessionToken, ROLE_PERMISSIONS } from '../server/auth.ts';
 import { assessMissionIntelligence } from '../server/services/missionIntelligence.ts';
 import { setWeatherIntelligenceBinding } from '../server/services/missionIntelligence.ts';
 import { dispatchMtlegNotificationOutbox } from '../server/services/mtlegOutbox.ts';
+import { dispatchMissionHeartbeatOutbox } from '../server/services/missionHeartbeatOutbox.ts';
+import { dispatchGioNotificationOutbox } from '../server/services/gioNotificationOutbox.ts';
 import type { CloudflareExecutionContext, OccWorkerEnv } from './types.ts';
 
 const WORKER_LOGICAL_PORT = 3000;
@@ -22,6 +24,7 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'NODE_ENV',
     'APP_URL',
     'MTLEG_PUBLIC_URL',
+    'GIO_PORTAL_URL',
     'MTLEG_VAT_RATE',
     'MTLEG_PROCESSING_RATE_BANK_TRANSFER',
     'MTLEG_USD_PER_NGN',
@@ -253,6 +256,28 @@ export default {
         }
       } catch (error) {
         console.error('[15D MTLEG] Scheduled notification outbox failed; queued messages remain retryable.', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+
+      try {
+        const gioMail = await dispatchGioNotificationOutbox(client, 40);
+        if (gioMail.claimed > 0) {
+          console.info('[15D GIO] Scheduled assignment notification outbox processed.', gioMail);
+        }
+      } catch (error) {
+        console.error('[15D GIO] Scheduled assignment notification outbox failed; queued messages remain retryable.', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+
+      try {
+        const heartbeatMail = await dispatchMissionHeartbeatOutbox(client, 40);
+        if (heartbeatMail.claimed > 0) {
+          console.info('[15D ORM] Scheduled aircraft availability heartbeat outbox processed.', heartbeatMail);
+        }
+      } catch (error) {
+        console.error('[15D ORM] Aircraft availability heartbeat outbox failed; queued messages remain retryable.', {
           message: error instanceof Error ? error.message : String(error),
         });
       }

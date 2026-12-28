@@ -1,0 +1,2 @@
+[functions.mission-heartbeat]
+verify_jwt = true

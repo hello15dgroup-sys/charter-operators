@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { DocumentIntelligenceCard } from '../components/DocumentIntelligenceCard';
+import MissionHeartbeatPanel from '../components/MissionHeartbeatPanel';
 import { LiquidGlassButton } from '../components/LiquidGlassButton';
 import { MissionIntelligencePanel } from '../components/MissionIntelligencePanel';
 import {
@@ -20,6 +21,7 @@ import {
 } from '../components/NeumorphicPrimitives';
 import { formatFileSize, validateDocumentFileSelection } from '../lib/fileValidation';
 import { friendlyBackendMessage, humanizeDocumentType } from '../lib/plainLanguage';
+import { occApi, type MissionOrmHeartbeat } from '../lib/api';
 import type {
   AircraftRecord,
   MissionEngagement,
@@ -102,6 +104,24 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
   const [readinessLoc, setReadinessLoc] = useState<Record<string, string>>({});
   const [incidentReason, setIncidentReason] = useState<Record<string, string>>({});
   const [expandedTimeline, setExpandedTimeline] = useState<Record<string, boolean>>({});
+  const [ormHeartbeats, setOrmHeartbeats] = useState<MissionOrmHeartbeat[]>([]);
+  const [ormHeartbeatError, setOrmHeartbeatError] = useState<string | null>(null);
+
+  const refreshOrmHeartbeats = async () => {
+    try {
+      const rows = await occApi.getOrmMissionHeartbeats();
+      setOrmHeartbeats(rows || []);
+      setOrmHeartbeatError(null);
+    } catch (error) {
+      setOrmHeartbeatError(error instanceof Error ? error.message : 'ORM heartbeat status unavailable.');
+    }
+  };
+
+  useEffect(() => {
+    void refreshOrmHeartbeats();
+    const interval = window.setInterval(() => void refreshOrmHeartbeats(), 15000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   return (
     <div className="space-y-6">
@@ -132,6 +152,7 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
           const isOffer = ['OPEN', 'QUOTED', 'AWAITING_OPERATOR_RESPONSE'].includes(m.status);
           const isActive = m.status === 'ACCEPTED';
           const isCompleted = ['COMPLETED', 'CONCLUDED'].includes(m.status);
+          const missionOrmHeartbeats = ormHeartbeats.filter((row) => row.mission_id === m.id);
           const payout = missionPayouts.find(
             (p) => p.mission_id === m.id || p.mission_reference === m.mission_reference,
           );
@@ -239,6 +260,23 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                   )}
                 </div>
               </div>
+
+              {missionOrmHeartbeats.length > 0 && (
+                <div className="space-y-2">
+                  {missionOrmHeartbeats.map((heartbeat) => (
+                    <MissionHeartbeatPanel
+                      key={heartbeat.operator_quote_id}
+                      heartbeat={heartbeat}
+                      onRefresh={() => void refreshOrmHeartbeats()}
+                    />
+                  ))}
+                </div>
+              )}
+              {ormHeartbeatError && isActive && (
+                <NeoInset className="border-amber-400/30 text-xs text-amber-200">
+                  ORM availability status is temporarily unavailable. Do not rely on a local countdown or assume that an aircraft remains available.
+                </NeoInset>
+              )}
 
               {/* Plain-Language Schedule / Readiness Update Banner */}
               {m.pivot_recovery_state !== 'NORMAL' && m.pivot_recovery_state !== 'CLOSED' && (
@@ -616,7 +654,7 @@ export const MissionsPivotView: React.FC<MissionsPivotViewProps> = ({
                       <div className="flex items-center justify-between">
                         <span className="font-display-syncopate text-xs text-white flex items-center gap-1.5">
                           <Activity className="w-3.5 h-3.5 text-sky-300" />
-                          <span>Mission Progress Update</span>
+                          <span>Operational Progress Update · Separate from ORM Aircraft Availability</span>
                         </span>
                         {m.latest_heartbeat && (
                           <AuthoritativeStateText status={m.latest_heartbeat.operational_status} />

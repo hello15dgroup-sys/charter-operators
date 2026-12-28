@@ -38,7 +38,7 @@ binding = "WEATHER_INTELLIGENCE"
 service = "15d-weather-intelligence"
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["* * * * *"]
 
 [durable_objects]
 bindings = []
@@ -47,6 +47,7 @@ bindings = []
 NODE_ENV = "production"
 APP_URL = "https://charter-operator.15dwingsltd.workers.dev"
 MTLEG_PUBLIC_URL = "https://operator.15dwings.com.ng"
+GIO_PORTAL_URL = ""
 MTLEG_VAT_RATE = ""
 MTLEG_PROCESSING_RATE_BANK_TRANSFER = ""
 MTLEG_USD_PER_NGN = ""
@@ -65,6 +66,7 @@ OCC_SEED_DEMO = "false"
 NODE_ENV = "preview"
 APP_URL = "https://preview.invalid"
 MTLEG_PUBLIC_URL = ""
+GIO_PORTAL_URL = ""
 MTLEG_VAT_RATE = ""
 MTLEG_PROCESSING_RATE_BANK_TRANSFER = ""
 MTLEG_USD_PER_NGN = ""

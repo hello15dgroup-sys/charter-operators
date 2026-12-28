@@ -45,3 +45,55 @@ self.addEventListener('fetch', (event) => {
     })());
   }
 });
+
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch {
+    payload = { body: event.data ? event.data.text() : '' };
+  }
+  const missionId = String(payload.mission_id || payload.missionId || 'Mission');
+  const heartbeatId = String(payload.heartbeat_id || payload.heartbeatId || '');
+  const tail = String(payload.tail_number || payload.tailNumber || '');
+  const route = String(payload.route || '');
+  const minutes = Number.isFinite(Number(payload.minutes_remaining)) ? Number(payload.minutes_remaining) : null;
+  const body = String(payload.body || (tail
+    ? `Aircraft ${tail} requires an availability confirmation for mission ${missionId}.`
+    : `Mission ${missionId} requires an operator availability response.`));
+  const url = String(payload.url || (heartbeatId
+    ? `/?mission_id=${encodeURIComponent(missionId)}&heartbeat_id=${encodeURIComponent(heartbeatId)}`
+    : '/'));
+
+  event.waitUntil((async () => {
+    await self.registration.showNotification('15D Wings™ Mission Alert', {
+      body: [body, route, minutes === null ? '' : `${minutes} minutes remaining.`].filter(Boolean).join(' · '),
+      tag: heartbeatId || `15d-mission-${missionId}`,
+      renotify: true,
+      requireInteraction: true,
+      vibrate: [250, 100, 250, 100, 500],
+      data: { url, mission_id: missionId, heartbeat_id: heartbeatId },
+      actions: [{ action: 'open', title: 'Open mission' }],
+    });
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      client.postMessage({ type: 'OMAEP_PUSH_RECEIVED', payload: { heartbeat_id: heartbeatId, mission_id: missionId } });
+    }
+  })());
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = new URL(event.notification.data?.url || '/', self.location.origin).toString();
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      if ('focus' in client) {
+        await client.focus();
+        if ('navigate' in client) await client.navigate(targetUrl);
+        return;
+      }
+    }
+    await self.clients.openWindow(targetUrl);
+  })());
+});

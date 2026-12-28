@@ -3041,6 +3041,74 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
   }
 
   const quotedAmount = Number(req.body?.quoted_amount || msn.disclosed_commercial_amount).toFixed(2);
+  const quoteValue = Number(quotedAmount);
+  const quoteCurrency = String(req.body?.currency || msn.currency || '').trim().toUpperCase();
+  if (!Number.isFinite(quoteValue) || quoteValue <= 0 || !/^[A-Z]{3}$/.test(quoteCurrency)) {
+    sendError(res, 422, 'INVALID_QUOTE_VALUE', 'Enter a valid positive quotation and three-letter currency code.', req.requestId);
+    return;
+  }
+  if (!auth.ormOperatorCode) {
+    sendError(res, 403, 'ORM_IDENTITY_REQUIRED', 'Your organisation must be linked to an ORM operator identity before submitting a mission quote.', req.requestId);
+    return;
+  }
+  const db = getSupabaseAdmin();
+  if (!db) {
+    sendError(res, 503, 'ORM_QUOTE_STORE_UNAVAILABLE', 'The authoritative ORM quote store is unavailable. The quotation has not been accepted.', req.requestId);
+    return;
+  }
+  const { data: ormOperator, error: ormOperatorError } = await db.from('operators')
+    .select('operator_id,company_name').eq('operator_id', auth.ormOperatorCode).maybeSingle();
+  if (ormOperatorError || !ormOperator) {
+    sendError(res, 403, 'ORM_OPERATOR_NOT_FOUND', 'The linked ORM operator record could not be verified.', req.requestId);
+    return;
+  }
+  const quoteValidUntil = new Date(String(req.body?.valid_until || msn.response_deadline));
+  if (!Number.isFinite(quoteValidUntil.getTime())) {
+    sendError(res, 422, 'INVALID_QUOTE_VALIDITY', 'The quotation validity time must be a valid date.', req.requestId);
+    return;
+  }
+  const quoteRecord = {
+    mission_id: msn.id,
+    operator_id: auth.ormOperatorCode,
+    operator_name: String(ormOperator.company_name || auth.fullName),
+    aircraft_tail_number: ac.registration,
+    aircraft_type: String((ac as any).model || (ac as any).aircraft_type || (ac as any).category || 'UNSPECIFIED'),
+    quote_amount: quoteValue,
+    quote_currency_code: quoteCurrency,
+    valid_until: quoteValidUntil.toISOString(),
+    notes: String(req.body?.notes || ''),
+    status: 'SUBMITTED',
+    selection_rank: null,
+    is_selected: false,
+    updated_at: new Date().toISOString(),
+  };
+  const { data: existingOrmQuote, error: existingOrmQuoteError } = await db.from('operator_quotes')
+    .select('id').eq('mission_id', msn.id).eq('operator_id', auth.ormOperatorCode)
+    .order('created_at', { ascending: false }).limit(1).maybeSingle();
+  if (existingOrmQuoteError) {
+    sendError(res, 503, 'ORM_QUOTE_LOOKUP_FAILED', 'The existing ORM quotation could not be checked.', req.requestId);
+    return;
+  }
+  const persistedQuote = existingOrmQuote?.id
+    ? await db.from('operator_quotes').update(quoteRecord).eq('id', existingOrmQuote.id).select('id').single()
+    : await db.from('operator_quotes').insert(quoteRecord).select('id').single();
+  if (persistedQuote.error || !persistedQuote.data) {
+    sendError(res, 422, 'ORM_QUOTE_PERSIST_FAILED', 'The quotation could not be recorded in the authoritative ORM matrix.', req.requestId, {
+      reason: persistedQuote.error?.message || 'QUOTE_WRITE_FAILED',
+    });
+    return;
+  }
+  const { data: ormAllocation, error: ormAllocationError } = await db.rpc('refresh_mission_primary_operator_quote', {
+    p_mission_id: msn.id,
+  });
+  if (ormAllocationError) {
+    sendError(res, 503, 'ORM_MATRIX_REFRESH_FAILED', 'The quotation was recorded, but the ORM matrix could not be recalculated. Do not treat the aircraft as assigned.', req.requestId, {
+      quote_id: persistedQuote.data.id,
+      reason: ormAllocationError.message,
+    });
+    return;
+  }
+
   const now = new Date().toISOString();
   const prev = msn.status;
   msn.quotes.push({
@@ -3055,7 +3123,8 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
     submitted_at: now,
   });
   msn.status = 'QUOTED';
-  msn.assigned_aircraft_id = ac.id;
+  if (ormAllocation?.selected === true && ormAllocation?.operator_id === auth.ormOperatorCode) msn.assigned_aircraft_id = ac.id;
+  else Reflect.deleteProperty(msn, 'assigned_aircraft_id');
   msn.disclosed_commercial_amount = quotedAmount;
   msn.updated_at = now;
   msn.activity_log.unshift({
@@ -3101,7 +3170,7 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
 
   const body = {
     success: true,
-    data: envelopeMission(msn, auth),
+    data: { ...envelopeMission(msn, auth), orm_allocation: ormAllocation, orm_quote_id: persistedQuote.data.id },
     meta: { request_id: req.requestId!, timestamp: now },
   };
   storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 200, body);
@@ -3328,6 +3397,187 @@ operatorRouter.post(
   handleOptionalSingleFileUpload,
   missionEvidenceHandler,
 );
+
+// ORM aircraft availability heartbeat — separate from the operational location/readiness heartbeat below.
+operatorRouter.get('/missions/orm-heartbeats', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'VIEW_ORGANISATION')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot view mission availability heartbeats.', req.requestId);
+    return;
+  }
+  if (!auth.ormOperatorCode) {
+    sendError(res, 403, 'ORM_IDENTITY_REQUIRED', 'This organisation is not linked to an active ORM operator identity.', req.requestId);
+    return;
+  }
+  const db = getSupabaseAdmin();
+  if (!db) {
+    sendError(res, 503, 'ORM_HEARTBEAT_STORE_UNAVAILABLE', 'Mission availability heartbeat storage is unavailable.', req.requestId);
+    return;
+  }
+  const { data, error } = await db.rpc('occ_get_operator_mission_heartbeat_status', {
+    p_operator_id: auth.ormOperatorCode,
+  });
+  if (error) {
+    sendError(res, 503, 'ORM_HEARTBEAT_LOOKUP_FAILED', 'Mission availability status could not be loaded.', req.requestId, {
+      reason: error.message,
+    });
+    return;
+  }
+  sendSuccess(res, 200, data || [], req.requestId);
+});
+
+operatorRouter.post('/missions/orm-heartbeats/:heartbeat_id/respond', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'ACKNOWLEDGE_MISSION')) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role cannot acknowledge mission aircraft availability.', req.requestId);
+    return;
+  }
+  if (!auth.ormOperatorCode) {
+    sendError(res, 403, 'ORM_IDENTITY_REQUIRED', 'This organisation is not linked to an active ORM operator identity.', req.requestId);
+    return;
+  }
+  const heartbeatId = String(req.params.heartbeat_id || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(heartbeatId)) {
+    sendError(res, 400, 'INVALID_HEARTBEAT_ID', 'A valid server heartbeat ID is required.', req.requestId);
+    return;
+  }
+  const response = String(req.body?.response || '').trim().toUpperCase();
+  if (!['AVAILABLE', 'SOFT_HELD', 'COMMITTED_ELSEWHERE', 'UNAVAILABLE'].includes(response)) {
+    sendError(res, 422, 'INVALID_AIRCRAFT_AVAILABILITY_STATE', 'Choose AVAILABLE, SOFT_HELD, COMMITTED_ELSEWHERE, or UNAVAILABLE.', req.requestId);
+    return;
+  }
+  const idempotencyKey = String(req.headers['idempotency-key'] || req.body?.idempotency_key || '').trim();
+  if (!idempotencyKey) {
+    sendError(res, 400, 'IDEMPOTENCY_KEY_REQUIRED', 'An Idempotency-Key header is required for an availability response.', req.requestId);
+    return;
+  }
+  const db = getSupabaseAdmin();
+  if (!db) {
+    sendError(res, 503, 'ORM_HEARTBEAT_STORE_UNAVAILABLE', 'Mission availability heartbeat storage is unavailable.', req.requestId);
+    return;
+  }
+  const { data, error } = await db.rpc('occ_respond_to_mission_heartbeat', {
+    p_operator_id: auth.ormOperatorCode,
+    p_heartbeat_id: heartbeatId,
+    p_response: response,
+    p_idempotency_key: idempotencyKey,
+    p_actor_user_id: auth.userId,
+    p_actor_role: auth.role,
+  });
+  if (error) {
+    const reason = error.message || 'HEARTBEAT_RESPONSE_REJECTED';
+    const status = /NOT_OWNED|ORM_IDENTITY|SERVICE_ROLE/i.test(reason) ? 403
+      : /EXPIRED|ALREADY_RESOLVED|NOT_ACTIVE|NOT_IN_ACTIVE_ORM_MATRIX|INVALID/i.test(reason) ? 422
+        : 503;
+    sendError(res, status, 'ORM_HEARTBEAT_RESPONSE_REJECTED', 'The server did not accept this aircraft availability response.', req.requestId, { reason });
+    return;
+  }
+  createAuditEvent({
+    request_id: req.requestId!,
+    correlation_id: `MSN-${String((data as any)?.mission_id || heartbeatId)}`,
+    actor_id: auth.userId,
+    actor_role: auth.role,
+    organisation_id: auth.organisationId,
+    resource_id: heartbeatId,
+    event_type: 'MISSION_AIRCRAFT_AVAILABILITY_RESPONSE',
+    previous_state: 'AWAITING_RESPONSE',
+    resulting_state: response,
+    outcome: 'SUCCESS',
+    failure_reason: null,
+  });
+  sendSuccess(res, 200, data, req.requestId);
+});
+
+operatorRouter.post('/missions/orm-heartbeats/:heartbeat_id/events', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'ACKNOWLEDGE_MISSION') || !auth.ormOperatorCode) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role or ORM identity cannot record mission alert events.', req.requestId);
+    return;
+  }
+  const heartbeatId = String(req.params.heartbeat_id || '').trim();
+  const eventType = String(req.body?.event_type || '').trim().toUpperCase();
+  const idempotencyKey = String(req.headers['idempotency-key'] || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(heartbeatId) || !idempotencyKey) {
+    sendError(res, 400, 'INVALID_ALERT_EVENT_REQUEST', 'A valid heartbeat ID and Idempotency-Key are required.', req.requestId);
+    return;
+  }
+  const db = getSupabaseAdmin();
+  if (!db) {
+    sendError(res, 503, 'ORM_HEARTBEAT_STORE_UNAVAILABLE', 'Mission alert audit storage is unavailable.', req.requestId);
+    return;
+  }
+  const { error } = await db.rpc('occ_record_mission_alert_event', {
+    p_operator_id: auth.ormOperatorCode,
+    p_heartbeat_id: heartbeatId,
+    p_event_type: eventType,
+    p_idempotency_key: idempotencyKey,
+    p_payload: req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {},
+    p_actor_user_id: auth.userId,
+    p_actor_role: auth.role,
+  });
+  if (error) {
+    sendError(res, 422, 'MISSION_ALERT_EVENT_REJECTED', 'The alert audit event could not be recorded.', req.requestId, { reason: error.message });
+    return;
+  }
+  sendSuccess(res, 200, { recorded: true }, req.requestId);
+});
+
+operatorRouter.post('/missions/orm-heartbeats/push-subscriptions', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'ACKNOWLEDGE_MISSION') || !auth.ormOperatorCode) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role or ORM identity cannot register mission push notifications.', req.requestId);
+    return;
+  }
+  const endpoint = String(req.body?.endpoint || '').trim();
+  const p256dh = String(req.body?.p256dh || '').trim();
+  const authKey = String(req.body?.auth || '').trim();
+  if (!endpoint.startsWith('https://') || !p256dh || !authKey) {
+    sendError(res, 422, 'INVALID_PUSH_SUBSCRIPTION', 'A valid Web Push endpoint and encryption keys are required.', req.requestId);
+    return;
+  }
+  const db = getSupabaseAdmin();
+  if (!db) {
+    sendError(res, 503, 'PUSH_SUBSCRIPTION_STORE_UNAVAILABLE', 'Push subscription storage is unavailable.', req.requestId);
+    return;
+  }
+  const { data, error } = await db.rpc('occ_register_operator_mission_push_subscription', {
+    p_operator_id: auth.ormOperatorCode,
+    p_occ_user_id: auth.userId,
+    p_endpoint: endpoint,
+    p_p256dh: p256dh,
+    p_auth: authKey,
+    p_user_agent: String(req.body?.user_agent || req.headers['user-agent'] || ''),
+  });
+  if (error) {
+    sendError(res, 422, 'PUSH_SUBSCRIPTION_REJECTED', 'The browser notification subscription could not be registered.', req.requestId, { reason: error.message });
+    return;
+  }
+  sendSuccess(res, 200, { subscription_id: data }, req.requestId);
+});
+
+operatorRouter.delete('/missions/orm-heartbeats/push-subscriptions', async (req: AuthenticatedRequest, res) => {
+  const auth = req.auth!;
+  if (!hasPermission(auth, 'ACKNOWLEDGE_MISSION') || !auth.ormOperatorCode) {
+    sendError(res, 403, 'FORBIDDEN_ROLE_PERMISSION', 'Role or ORM identity cannot revoke mission push notifications.', req.requestId);
+    return;
+  }
+  const endpoint = String(req.body?.endpoint || '').trim();
+  const db = getSupabaseAdmin();
+  if (!db || !endpoint) {
+    sendError(res, 422, 'INVALID_PUSH_SUBSCRIPTION', 'A valid push endpoint is required.', req.requestId);
+    return;
+  }
+  const { data, error } = await db.rpc('occ_revoke_operator_mission_push_subscription', {
+    p_operator_id: auth.ormOperatorCode,
+    p_occ_user_id: auth.userId,
+    p_endpoint: endpoint,
+  });
+  if (error) {
+    sendError(res, 503, 'PUSH_SUBSCRIPTION_REVOKE_FAILED', 'The browser notification subscription could not be revoked.', req.requestId, { reason: error.message });
+    return;
+  }
+  sendSuccess(res, 200, { revoked: Boolean(data) }, req.requestId);
+});
 
 operatorRouter.post('/missions/:mission_reference/heartbeat', (req: AuthenticatedRequest, res) => {
   const auth = req.auth!;
