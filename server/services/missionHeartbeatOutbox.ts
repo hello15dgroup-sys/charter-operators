@@ -109,16 +109,24 @@ export async function dispatchMissionHeartbeatOutbox(
           'The ORM has released your previous primary slot. Do not continue to represent the aircraft as assigned to this mission.',
         ] : []),
         '',
-        'Confirm the aircraft state in the authenticated operator portal:',
-        'AVAILABLE — aircraft remains available for this mission.',
-        'SOFT_HELD — aircraft remains on soft hold for this mission.',
-        'COMMITTED_ELSEWHERE — aircraft has been committed to another party.',
-        'UNAVAILABLE — aircraft can no longer support this mission.',
+        ...(isReassigned
+          ? ['This notice confirms that the ORM has reassigned the mission slot. Open the portal to review the current mission state.']
+          : [
+              'Confirm the aircraft state in the authenticated operator portal:',
+              'AVAILABLE — aircraft remains available for this mission.',
+              'SOFT_HELD — aircraft remains on soft hold for this mission.',
+              'COMMITTED_ELSEWHERE — aircraft has been committed to another party.',
+              'UNAVAILABLE — aircraft can no longer support this mission.',
+            ]),
         '',
         ...(portalLink ? [`Open mission heartbeat: ${portalLink}`] : ['Open your authenticated operator portal to respond.']),
         '',
-        'A non-response by the deadline is recorded as an availability miss. A primary-asset miss may trigger automatic ORM rotation to the next eligible, freshly confirmed candidate.',
-        'This message is an availability check, not a final dispatch instruction.',
+        ...(isReassigned
+          ? ['The previous slot is released. Do not represent the former aircraft as assigned to this mission.']
+          : [
+              'A non-response by the deadline is recorded as an availability miss. A primary-asset miss may trigger automatic ORM rotation to the next eligible, freshly confirmed candidate.',
+              'This message is an availability check, not a final dispatch instruction.',
+            ]),
       ].join('\n');
 
       const safeLink = portalLink
@@ -140,7 +148,7 @@ export async function dispatchMissionHeartbeatOutbox(
             </div>
             ${isReassigned ? `<p><strong>Replacement operator:</strong> ${escapeHtml(payload.replacement_operator_id || 'Selected by ORM')}</p><p><strong>Replacement tail:</strong> ${escapeHtml(payload.replacement_tail_number || 'See mission workspace')}</p>` : `<p>Choose the actual aircraft state in the authenticated portal:</p><ul><li><strong>AVAILABLE</strong> — aircraft remains available.</li><li><strong>SOFT_HELD</strong> — aircraft remains on soft hold for this mission.</li><li><strong>COMMITTED_ELSEWHERE</strong> — aircraft has been committed to another party.</li><li><strong>UNAVAILABLE</strong> — aircraft can no longer support this mission.</li></ul>`}
             ${safeLink}
-            <p style="font-size:12px;color:#94A3B8">A non-response by the deadline is recorded as an availability miss. A primary-asset miss may trigger automatic ORM rotation to the next eligible, freshly confirmed candidate.</p>
+            <p style="font-size:12px;color:#94A3B8">${isReassigned ? 'The previous slot is released. Do not represent the former aircraft as assigned to this mission.' : 'A non-response by the deadline is recorded as an availability miss. A primary-asset miss may trigger automatic ORM rotation to the next eligible, freshly confirmed candidate.'}</p>
             <p style="font-size:11px;color:#64748B;border-top:1px solid rgba(255,255,255,.08);padding-top:14px">Automated mission control notification from 15D Wings™. This is an availability check, not a final dispatch instruction.</p>
           </div>
         </div>`;
