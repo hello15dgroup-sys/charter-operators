@@ -38,7 +38,7 @@ binding = "WEATHER_INTELLIGENCE"
 service = "15d-weather-intelligence"
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["* * * * *"]
 
 [durable_objects]
 bindings = []
