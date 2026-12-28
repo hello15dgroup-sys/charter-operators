@@ -3124,7 +3124,7 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
   });
   msn.status = 'QUOTED';
   if (ormAllocation?.selected === true && ormAllocation?.operator_id === auth.ormOperatorCode) msn.assigned_aircraft_id = ac.id;
-  else delete msn.assigned_aircraft_id;
+  else Reflect.deleteProperty(msn, 'assigned_aircraft_id');
   msn.disclosed_commercial_amount = quotedAmount;
   msn.updated_at = now;
   msn.activity_log.unshift({
