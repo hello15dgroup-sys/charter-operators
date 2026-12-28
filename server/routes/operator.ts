@@ -3076,13 +3076,11 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
     aircraft_type: String((ac as any).model || (ac as any).aircraft_type || (ac as any).category || 'UNSPECIFIED'),
     quote_amount: quoteValue,
     quote_currency_code: quoteCurrency,
-    estimated_availability_at: estimatedAvailabilityAt.toISOString(),
     valid_until: quoteValidUntil.toISOString(),
     notes: String(req.body?.notes || ''),
     status: 'SUBMITTED',
     selection_rank: null,
     is_selected: false,
-    created_by: auth.userId,
     updated_at: new Date().toISOString(),
   };
   const { data: existingOrmQuote, error: existingOrmQuoteError } = await db.from('operator_quotes')
