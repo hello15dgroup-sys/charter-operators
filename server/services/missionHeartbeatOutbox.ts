@@ -54,7 +54,7 @@ export async function dispatchMissionHeartbeatOutbox(
     let dispatched = false;
     let reason: string | null = null;
     try {
-      if (!['MISSION_AVAILABILITY_HEARTBEAT_REQUESTED', 'MISSION_AVAILABILITY_HEARTBEAT_ESCALATED'].includes(row.event_type)) {
+      if (!['MISSION_AVAILABILITY_HEARTBEAT_REQUESTED', 'MISSION_AVAILABILITY_HEARTBEAT_ESCALATED', 'MISSION_AVAILABILITY_HEARTBEAT_REASSIGNED'].includes(row.event_type)) {
         throw new Error('UNSUPPORTED_HEARTBEAT_OUTBOX_EVENT');
       }
 
@@ -73,33 +73,41 @@ export async function dispatchMissionHeartbeatOutbox(
 
       const payload = row.payload || {};
       const tail = String(payload.tail_number || quoteResult.data.aircraft_tail_number || '').trim();
+      const isReassigned = row.event_type === 'MISSION_AVAILABILITY_HEARTBEAT_REASSIGNED';
       const isPrimary = payload.is_primary === true || quoteResult.data.is_selected === true;
-      const role = isPrimary ? 'PRIMARY OPERATOR' : `ORM POSITION ${quoteResult.data.selection_rank ?? 'BACKUP'}`;
+      const role = isReassigned ? 'FORMER PRIMARY OPERATOR' : isPrimary ? 'PRIMARY OPERATOR' : `ORM POSITION ${quoteResult.data.selection_rank ?? 'BACKUP'}`;
       const route = [missionResult.data?.departure_airport, missionResult.data?.destination_airport]
         .filter(Boolean).join(' → ') || 'Route details available in the portal';
       const deadlineRaw = String(payload.response_deadline || '');
       const deadline = deadlineRaw && Number.isFinite(Date.parse(deadlineRaw))
         ? new Date(deadlineRaw)
         : null;
-      const deadlineUtc = deadline ? deadline.toISOString() : 'See live portal deadline';
-      const deadlineWat = deadline
+      const deadlineUtc = isReassigned ? 'Mission slot released' : deadline ? deadline.toISOString() : 'See live portal deadline';
+      const deadlineWat = isReassigned ? 'Mission slot released' : deadline
         ? deadline.toLocaleString('en-GB', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' }) + ' WAT'
         : 'See live portal deadline';
       const portalLink = buildPortalLink(row.mission_id, row.heartbeat_id);
 
       const escalationLevel = Number(payload.escalation_level || 0);
       const isEscalated = row.event_type === 'MISSION_AVAILABILITY_HEARTBEAT_ESCALATED' || escalationLevel > 0;
-      const subject = isEscalated
-        ? `[MISSED MISSION WARNING] Mission #${row.mission_id} — immediate aircraft availability response required`
-        : `[ACTION REQUIRED] Mission #${row.mission_id} — aircraft availability confirmation`;
+      const subject = isReassigned
+        ? `[MISSION REASSIGNED] Mission #${row.mission_id} — your previous slot has been released`
+        : isEscalated
+          ? `[MISSED MISSION WARNING] Mission #${row.mission_id} — immediate aircraft availability response required`
+          : `[ACTION REQUIRED] Mission #${row.mission_id} — aircraft availability confirmation`;
       const text = [
-        isEscalated ? '15D WINGS™ — MISSED MISSION WARNING' : '15D WINGS™ ORM AIRCRAFT AVAILABILITY CHECK',
+        isReassigned ? '15D WINGS™ — MISSION REASSIGNED' : isEscalated ? '15D WINGS™ — MISSED MISSION WARNING' : '15D WINGS™ ORM AIRCRAFT AVAILABILITY CHECK',
         `Mission: ${row.mission_id}`,
         `Your position: ${role}`,
         `Aircraft tail: ${tail || 'Not supplied'}`,
         `Route: ${route}`,
         `Response deadline: ${deadlineUtc} (${deadlineWat})`,
         ...(isEscalated ? ['WARNING: The first availability response window was missed. This is the final response window before the ORM marks the asset unavailable and evaluates automatic rotation.'] : []),
+        ...(isReassigned ? [
+          `Replacement operator: ${String(payload.replacement_operator_id || 'Selected by ORM')}`,
+          `Replacement tail: ${String(payload.replacement_tail_number || 'See mission workspace')}`,
+          'The ORM has released your previous primary slot. Do not continue to represent the aircraft as assigned to this mission.',
+        ] : []),
         '',
         'Confirm the aircraft state in the authenticated operator portal:',
         'AVAILABLE — aircraft remains available for this mission.',
@@ -120,9 +128,9 @@ export async function dispatchMissionHeartbeatOutbox(
         <div style="background:#09090D;color:#F8FAFC;font-family:Arial,sans-serif;padding:28px 18px">
           <div style="max-width:600px;margin:0 auto;background:#14151E;border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:26px">
             <div style="font-size:11px;letter-spacing:2px;color:#38BDF8">15D WINGS™ · ORM AVAILABILITY CONTROL</div>
-            <h2 style="color:#fff;margin:12px 0">${isEscalated ? 'MISSED MISSION WARNING — final response window' : 'Aircraft availability confirmation required'}</h2>
+            <h2 style="color:#fff;margin:12px 0">${isReassigned ? 'MISSION REASSIGNED — previous slot released' : isEscalated ? 'MISSED MISSION WARNING — final response window' : 'Aircraft availability confirmation required'}</h2>
             <p>Hello ${escapeHtml(operatorResult.data?.company_name || 'Operator Team')},</p>
-            <p>${isEscalated ? 'The first availability response window was missed. Respond immediately before the ORM marks this aircraft unavailable and evaluates automatic rotation.' : 'A live availability confirmation is required for your position in this mission\'s Operator Rotational Matrix.'}</p>
+            <p>${isReassigned ? 'The ORM has released your previous primary slot and selected another positioned candidate. Do not continue to represent the previous aircraft as assigned to this mission.' : isEscalated ? 'The first availability response window was missed. Respond immediately before the ORM marks this aircraft unavailable and evaluates automatic rotation.' : 'A live availability confirmation is required for your position in this mission\'s Operator Rotational Matrix.'}</p>
             <div style="background:#09090D;border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:14px;margin:16px 0">
               <p><strong>Mission:</strong> ${escapeHtml(row.mission_id)}</p>
               <p><strong>ORM position:</strong> ${escapeHtml(role)}</p>
@@ -130,13 +138,7 @@ export async function dispatchMissionHeartbeatOutbox(
               <p><strong>Route:</strong> ${escapeHtml(route)}</p>
               <p><strong>Response deadline:</strong> ${escapeHtml(deadlineWat)}</p>
             </div>
-            <p>Choose the actual aircraft state in the authenticated portal:</p>
-            <ul>
-              <li><strong>AVAILABLE</strong> — aircraft remains available.</li>
-              <li><strong>SOFT_HELD</strong> — aircraft remains on soft hold for this mission.</li>
-              <li><strong>COMMITTED_ELSEWHERE</strong> — aircraft has been committed to another party.</li>
-              <li><strong>UNAVAILABLE</strong> — aircraft can no longer support this mission.</li>
-            </ul>
+            ${isReassigned ? `<p><strong>Replacement operator:</strong> ${escapeHtml(payload.replacement_operator_id || 'Selected by ORM')}</p><p><strong>Replacement tail:</strong> ${escapeHtml(payload.replacement_tail_number || 'See mission workspace')}</p>` : `<p>Choose the actual aircraft state in the authenticated portal:</p><ul><li><strong>AVAILABLE</strong> — aircraft remains available.</li><li><strong>SOFT_HELD</strong> — aircraft remains on soft hold for this mission.</li><li><strong>COMMITTED_ELSEWHERE</strong> — aircraft has been committed to another party.</li><li><strong>UNAVAILABLE</strong> — aircraft can no longer support this mission.</li></ul>`}
             ${safeLink}
             <p style="font-size:12px;color:#94A3B8">A non-response by the deadline is recorded as an availability miss. A primary-asset miss may trigger automatic ORM rotation to the next eligible, freshly confirmed candidate.</p>
             <p style="font-size:11px;color:#64748B;border-top:1px solid rgba(255,255,255,.08);padding-top:14px">Automated mission control notification from 15D Wings™. This is an availability check, not a final dispatch instruction.</p>
@@ -148,8 +150,8 @@ export async function dispatchMissionHeartbeatOutbox(
         subject,
         text,
         html,
-        template: isEscalated ? 'ORM_AIRCRAFT_AVAILABILITY_HEARTBEAT_ESCALATION' : 'ORM_AIRCRAFT_AVAILABILITY_HEARTBEAT',
-        metadata: { request_id: 'mission_hb_' + row.heartbeat_id.replace(/-/g, '') },
+        template: isReassigned ? 'ORM_MISSION_REASSIGNED' : isEscalated ? 'ORM_AIRCRAFT_AVAILABILITY_HEARTBEAT_ESCALATION' : 'ORM_AIRCRAFT_AVAILABILITY_HEARTBEAT',
+        metadata: { request_id: 'mission_hb_' + row.id.replace(/-/g, '') },
       });
       dispatched = result.dispatched;
       reason = result.reason || null;
