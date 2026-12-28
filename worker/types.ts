@@ -28,6 +28,8 @@ export interface OccWorkerEnv {
   APP_URL?: string;
   /** HTTPS base URL for the public client MTLEG opportunity page. */
   MTLEG_PUBLIC_URL?: string;
+  /** HTTPS root of the authenticated Ground Intelligence / Protocol portal. */
+  GIO_PORTAL_URL?: string;
   MTLEG_VAT_RATE?: string;
   MTLEG_PROCESSING_RATE_BANK_TRANSFER?: string;
   MTLEG_USD_PER_NGN?: string;
