@@ -69,10 +69,10 @@ returns trigger language plpgsql security definer
 set search_path to 'pg_catalog','public','pg_temp'
 as $$
 begin
+  if coalesce(auth.jwt()->>'role','')<>'service_role' then return new; end if;
   if new.payment_verified is true
      and (tg_op='INSERT' or old.payment_verified is distinct from new.payment_verified
        or old.payment_status is distinct from new.payment_status or old.status is distinct from new.status) then
-    perform set_config('request.jwt.claims','{"role":"service_role"}',true);
     perform public.refresh_mission_primary_operator_quote(new.id);
   end if;
   return new;
