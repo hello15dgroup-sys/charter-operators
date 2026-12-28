@@ -54,7 +54,7 @@ export async function dispatchMissionHeartbeatOutbox(
     let dispatched = false;
     let reason: string | null = null;
     try {
-      if (row.event_type !== 'MISSION_AVAILABILITY_HEARTBEAT_REQUESTED') {
+      if (!['MISSION_AVAILABILITY_HEARTBEAT_REQUESTED', 'MISSION_AVAILABILITY_HEARTBEAT_ESCALATED'].includes(row.event_type)) {
         throw new Error('UNSUPPORTED_HEARTBEAT_OUTBOX_EVENT');
       }
 
@@ -87,14 +87,19 @@ export async function dispatchMissionHeartbeatOutbox(
         : 'See live portal deadline';
       const portalLink = buildPortalLink(row.mission_id, row.heartbeat_id);
 
-      const subject = `[ACTION REQUIRED] Mission #${row.mission_id} — aircraft availability confirmation`;
+      const escalationLevel = Number(payload.escalation_level || 0);
+      const isEscalated = row.event_type === 'MISSION_AVAILABILITY_HEARTBEAT_ESCALATED' || escalationLevel > 0;
+      const subject = isEscalated
+        ? `[MISSED MISSION WARNING] Mission #${row.mission_id} — immediate aircraft availability response required`
+        : `[ACTION REQUIRED] Mission #${row.mission_id} — aircraft availability confirmation`;
       const text = [
-        '15D Wings™ ORM AIRCRAFT AVAILABILITY CHECK',
+        isEscalated ? '15D WINGS™ — MISSED MISSION WARNING' : '15D WINGS™ ORM AIRCRAFT AVAILABILITY CHECK',
         `Mission: ${row.mission_id}`,
         `Your position: ${role}`,
         `Aircraft tail: ${tail || 'Not supplied'}`,
         `Route: ${route}`,
         `Response deadline: ${deadlineUtc} (${deadlineWat})`,
+        ...(isEscalated ? ['WARNING: The first availability response window was missed. This is the final response window before the ORM marks the asset unavailable and evaluates automatic rotation.'] : []),
         '',
         'Confirm the aircraft state in the authenticated operator portal:',
         'AVAILABLE — aircraft remains available for this mission.',
@@ -115,9 +120,9 @@ export async function dispatchMissionHeartbeatOutbox(
         <div style="background:#09090D;color:#F8FAFC;font-family:Arial,sans-serif;padding:28px 18px">
           <div style="max-width:600px;margin:0 auto;background:#14151E;border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:26px">
             <div style="font-size:11px;letter-spacing:2px;color:#38BDF8">15D WINGS™ · ORM AVAILABILITY CONTROL</div>
-            <h2 style="color:#fff;margin:12px 0">Aircraft availability confirmation required</h2>
+            <h2 style="color:#fff;margin:12px 0">${isEscalated ? 'MISSED MISSION WARNING — final response window' : 'Aircraft availability confirmation required'}</h2>
             <p>Hello ${escapeHtml(operatorResult.data?.company_name || 'Operator Team')},</p>
-            <p>A live availability confirmation is required for your position in this mission's Operator Rotational Matrix.</p>
+            <p>${isEscalated ? 'The first availability response window was missed. Respond immediately before the ORM marks this aircraft unavailable and evaluates automatic rotation.' : 'A live availability confirmation is required for your position in this mission\'s Operator Rotational Matrix.'}</p>
             <div style="background:#09090D;border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:14px;margin:16px 0">
               <p><strong>Mission:</strong> ${escapeHtml(row.mission_id)}</p>
               <p><strong>ORM position:</strong> ${escapeHtml(role)}</p>
@@ -143,7 +148,7 @@ export async function dispatchMissionHeartbeatOutbox(
         subject,
         text,
         html,
-        template: 'ORM_AIRCRAFT_AVAILABILITY_HEARTBEAT',
+        template: isEscalated ? 'ORM_AIRCRAFT_AVAILABILITY_HEARTBEAT_ESCALATION' : 'ORM_AIRCRAFT_AVAILABILITY_HEARTBEAT',
         metadata: { request_id: 'mission_hb_' + row.heartbeat_id.replace(/-/g, '') },
       });
       dispatched = result.dispatched;
