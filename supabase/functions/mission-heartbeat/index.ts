@@ -1,6 +1,8 @@
-import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+const edgeRuntime = (globalThis as unknown as {
+  Deno: { serve: (handler: () => Response | Promise<Response>) => void };
+}).Deno;
 
-Deno.serve(() => new Response(
+edgeRuntime.serve(() => new Response(
   JSON.stringify({
     success: false,
     error: {
