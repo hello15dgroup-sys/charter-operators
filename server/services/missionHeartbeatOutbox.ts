@@ -22,7 +22,7 @@ function escapeHtml(value: unknown): string {
 }
 
 function buildPortalLink(missionId: string, heartbeatId: string): string | null {
-  const base = String(process.env.APP_URL || '').trim();
+  const base = String(process.env.MTLEG_PUBLIC_URL || process.env.APP_URL || '').trim();
   if (!base) return null;
   try {
     const url = new URL('/', base);
