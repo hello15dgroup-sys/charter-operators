@@ -122,7 +122,7 @@ export async function dispatchGioNotificationOutbox(
         template: isStandby ? 'GIO_STANDBY_ASSIGNMENT' : isReassigned ? 'GIO_TASK_REASSIGNED' : 'GIO_TASK_ASSIGNED',
         metadata: { request_id: `gio_task_${row.id.replace(/-/g, '')}` },
       });
-      if (!delivery.ok) throw new Error(delivery.reason);
+      if (!delivery.dispatched) throw new Error(delivery.reason || 'GIO_NOTIFICATION_DELIVERY_FAILED');
 
       const { error: completeError } = await client.rpc('gio_complete_mission_notification_outbox', {
         p_outbox_id: row.id,
