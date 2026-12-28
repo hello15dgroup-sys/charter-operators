@@ -153,8 +153,28 @@ export async function dispatchMissionHeartbeatOutbox(
           </div>
         </div>`;
 
+      let secondaryCc: string | undefined;
+      if (isEscalated && isPrimary && !isReassigned) {
+        const { data: secondaryQuote } = await admin.from('operator_quotes')
+          .select('operator_id')
+          .eq('mission_id', row.mission_id)
+          .eq('is_selected', false)
+          .eq('status', 'POSITIONED')
+          .order('selection_rank', { ascending: true })
+          .limit(1)
+          .maybeSingle();
+        if (secondaryQuote?.operator_id) {
+          const { data: secondaryOperator } = await admin.from('operators')
+            .select('contact_email')
+            .eq('operator_id', secondaryQuote.operator_id)
+            .maybeSingle();
+          secondaryCc = String(secondaryOperator?.contact_email || '').trim() || undefined;
+        }
+      }
+
       const result = await dispatchGasEmail({
         to: recipient,
+        ...(secondaryCc ? { cc: secondaryCc } : {}),
         subject,
         text,
         html,
