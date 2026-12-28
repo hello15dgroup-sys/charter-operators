@@ -3041,6 +3041,77 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
   }
 
   const quotedAmount = Number(req.body?.quoted_amount || msn.disclosed_commercial_amount).toFixed(2);
+  const quoteValue = Number(quotedAmount);
+  const quoteCurrency = String(req.body?.currency || msn.currency || '').trim().toUpperCase();
+  if (!Number.isFinite(quoteValue) || quoteValue <= 0 || !/^[A-Z]{3}$/.test(quoteCurrency)) {
+    sendError(res, 422, 'INVALID_QUOTE_VALUE', 'Enter a valid positive quotation and three-letter currency code.', req.requestId);
+    return;
+  }
+  if (!auth.ormOperatorCode) {
+    sendError(res, 403, 'ORM_IDENTITY_REQUIRED', 'Your organisation must be linked to an ORM operator identity before submitting a mission quote.', req.requestId);
+    return;
+  }
+  const db = getSupabaseAdmin();
+  if (!db) {
+    sendError(res, 503, 'ORM_QUOTE_STORE_UNAVAILABLE', 'The authoritative ORM quote store is unavailable. The quotation has not been accepted.', req.requestId);
+    return;
+  }
+  const { data: ormOperator, error: ormOperatorError } = await db.from('operators')
+    .select('operator_id,company_name').eq('operator_id', auth.ormOperatorCode).maybeSingle();
+  if (ormOperatorError || !ormOperator) {
+    sendError(res, 403, 'ORM_OPERATOR_NOT_FOUND', 'The linked ORM operator record could not be verified.', req.requestId);
+    return;
+  }
+  const estimatedAvailabilityAt = new Date(String(req.body?.estimated_availability_at || msn.operating_window_start));
+  const quoteValidUntil = new Date(String(req.body?.valid_until || msn.response_deadline));
+  if (!Number.isFinite(estimatedAvailabilityAt.getTime()) || !Number.isFinite(quoteValidUntil.getTime())) {
+    sendError(res, 422, 'INVALID_QUOTE_VALIDITY', 'The aircraft availability and quotation validity times must be valid dates.', req.requestId);
+    return;
+  }
+  const quoteRecord = {
+    mission_id: msn.id,
+    operator_id: auth.ormOperatorCode,
+    operator_name: String(ormOperator.company_name || auth.fullName),
+    aircraft_tail_number: ac.registration,
+    aircraft_type: String((ac as any).model || (ac as any).aircraft_type || (ac as any).category || 'UNSPECIFIED'),
+    quote_amount: quoteValue,
+    quote_currency_code: quoteCurrency,
+    estimated_availability_at: estimatedAvailabilityAt.toISOString(),
+    valid_until: quoteValidUntil.toISOString(),
+    notes: String(req.body?.notes || ''),
+    status: 'SUBMITTED',
+    selection_rank: null,
+    is_selected: false,
+    created_by: auth.userId,
+    updated_at: new Date().toISOString(),
+  };
+  const { data: existingOrmQuote, error: existingOrmQuoteError } = await db.from('operator_quotes')
+    .select('id').eq('mission_id', msn.id).eq('operator_id', auth.ormOperatorCode)
+    .order('created_at', { ascending: false }).limit(1).maybeSingle();
+  if (existingOrmQuoteError) {
+    sendError(res, 503, 'ORM_QUOTE_LOOKUP_FAILED', 'The existing ORM quotation could not be checked.', req.requestId);
+    return;
+  }
+  const persistedQuote = existingOrmQuote?.id
+    ? await db.from('operator_quotes').update(quoteRecord).eq('id', existingOrmQuote.id).select('id').single()
+    : await db.from('operator_quotes').insert(quoteRecord).select('id').single();
+  if (persistedQuote.error || !persistedQuote.data) {
+    sendError(res, 422, 'ORM_QUOTE_PERSIST_FAILED', 'The quotation could not be recorded in the authoritative ORM matrix.', req.requestId, {
+      reason: persistedQuote.error?.message || 'QUOTE_WRITE_FAILED',
+    });
+    return;
+  }
+  const { data: ormAllocation, error: ormAllocationError } = await db.rpc('refresh_mission_primary_operator_quote', {
+    p_mission_id: msn.id,
+  });
+  if (ormAllocationError) {
+    sendError(res, 503, 'ORM_MATRIX_REFRESH_FAILED', 'The quotation was recorded, but the ORM matrix could not be recalculated. Do not treat the aircraft as assigned.', req.requestId, {
+      quote_id: persistedQuote.data.id,
+      reason: ormAllocationError.message,
+    });
+    return;
+  }
+
   const now = new Date().toISOString();
   const prev = msn.status;
   msn.quotes.push({
@@ -3055,7 +3126,8 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
     submitted_at: now,
   });
   msn.status = 'QUOTED';
-  msn.assigned_aircraft_id = ac.id;
+  if (ormAllocation?.selected === true && ormAllocation?.operator_id === auth.ormOperatorCode) msn.assigned_aircraft_id = ac.id;
+  else delete msn.assigned_aircraft_id;
   msn.disclosed_commercial_amount = quotedAmount;
   msn.updated_at = now;
   msn.activity_log.unshift({
@@ -3101,7 +3173,7 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
 
   const body = {
     success: true,
-    data: envelopeMission(msn, auth),
+    data: { ...envelopeMission(msn, auth), orm_allocation: ormAllocation, orm_quote_id: persistedQuote.data.id },
     meta: { request_id: req.requestId!, timestamp: now },
   };
   storeIdempotencyResponse(idemp.cacheKey, idemp.payloadHash, 200, body);
