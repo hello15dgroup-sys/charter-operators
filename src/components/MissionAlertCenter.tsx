@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, BellRing, Volume2, VolumeX } from 'lucide-react';
 import { occApi, type MissionOrmHeartbeat } from '../lib/api';
 
-function decodeVapidKey(value: string): Uint8Array {
+function decodeVapidKey(value: string): ArrayBuffer {
   const padding = '='.repeat((4 - value.length % 4) % 4);
   const raw = window.atob((value + padding).replace(/-/g, '+').replace(/_/g, '/'));
-  return Uint8Array.from(raw, (character) => character.charCodeAt(0));
+  return Uint8Array.from(raw, (character) => character.charCodeAt(0)).buffer as ArrayBuffer;
 }
 
 function playMissionChime(context: AudioContext) {
