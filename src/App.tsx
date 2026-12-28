@@ -64,6 +64,7 @@ import { FinancialsOficView } from './views/FinancialsOficView';
 import { EmptyLegsView } from './views/EmptyLegsView';
 import { FleetView } from './views/FleetView';
 import { MissionsPivotView } from './views/MissionsPivotView';
+import MissionAlertCenter from './components/MissionAlertCenter';
 import { PlatformDeskView } from './views/PlatformDeskView';
 import { HelpSupportView } from './views/HelpSupportView';
 
@@ -812,6 +813,8 @@ export default function App() {
             </LiquidGlassButton>
           </div>
         </header>
+
+        <MissionAlertCenter />
 
         {me.sle_required && (
           <div className="mx-6 mt-5 rounded-xl border border-amber-300/25 bg-[#17150F] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
