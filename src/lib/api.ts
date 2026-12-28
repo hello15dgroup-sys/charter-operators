@@ -59,6 +59,29 @@ export class ApiError extends Error {
   }
 }
 
+export type MissionAvailabilityResponse = 'AVAILABLE' | 'SOFT_HELD' | 'COMMITTED_ELSEWHERE' | 'UNAVAILABLE';
+
+export interface MissionOrmHeartbeat {
+  mission_id: string;
+  operator_id: string;
+  operator_quote_id: string;
+  tail_number: string;
+  quote_status: string;
+  is_primary: boolean;
+  selection_rank: number | null;
+  readiness_status: string;
+  last_response: string | null;
+  last_response_at: string | null;
+  next_ping_at: string | null;
+  heartbeat_interval_seconds: number;
+  pending_heartbeat_id: string | null;
+  pending_timeout_at: string | null;
+  pending_sequence_no: number | null;
+  departure_airport: string | null;
+  arrival_airport: string | null;
+  etd: string | null;
+}
+
 interface MasterResponse<T> {
   success: boolean;
   data?: T;
@@ -755,6 +778,25 @@ export const occApi = {
 
   // Missions, Assurance, Heartbeat, Execution & Pivot (§7–§10)
   getEngagements: () => request<Array<ResourceControls<MissionEngagement>>>('/missions/engagements'),
+  getOrmMissionHeartbeats: () => request<MissionOrmHeartbeat[]>('/missions/orm-heartbeats'),
+  respondToOrmHeartbeat: (heartbeatId: string, response: MissionAvailabilityResponse, idempotencyKey: string) =>
+    request<{ success: boolean; heartbeat_id: string; availability_state: string; rotation?: Record<string, unknown> }>(
+      `/missions/orm-heartbeats/${heartbeatId}/respond`,
+      { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify({ response }) },
+    ),
+  recordOrmHeartbeatEvent: (heartbeatId: string, eventType: string, idempotencyKey: string, payload: Record<string, unknown> = {}) =>
+    request<{ recorded: boolean }>(
+      `/missions/orm-heartbeats/${heartbeatId}/events`,
+      { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify({ event_type: eventType, payload }) },
+    ),
+  registerOrmPushSubscription: (body: { endpoint: string; p256dh: string; auth: string; user_agent: string }) =>
+    request<{ subscription_id: string }>('/missions/orm-heartbeats/push-subscriptions', {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+  revokeOrmPushSubscription: (endpoint: string) =>
+    request<{ revoked: boolean }>('/missions/orm-heartbeats/push-subscriptions', {
+      method: 'DELETE', body: JSON.stringify({ endpoint }),
+    }),
   submitQuote: (
     offerId: string,
     body: { quoted_amount: string; currency: string; aircraft_id: string; notes: string },
