@@ -3062,10 +3062,9 @@ operatorRouter.post('/missions/offers/:offer_id/quote', async (req: Authenticate
     sendError(res, 403, 'ORM_OPERATOR_NOT_FOUND', 'The linked ORM operator record could not be verified.', req.requestId);
     return;
   }
-  const estimatedAvailabilityAt = new Date(String(req.body?.estimated_availability_at || msn.operating_window_start));
   const quoteValidUntil = new Date(String(req.body?.valid_until || msn.response_deadline));
-  if (!Number.isFinite(estimatedAvailabilityAt.getTime()) || !Number.isFinite(quoteValidUntil.getTime())) {
-    sendError(res, 422, 'INVALID_QUOTE_VALIDITY', 'The aircraft availability and quotation validity times must be valid dates.', req.requestId);
+  if (!Number.isFinite(quoteValidUntil.getTime())) {
+    sendError(res, 422, 'INVALID_QUOTE_VALIDITY', 'The quotation validity time must be a valid date.', req.requestId);
     return;
   }
   const quoteRecord = {
