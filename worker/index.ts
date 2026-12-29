@@ -376,6 +376,17 @@ export default {
     latestExecutionContext = ctx;
 
     const url = new URL(request.url);
+    if (url.pathname === '/api/omaep/vapid-public-key' && request.method === 'GET') {
+      const publicKey = String(env.OMAEP_VAPID_PUBLIC_KEY || '').trim();
+      if (!publicKey) {
+        return new Response(JSON.stringify({ success: false, error: { code: 'VAPID_PUBLIC_KEY_NOT_CONFIGURED', message: 'Web Push is not configured on this OCC deployment.' } }), {
+          status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true, public_key: publicKey }), {
+        status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=300' },
+      });
+    }
     if (url.pathname.startsWith('/api/comms')) return handleCommsProxy(request, env);
     const isApiRoute =
       url.pathname.startsWith('/v1/') || url.pathname.startsWith('/api/');
