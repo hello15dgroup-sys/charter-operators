@@ -4,7 +4,7 @@ import { buildWebPushRequest } from './webPush.ts';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-function encode(value: Uint8Array): string {
+function encode(value): string {
   let binary = '';
   for (const byte of value) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
@@ -14,17 +14,17 @@ function decode(value: string): Uint8Array {
   const binary = atob(normalized + '='.repeat((4 - normalized.length % 4) % 4));
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
-function concat(...parts: Uint8Array[]): Uint8Array {
+function concat(...parts): Uint8Array {
   const output = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
   let offset = 0;
   for (const part of parts) { output.set(part, offset); offset += part.length; }
   return output;
 }
-async function hmac(keyBytes: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
+async function hmac(keyBytes, data):  {
   const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, data));
 }
-async function expand(prk: Uint8Array, info: Uint8Array, length: number): Promise<Uint8Array> {
+async function expand(prk, info, length):  {
   let previous = new Uint8Array(0);
   const output = new Uint8Array(length);
   let offset = 0;
@@ -41,12 +41,12 @@ describe('OMAEP Web Push', () => {
   test('creates an RFC 8291 encrypted record and a verifiable VAPID token', async () => {
     const vapidPair = await crypto.subtle.generateKey(
       { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'],
-    ) as CryptoKeyPair;
+    );
     const vapidPublic = new Uint8Array(await crypto.subtle.exportKey('raw', vapidPair.publicKey));
     const vapidPrivateJwk = await crypto.subtle.exportKey('jwk', vapidPair.privateKey);
     const subscriberPair = await crypto.subtle.generateKey(
       { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'],
-    ) as CryptoKeyPair;
+    );
     const subscriberPublic = new Uint8Array(await crypto.subtle.exportKey('raw', subscriberPair.publicKey));
     const auth = crypto.getRandomValues(new Uint8Array(16));
     const config = {
