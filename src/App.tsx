@@ -142,24 +142,36 @@ export default function App() {
     if (!me?.user_id || !me.orm_operator_code) return;
     const token = getAuthToken();
     if (!token) return;
-    void fetch('/api/comms/conversations?scope_type=ORM', {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'X-15D-ORM-Identity': me.orm_operator_code,
-      },
-      cache: 'no-store',
-    }).then(async (response) => {
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data?.success) {
-        console.warn('[15D OCC] ORM↔ICC room provisioning did not complete.', {
-          status: response.status,
-          code: data?.error?.code || null,
-          message: data?.error?.message || 'Unknown communications provisioning failure.',
+    let active = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const provisionRoom = async () => {
+      try {
+        const response = await fetch('/api/comms/conversations?scope_type=ORM', {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-15D-ORM-Identity': me.orm_operator_code,
+          },
+          cache: 'no-store',
         });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data?.success) {
+          console.warn('[15D OCC] ORM↔ICC room provisioning did not complete.', {
+            status: response.status,
+            code: data?.error?.code || null,
+            message: data?.error?.message || 'Unknown communications provisioning failure.',
+          });
+          if (active) retryTimer = setTimeout(() => void provisionRoom(), 30000);
+        }
+      } catch (error) {
+        console.warn('[15D OCC] ORM↔ICC room provisioning request failed.', error);
+        if (active) retryTimer = setTimeout(() => void provisionRoom(), 30000);
       }
-    }).catch((error) => {
-      console.warn('[15D OCC] ORM↔ICC room provisioning request failed.', error);
-    });
+    };
+    void provisionRoom();
+    return () => {
+      active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, [me?.user_id, me?.orm_operator_code]);
 
   const searchAircraftModels = useCallback(
