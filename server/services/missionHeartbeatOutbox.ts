@@ -154,7 +154,6 @@ export async function dispatchMissionHeartbeatOutbox(
       if (missionResult.error) throw new Error('MISSION_LOOKUP_FAILED: ' + missionResult.error.message);
 
       const recipient = String(operatorResult.data?.contact_email || '').trim();
-      if (!recipient) throw new Error('OPERATOR_CONTACT_EMAIL_MISSING');
       if (!quoteResult.data) throw new Error('OPERATOR_QUOTE_NOT_FOUND');
 
       const payload = row.payload || {};
@@ -175,6 +174,7 @@ export async function dispatchMissionHeartbeatOutbox(
       const portalLink = buildPortalLink(row.mission_id, row.heartbeat_id);
 
       await dispatchHeartbeatWebPush(admin, row, payload, tail, route, deadline, isReassigned);
+      if (!recipient) throw new Error('OPERATOR_CONTACT_EMAIL_MISSING');
 
       const escalationLevel = Number(payload.escalation_level || 0);
       const isEscalated = row.event_type === 'MISSION_AVAILABILITY_HEARTBEAT_ESCALATED' || escalationLevel > 0;
