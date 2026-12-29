@@ -7,8 +7,10 @@ type Message = { id:string; seq?:number; actor_type:string; actor_id:string; bod
 
 function apiError(data:any,fallback:string):string {
   const code=String(data?.error?.code||data?.code||'').trim();
+  const upstreamCode=String(data?.error?.details?.upstream_code||'').trim();
   const message=String(data?.error?.message||data?.message||fallback).trim();
-  return code ? `${code}: ${message}` : message;
+  const diagnostic=[code,upstreamCode].filter(Boolean).join(' → ');
+  return diagnostic ? `${diagnostic}: ${message}` : message;
 }
 
 export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string}) {
