@@ -1,4 +1,5 @@
 const encoder = new TextEncoder();
+type Bytes = Uint8Array<ArrayBuffer>;
 
 export interface WebPushSubscription {
   endpoint: string;
@@ -12,20 +13,20 @@ export interface WebPushConfig {
   subject: string;
 }
 
-function decodeBase64Url(value: string): Uint8Array {
+function decodeBase64Url(value: string): Bytes {
   const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
   const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
   const binary = atob(padded);
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
-function encodeBase64Url(value: Uint8Array): string {
+function encodeBase64Url(value: Bytes): string {
   let binary = '';
   for (const byte of value) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-function concatBytes(...parts: Uint8Array[]): Uint8Array {
+function concatBytes(...parts: Bytes[]): Bytes {
   const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let offset = 0;
   for (const part of parts) {
@@ -35,12 +36,12 @@ function concatBytes(...parts: Uint8Array[]): Uint8Array {
   return output;
 }
 
-async function hmacSha256(keyBytes: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
+async function hmacSha256(keyBytes: Bytes, data: Bytes): Promise<Bytes> {
   const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, data));
 }
 
-async function hkdfExpand(prk: Uint8Array, info: Uint8Array, length: number): Promise<Uint8Array> {
+async function hkdfExpand(prk: Bytes, info: Bytes, length: number): Promise<Bytes> {
   const output = new Uint8Array(length);
   let previous = new Uint8Array(0);
   let offset = 0;
@@ -55,7 +56,7 @@ async function hkdfExpand(prk: Uint8Array, info: Uint8Array, length: number): Pr
   return output;
 }
 
-async function hkdfExtract(salt: Uint8Array, input: Uint8Array): Promise<Uint8Array> {
+async function hkdfExtract(salt: Bytes, input: Bytes): Promise<Bytes> {
   return hmacSha256(salt, input);
 }
 
@@ -94,7 +95,7 @@ export async function buildWebPushRequest(
   payload: Record<string, unknown>,
   config: WebPushConfig,
   nowMs = Date.now(),
-): Promise<{ endpoint: string; headers: Record<string, string>; body: Uint8Array }> {
+): Promise<{ endpoint: string; headers: Record<string, string>; body: Bytes }> {
   const endpoint = String(subscription.endpoint || '').trim();
   let endpointUrl: URL;
   try { endpointUrl = new URL(endpoint); } catch { throw new Error('PUSH_ENDPOINT_INVALID'); }
