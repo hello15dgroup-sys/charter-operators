@@ -5,6 +5,14 @@ import { NeoCard, NeoInset } from '../components/NeumorphicPrimitives';
 type Conversation = { id:string; channel_type:string; scope_type:string; scope_key:string; status:'ACTIVE'|'SUSPENDED'|'CLOSED' };
 type Message = { id:string; seq?:number; actor_type:string; actor_id:string; body:string; created_at:string };
 
+function apiError(data:any,fallback:string):string {
+  const code=String(data?.error?.code||data?.code||'').trim();
+  const upstreamCode=String(data?.error?.details?.upstream_code||'').trim();
+  const message=String(data?.error?.message||data?.message||fallback).trim();
+  const diagnostic=[code,upstreamCode].filter(Boolean).join(' → ');
+  return diagnostic ? `${diagnostic}: ${message}` : message;
+}
+
 export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string}) {
   const [conversation,setConversation]=useState<Conversation|null>(null);
   const [messages,setMessages]=useState<Message[]>([]);
@@ -25,14 +33,14 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string})
         if(!token)throw new Error('Your OCC session is unavailable. Sign in again.');
         const response=await fetch('/api/comms/conversations?scope_type=ORM',{headers:{Authorization:'Bearer '+token,'X-15D-ORM-Identity':ormIdentity},cache:'no-store'});
         const data=await response.json().catch(()=>({}));
-        if(!response.ok||!data?.success)throw new Error(data?.error?.message||'Could not load the ORM communications room.');
+        if(!response.ok||!data?.success)throw new Error(apiError(data,'Could not load the ORM communications room.'));
         const room=(data.conversations||[]).find((item:Conversation)=>item.scope_type==='ORM'&&item.channel_type==='ORM_DIRECT')||null;
         if(active){
           setConversation(room);
           if(room){
             setStatus(room.status);
             if(room.status!=='ACTIVE')setError(room.status==='CLOSED'?'ICC has permanently discontinued this ORM conversation.':'ICC has suspended this ORM conversation.');
-          } else setError('No ORM chat is available. Your organisation relationship may not be linked.');
+          } else setError('ORM_CHAT_NOT_PROVISIONED: The communications service returned no active room for this verified organisation. Retry; if it persists, check the OCC↔Comms provisioning and ICC ORM membership.');
         }
       }catch(e:any){if(active)setError(e?.message||'Could not load OCC communications.');}
       finally{if(active)setLoading(false);}
@@ -63,7 +71,7 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string})
       try{
         const ticketResponse=await fetch('/api/comms/socket-ticket',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','X-15D-ORM-Identity':ormIdentity},body:JSON.stringify({conversation_id:conversation.id})});
         const ticket=await ticketResponse.json().catch(()=>({}));
-        if(!ticketResponse.ok||!ticket?.ticket)throw new Error(ticket?.error?.message||'Could not establish a secure chat connection.');
+        if(!ticketResponse.ok||!ticket?.ticket)throw new Error(apiError(ticket,'Could not establish a secure chat connection.'));
         if(!active)return;
         const socketUrl=new URL('/api/comms/conversations/'+conversation.id+'/socket',window.location.origin);
         socketUrl.protocol=socketUrl.protocol==='https:'?'wss:':'ws:';
@@ -89,7 +97,7 @@ export function CommsView({token,ormIdentity}:{token:string;ormIdentity:string})
       try{
         const historyResponse=await fetch('/api/comms/conversations/'+conversation.id+'/messages?limit=60',{headers:{Authorization:'Bearer '+token,'X-15D-ORM-Identity':ormIdentity},cache:'no-store'});
         const history=await historyResponse.json().catch(()=>({}));
-        if(!historyResponse.ok||!history?.success)throw new Error(history?.error?.message||'Could not load conversation history.');
+        if(!historyResponse.ok||!history?.success)throw new Error(apiError(history,'Could not load conversation history.'));
         if(active)setMessages(history.messages||[]);
         await connectSocket();
       }catch(e:any){if(active)setError(e?.message||'Could not load conversation history.');}

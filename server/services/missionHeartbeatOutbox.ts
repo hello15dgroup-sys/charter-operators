@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { dispatchGasEmail } from './mailer.ts';
+import { sendWebPushNotification } from './webPush.ts';
 
 type HeartbeatOutboxRow = {
   id: string;
@@ -19,6 +20,91 @@ function escapeHtml(value: unknown): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+async function dispatchHeartbeatWebPush(
+  admin: SupabaseClient,
+  row: HeartbeatOutboxRow,
+  payload: Record<string, unknown>,
+  tail: string,
+  route: string,
+  deadline: Date | null,
+  isReassigned: boolean,
+): Promise<void> {
+  const config = {
+    publicKey: String(process.env.OMAEP_VAPID_PUBLIC_KEY || '').trim(),
+    privateKey: String(process.env.OMAEP_VAPID_PRIVATE_KEY || '').trim(),
+    subject: String(process.env.OMAEP_VAPID_SUBJECT || 'mailto:ops@15dwings.com.ng').trim(),
+  };
+  // Email remains the guaranteed fallback until the VAPID pair is provisioned.
+  if (!config.publicKey || !config.privateKey) return;
+
+  const [{ data: subscriptions, error: subscriptionError }, { data: heartbeat, error: heartbeatError }] = await Promise.all([
+    admin.from('operator_mission_push_subscriptions')
+      .select('id,endpoint,p256dh_key,auth_key')
+      .eq('operator_id', row.operator_id)
+      .eq('is_active', true),
+    admin.from('mission_heartbeats')
+      .select('heartbeat_config_id')
+      .eq('id', row.heartbeat_id)
+      .maybeSingle(),
+  ]);
+  if (subscriptionError) throw new Error('PUSH_SUBSCRIPTION_LOOKUP_FAILED: ' + subscriptionError.message);
+  if (heartbeatError) throw new Error('PUSH_HEARTBEAT_LOOKUP_FAILED: ' + heartbeatError.message);
+  if (!subscriptions?.length || !heartbeat?.heartbeat_config_id) return;
+
+  const minutesRemaining = deadline
+    ? Math.max(0, Math.ceil((deadline.getTime() - Date.now()) / 60000))
+    : null;
+  const pushPayload = {
+    title: isReassigned ? '15D Wings™ Mission Reassigned' : '15D Wings™ Aircraft Availability',
+    body: isReassigned
+      ? `Mission ${row.mission_id}: your previous primary slot has been released.`
+      : `Mission ${row.mission_id}: confirm aircraft ${tail || 'assigned to your ORM position'} for ${route}.`,
+    mission_id: row.mission_id,
+    heartbeat_id: row.heartbeat_id,
+    tail_number: tail,
+    route,
+    ...(minutesRemaining === null ? {} : { minutes_remaining: minutesRemaining }),
+    url: buildPortalLink(row.mission_id, row.heartbeat_id) || '/',
+  };
+
+  for (const subscription of subscriptions) {
+    try {
+      const result = await sendWebPushNotification(subscription, pushPayload, config);
+      if (result.expired) {
+        await admin.from('operator_mission_push_subscriptions')
+          .update({ is_active: false, updated_at: new Date().toISOString() })
+          .eq('id', subscription.id);
+      }
+      if (!result.ok) {
+        console.warn('[15D OMAEP] Web Push endpoint rejected notification.', {
+          subscriptionId: subscription.id, status: result.status, missionId: row.mission_id,
+        });
+        continue;
+      }
+      const { error: auditError } = await admin.from('mission_backup_heartbeat_events').insert({
+        config_id: heartbeat.heartbeat_config_id,
+        heartbeat_id: row.heartbeat_id,
+        mission_id: row.mission_id,
+        operator_quote_id: row.operator_quote_id,
+        operator_id: row.operator_id,
+        event_type: 'PUSH_SENT',
+        idempotency_key: `OMAEP_PUSH_SENT:${row.heartbeat_id}:${subscription.id}`,
+        actor: 'OMAEP_PUSH_DISPATCH',
+        payload: { channel: 'WEB_PUSH', subscription_id: subscription.id, provider_status: result.status },
+      });
+      if (auditError && !/duplicate|unique/i.test(auditError.message)) {
+        console.error('[15D OMAEP] PUSH_SENT audit insert failed.', { missionId: row.mission_id, message: auditError.message });
+      }
+    } catch (error) {
+      console.error('[15D OMAEP] Web Push delivery failed; GAS email fallback continues.', {
+        missionId: row.mission_id,
+        subscriptionId: subscription.id,
+        reason: error instanceof Error ? error.message : 'WEB_PUSH_DELIVERY_FAILED',
+      });
+    }
+  }
 }
 
 function buildPortalLink(missionId: string, heartbeatId: string): string | null {
@@ -68,7 +154,6 @@ export async function dispatchMissionHeartbeatOutbox(
       if (missionResult.error) throw new Error('MISSION_LOOKUP_FAILED: ' + missionResult.error.message);
 
       const recipient = String(operatorResult.data?.contact_email || '').trim();
-      if (!recipient) throw new Error('OPERATOR_CONTACT_EMAIL_MISSING');
       if (!quoteResult.data) throw new Error('OPERATOR_QUOTE_NOT_FOUND');
 
       const payload = row.payload || {};
@@ -87,6 +172,9 @@ export async function dispatchMissionHeartbeatOutbox(
         ? deadline.toLocaleString('en-GB', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' }) + ' WAT'
         : 'See live portal deadline';
       const portalLink = buildPortalLink(row.mission_id, row.heartbeat_id);
+
+      await dispatchHeartbeatWebPush(admin, row, payload, tail, route, deadline, isReassigned);
+      if (!recipient) throw new Error('OPERATOR_CONTACT_EMAIL_MISSING');
 
       const escalationLevel = Number(payload.escalation_level || 0);
       const isEscalated = row.event_type === 'MISSION_AVAILABILITY_HEARTBEAT_ESCALATED' || escalationLevel > 0;

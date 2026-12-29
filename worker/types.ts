@@ -61,6 +61,9 @@ export interface OccWorkerEnv {
   GAS_LINK?: string;
   GAS_URL?: string;
   GAS_MAIL_SECRET?: string;
+  OMAEP_VAPID_PUBLIC_KEY?: string;
+  OMAEP_VAPID_PRIVATE_KEY?: string;
+  OMAEP_VAPID_SUBJECT?: string;
   OCC_SESSION_SECRET?: string;
   OCC_MFA_ENCRYPTION_KEY?: string;
   OCC_FILE_SIGNING_SECRET?: string;

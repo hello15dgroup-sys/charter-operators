@@ -135,6 +135,46 @@ export default function App() {
     72, 76, 74, 80, 82, 79, 85, 88, 84, 81, 86, 89, 85, 83, 84, 83,
   ]);
 
+  // Provision the ORM↔ICC room as soon as an authenticated ORM-linked
+  // organisation enters OCC. Room creation must not depend on the user first
+  // discovering or opening the Communications tab.
+  useEffect(() => {
+    if (!me?.user_id || !me.orm_operator_code) return;
+    const ormIdentity = me.orm_operator_code;
+    const token = getAuthToken();
+    if (!token) return;
+    let active = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const provisionRoom = async () => {
+      try {
+        const response = await fetch('/api/comms/conversations?scope_type=ORM', {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-15D-ORM-Identity': ormIdentity,
+          },
+          cache: 'no-store',
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data?.success) {
+          console.warn('[15D OCC] ORM↔ICC room provisioning did not complete.', {
+            status: response.status,
+            code: data?.error?.code || null,
+            message: data?.error?.message || 'Unknown communications provisioning failure.',
+          });
+          if (active) retryTimer = setTimeout(() => void provisionRoom(), 30000);
+        }
+      } catch (error) {
+        console.warn('[15D OCC] ORM↔ICC room provisioning request failed.', error);
+        if (active) retryTimer = setTimeout(() => void provisionRoom(), 30000);
+      }
+    };
+    void provisionRoom();
+    return () => {
+      active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [me?.user_id, me?.orm_operator_code]);
+
   const searchAircraftModels = useCallback(
     (query: string) => occApi.searchAircraftModels(query),
     [],
@@ -664,12 +704,12 @@ export default function App() {
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutGrid className="w-4 h-4" /> },
+    { id: 'communications', label: 'ICC Chat', icon: <MessageSquare className="w-4 h-4" /> },
     { id: 'company', label: 'My Company', icon: <Building2 className="w-4 h-4" /> },
     { id: 'compliance', label: 'Compliance', icon: <FileCheck2 className="w-4 h-4" /> },
     { id: 'fleet', label: 'Fleet', icon: <Plane className="w-4 h-4" /> },
     { id: 'empty-legs', label: 'Empty Legs', icon: <Plane className="w-4 h-4" /> },
     { id: 'missions', label: 'Missions', icon: <Briefcase className="w-4 h-4" /> },
-    { id: 'communications', label: 'ICC Communications', icon: <MessageSquare className="w-4 h-4" /> },
     { id: 'finance', label: 'Finance', icon: <Landmark className="w-4 h-4" /> },
     { id: 'activity', label: 'Activity', icon: <Activity className="w-4 h-4" /> },
     { id: 'help', label: 'Help & Support', icon: <BookOpen className="w-4 h-4" /> },

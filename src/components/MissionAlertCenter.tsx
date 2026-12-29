@@ -147,11 +147,13 @@ export default function MissionAlertCenter() {
         if (permission !== 'granted') {
           setPushStatus('Browser notification permission not granted');
         } else {
-          const vapidPublicKey = String((import.meta as any).env?.VITE_WEB_PUSH_VAPID_PUBLIC_KEY || '').trim();
-          if (!vapidPublicKey) {
-            setPushStatus('VAPID public key not configured; email remains the closed-tab fallback');
-          } else {
-            try {
+          try {
+            const keyResponse = await fetch('/api/omaep/vapid-public-key', { cache: 'no-store' });
+            const keyResult = await keyResponse.json().catch(() => ({}));
+            const vapidPublicKey = String(keyResult?.public_key || '').trim();
+            if (!keyResponse.ok || !vapidPublicKey) {
+              setPushStatus(keyResult?.error?.message || 'VAPID public key not configured; email remains the closed-tab fallback');
+            } else {
               const registration = serviceWorkerRef.current || await navigator.serviceWorker.ready;
               let subscription = await registration.pushManager.getSubscription();
               if (!subscription) {
@@ -169,9 +171,9 @@ export default function MissionAlertCenter() {
                 user_agent: navigator.userAgent,
               });
               setPushStatus('Web Push subscription registered');
-            } catch (pushError) {
-              setPushStatus(pushError instanceof Error ? pushError.message : 'Web Push registration failed');
             }
+          } catch (pushError) {
+            setPushStatus(pushError instanceof Error ? pushError.message : 'Web Push registration failed');
           }
         }
       }

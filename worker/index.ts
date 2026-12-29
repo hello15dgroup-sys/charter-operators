@@ -51,6 +51,9 @@ function syncBindingsToProcessEnv(cfEnv: OccWorkerEnv): void {
     'GAS_LINK',
     'GAS_URL',
     'GAS_MAIL_SECRET',
+    'OMAEP_VAPID_PUBLIC_KEY',
+    'OMAEP_VAPID_PRIVATE_KEY',
+    'OMAEP_VAPID_SUBJECT',
     'OCC_SESSION_SECRET',
     'COMMS_OCC_PROVISIONING_SECRET',
     'COMMS_OCC_ISSUER_SECRET',
@@ -167,7 +170,17 @@ async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Re
   const roomPermanentlyClosed = provisionResponse.status === 409 &&
     (provisionResult?.error?.code === 'CONVERSATION_CLOSED' || provisionResult?.error === 'CONVERSATION_CLOSED');
   if ((!provisionResponse.ok || !provisionResult?.success) && !roomPermanentlyClosed) {
-    return new Response(JSON.stringify({ success: false, error: { code: 'ORM_CONVERSATION_PROVISION_FAILED', message: provisionResult?.error?.message || provisionResult?.error || 'OCC conversation could not be provisioned.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    return new Response(JSON.stringify({
+      success: false,
+      error: {
+        code: 'ORM_CONVERSATION_PROVISION_FAILED',
+        message: provisionResult?.error?.message || provisionResult?.error || 'OCC conversation could not be provisioned.',
+        details: {
+          upstream_status: provisionResponse.status,
+          upstream_code: provisionResult?.error?.code || null,
+        },
+      },
+    }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
   }
 
   const incoming = new URL(request.url);
@@ -363,6 +376,17 @@ export default {
     latestExecutionContext = ctx;
 
     const url = new URL(request.url);
+    if (url.pathname === '/api/omaep/vapid-public-key' && request.method === 'GET') {
+      const publicKey = String(env.OMAEP_VAPID_PUBLIC_KEY || '').trim();
+      if (!publicKey) {
+        return new Response(JSON.stringify({ success: false, error: { code: 'VAPID_PUBLIC_KEY_NOT_CONFIGURED', message: 'Web Push is not configured on this OCC deployment.' } }), {
+          status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true, public_key: publicKey }), {
+        status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=300' },
+      });
+    }
     if (url.pathname.startsWith('/api/comms')) return handleCommsProxy(request, env);
     const isApiRoute =
       url.pathname.startsWith('/v1/') || url.pathname.startsWith('/api/');
