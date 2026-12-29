@@ -664,12 +664,12 @@ export default function App() {
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutGrid className="w-4 h-4" /> },
+    { id: 'communications', label: 'ICC Chat', icon: <MessageSquare className="w-4 h-4" /> },
     { id: 'company', label: 'My Company', icon: <Building2 className="w-4 h-4" /> },
     { id: 'compliance', label: 'Compliance', icon: <FileCheck2 className="w-4 h-4" /> },
     { id: 'fleet', label: 'Fleet', icon: <Plane className="w-4 h-4" /> },
     { id: 'empty-legs', label: 'Empty Legs', icon: <Plane className="w-4 h-4" /> },
     { id: 'missions', label: 'Missions', icon: <Briefcase className="w-4 h-4" /> },
-    { id: 'communications', label: 'ICC Communications', icon: <MessageSquare className="w-4 h-4" /> },
     { id: 'finance', label: 'Finance', icon: <Landmark className="w-4 h-4" /> },
     { id: 'activity', label: 'Activity', icon: <Activity className="w-4 h-4" /> },
     { id: 'help', label: 'Help & Support', icon: <BookOpen className="w-4 h-4" /> },
