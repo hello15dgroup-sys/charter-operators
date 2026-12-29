@@ -167,7 +167,17 @@ async function handleCommsProxy(request: Request, env: OccWorkerEnv): Promise<Re
   const roomPermanentlyClosed = provisionResponse.status === 409 &&
     (provisionResult?.error?.code === 'CONVERSATION_CLOSED' || provisionResult?.error === 'CONVERSATION_CLOSED');
   if ((!provisionResponse.ok || !provisionResult?.success) && !roomPermanentlyClosed) {
-    return new Response(JSON.stringify({ success: false, error: { code: 'ORM_CONVERSATION_PROVISION_FAILED', message: provisionResult?.error?.message || provisionResult?.error || 'OCC conversation could not be provisioned.' } }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    return new Response(JSON.stringify({
+      success: false,
+      error: {
+        code: 'ORM_CONVERSATION_PROVISION_FAILED',
+        message: provisionResult?.error?.message || provisionResult?.error || 'OCC conversation could not be provisioned.',
+        details: {
+          upstream_status: provisionResponse.status,
+          upstream_code: provisionResult?.error?.code || null,
+        },
+      },
+    }), { status: 503, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
   }
 
   const incoming = new URL(request.url);
