@@ -140,6 +140,7 @@ export default function App() {
   // discovering or opening the Communications tab.
   useEffect(() => {
     if (!me?.user_id || !me.orm_operator_code) return;
+    const ormIdentity = me.orm_operator_code;
     const token = getAuthToken();
     if (!token) return;
     let active = true;
@@ -149,7 +150,7 @@ export default function App() {
         const response = await fetch('/api/comms/conversations?scope_type=ORM', {
           headers: {
             Authorization: `Bearer ${token}`,
-            'X-15D-ORM-Identity': me.orm_operator_code,
+            'X-15D-ORM-Identity': ormIdentity,
           },
           cache: 'no-store',
         });
