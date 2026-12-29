@@ -660,6 +660,33 @@ export default function App() {
     );
   }
 
+  // Provision the ORM↔ICC room as soon as an authenticated ORM-linked
+  // organisation enters OCC. Room creation must not depend on the user first
+  // discovering or opening the Communications tab.
+  useEffect(() => {
+    if (!me?.user_id || !me.orm_operator_code) return;
+    const token = getAuthToken();
+    if (!token) return;
+    void fetch('/api/comms/conversations?scope_type=ORM', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-15D-ORM-Identity': me.orm_operator_code,
+      },
+      cache: 'no-store',
+    }).then(async (response) => {
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.success) {
+        console.warn('[15D OCC] ORM↔ICC room provisioning did not complete.', {
+          status: response.status,
+          code: data?.error?.code || null,
+          message: data?.error?.message || 'Unknown communications provisioning failure.',
+        });
+      }
+    }).catch((error) => {
+      console.warn('[15D OCC] ORM↔ICC room provisioning request failed.', error);
+    });
+  }, [me?.user_id, me?.orm_operator_code]);
+
   const displayCompanyName = getDisplayCompanyName(organisation.legal_name, organisation.trading_name);
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
