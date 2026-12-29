@@ -96,7 +96,15 @@ export async function buildWebPushRequest(
   nowMs = Date.now(),
 ): Promise<{ endpoint: string; headers: Record<string, string>; body: Uint8Array }> {
   const endpoint = String(subscription.endpoint || '').trim();
-  if (!endpoint.startsWith('https://')) throw new Error('PUSH_ENDPOINT_INVALID');
+  let endpointUrl: URL;
+  try { endpointUrl = new URL(endpoint); } catch { throw new Error('PUSH_ENDPOINT_INVALID'); }
+  const host = endpointUrl.hostname.toLowerCase();
+  const trustedPushHost = host === 'fcm.googleapis.com' ||
+    host.endsWith('.push.services.mozilla.com') ||
+    host.endsWith('.notify.windows.com') ||
+    host.endsWith('.push.apple.com');
+  if (endpointUrl.protocol !== 'https:' || endpointUrl.username || endpointUrl.password ||
+      endpointUrl.port || !trustedPushHost) throw new Error('PUSH_ENDPOINT_INVALID');
   if (!config.subject.startsWith('mailto:') && !config.subject.startsWith('https://')) {
     throw new Error('VAPID_SUBJECT_INVALID');
   }
