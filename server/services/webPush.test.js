@@ -56,7 +56,7 @@ describe('OMAEP Web Push', () => {
     };
     const payload = { mission_id: '15D-TEST01', heartbeat_id: 'hb-test', tail_number: '5N-TEST' };
     const built = await buildWebPushRequest({
-      endpoint: 'https://push.example.test/send/endpoint',
+      endpoint: 'https://fcm.googleapis.com/send/endpoint',
       p256dh_key: encode(subscriberPublic),
       auth_key: encode(auth),
     }, payload, config, 1_700_000_000_000);
@@ -81,7 +81,7 @@ describe('OMAEP Web Push', () => {
     );
     expect(verified).toBe(true);
     const decodedClaims = JSON.parse(decoder.decode(decode(claims)));
-    expect(decodedClaims.aud).toBe('https://push.example.test');
+    expect(decodedClaims.aud).toBe('https://fcm.googleapis.com');
     expect(decodedClaims.sub).toBe('mailto:ops@15dwings.com.ng');
 
     const salt = built.body.subarray(0, 16);
