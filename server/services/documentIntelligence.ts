@@ -414,65 +414,97 @@ async function extractWithDocumentWorker(params: {
   const developmentEndpoint = baseUrl.toLowerCase().endsWith('/v1/documents/analyze')
     ? baseUrl
     : `${baseUrl}/v1/documents/analyze`;
-  const form = new FormData();
-  const fileBlob = new Blob([new Uint8Array(params.fileBuffer)], { type: params.mimeType });
-  form.append('file', fileBlob, sanitizeFilename(params.originalFilename));
-  form.append('scope', params.scope);
-  form.append('stakeholder_type', params.stakeholderType);
-  form.append('stakeholder_id', params.stakeholderId);
-  form.append('operator_id', params.operatorId);
-  form.append('workflow', params.workflow);
-  form.append('doc_type', params.declaredDocType);
-  if (params.fleetId) form.append('fleet_id', params.fleetId);
-  if (params.missionId) form.append('mission_id', params.missionId);
+  const buildForm = (): FormData => {
+    const form = new FormData();
+    const fileBlob = new Blob([new Uint8Array(params.fileBuffer)], { type: params.mimeType });
+    form.append('file', fileBlob, sanitizeFilename(params.originalFilename));
+    form.append('scope', params.scope);
+    form.append('stakeholder_type', params.stakeholderType);
+    form.append('stakeholder_id', params.stakeholderId);
+    form.append('operator_id', params.operatorId);
+    form.append('workflow', params.workflow);
+    form.append('doc_type', params.declaredDocType);
+    if (params.fleetId) form.append('fleet_id', params.fleetId);
+    if (params.missionId) form.append('mission_id', params.missionId);
 
-  const enteredDetails: Record<string, string> = {};
-  if (params.submittedMetadata.holder_name) enteredDetails.operator_name = params.submittedMetadata.holder_name;
-  if (params.submittedMetadata.document_number) enteredDetails.document_number = params.submittedMetadata.document_number;
-  if (params.submittedMetadata.expires_at) enteredDetails.expiry_date = params.submittedMetadata.expires_at;
-  if (params.submittedMetadata.aircraft_registration) enteredDetails.aircraft_registration = params.submittedMetadata.aircraft_registration;
-  if (params.submittedMetadata.issuing_authority) enteredDetails.issuing_authority = params.submittedMetadata.issuing_authority;
-  form.append('entered_details', JSON.stringify(enteredDetails));
-  form.append('validation_context', JSON.stringify({
-    expected_document_type: params.declaredDocType,
-    required_fields: params.requirement?.required_fields || [],
-    requires_aviation_document: params.requirement?.requires_aviation_document !== false,
-    workflow: params.workflow,
-  }));
+    const enteredDetails: Record<string, string> = {};
+    if (params.submittedMetadata.holder_name) enteredDetails.operator_name = params.submittedMetadata.holder_name;
+    if (params.submittedMetadata.document_number) enteredDetails.document_number = params.submittedMetadata.document_number;
+    if (params.submittedMetadata.expires_at) enteredDetails.expiry_date = params.submittedMetadata.expires_at;
+    if (params.submittedMetadata.aircraft_registration) enteredDetails.aircraft_registration = params.submittedMetadata.aircraft_registration;
+    if (params.submittedMetadata.issuing_authority) enteredDetails.issuing_authority = params.submittedMetadata.issuing_authority;
+    form.append('entered_details', JSON.stringify(enteredDetails));
+    form.append('validation_context', JSON.stringify({
+      expected_document_type: params.declaredDocType,
+      required_fields: params.requirement?.required_fields || [],
+      requires_aviation_document: params.requirement?.requires_aviation_document !== false,
+      workflow: params.workflow,
+    }));
+    return form;
+  };
 
-  try {
-    const headers = new Headers({
-      'X-Request-ID': params.requestId,
-      ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}),
-    });
-    if (!binding) headers.set('Authorization', `Bearer ${token}`);
-    const request = new Request(binding ? endpoint : developmentEndpoint, {
-      method: 'POST', headers, body: form,
-    });
-    const response = binding ? await binding.fetch(request) : await fetch(request);
-    const responseText = await response.text();
-    let payload: any;
+  const transientStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
+  const maxAttempts = 3;
+  let lastError = 'Document Intelligence Worker request failed.';
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      payload = JSON.parse(responseText);
-    } catch {
-      throw new Error(`Document Intelligence Worker returned non-JSON HTTP ${response.status}.`);
+      const headers = new Headers({
+        'X-Request-ID': params.requestId,
+        ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}),
+      });
+      if (!binding) headers.set('Authorization', `Bearer ${token}`);
+      const request = new Request(binding ? endpoint : developmentEndpoint, {
+        method: 'POST', headers, body: buildForm(),
+      });
+      const response = binding ? await binding.fetch(request) : await fetch(request);
+      const responseText = await response.text();
+      let payload: any;
+      try {
+        payload = JSON.parse(responseText);
+      } catch {
+        lastError = `Document Intelligence Worker returned non-JSON HTTP ${response.status}.`;
+        if (transientStatuses.has(response.status) && attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+          continue;
+        }
+        break;
+      }
+      if (!response.ok) {
+        lastError = String(payload?.error || `Document Intelligence Worker returned HTTP ${response.status}.`);
+        if (transientStatuses.has(response.status) && attempt < maxAttempts) {
+          const retryAfter = Number(response.headers.get('Retry-After') || 0);
+          const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(1500, retryAfter * 1000)
+            : 250 * attempt;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          continue;
+        }
+        break;
+      }
+      if (String(payload?.api_version || '') !== '3.2.0') {
+        lastError = `Document Intelligence Worker contract mismatch: OCC requires API 3.2.0; received ${String(payload?.api_version || 'unknown')}.`;
+        break;
+      }
+      const result = mapWorkerExtraction(payload);
+      if (!result.succeeded) {
+        lastError = result.errorMessage || 'Document Intelligence Worker returned an incomplete extraction contract.';
+        break;
+      }
+      return result;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : 'Document Intelligence Worker request failed.';
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+        continue;
+      }
     }
-    if (!response.ok) {
-      throw new Error(String(payload?.error || `Document Intelligence Worker returned HTTP ${response.status}.`));
-    }
-    if (String(payload?.api_version || '') !== '3.2.0') {
-      throw new Error(`Document Intelligence Worker contract mismatch: OCC requires API 3.2.0; received ${String(payload?.api_version || 'unknown')}.`);
-    }
-    const result = mapWorkerExtraction(payload);
-    if (!result.succeeded) throw new Error(result.errorMessage || 'Document Intelligence Worker returned an incomplete extraction contract.');
-    return result;
-  } catch (error) {
-    return {
-      succeeded: false, confidence: 0, fields: null, rawTextSnippet: null,
-      errorMessage: error instanceof Error ? error.message : 'Document Intelligence Worker request failed.',
-      isDocument: null, isAviationDocument: null, provider: '15d-document-intelligence-api', model: 'unavailable',
-    };
   }
+
+  return {
+    succeeded: false, confidence: 0, fields: null, rawTextSnippet: null,
+    errorMessage: `Document Intelligence Worker unavailable after ${maxAttempts} attempts: ${lastError}`,
+    isDocument: null, isAviationDocument: null, provider: '15d-document-intelligence-api', model: 'unavailable',
+  };
 }
 
 function normalizeToken(val: string | null | undefined): string {
