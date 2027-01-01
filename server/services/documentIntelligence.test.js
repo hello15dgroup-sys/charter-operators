@@ -278,4 +278,48 @@ describe('deterministic document validation', () => {
     expect(result.documentStatus).toBe('EXPIRED');
     expect(result.validationDecision).toBe('MISMATCH_FOUND');
   });
+
+  test('routes a future issue date to review instead of passing it', () => {
+    const result = runDeterministicValidation({
+      extraction: extraction({ issue_date: '2099-01-01', expiry_date: '2100-01-01' }),
+      declaredDocType: 'PILOT_LICENCE',
+      requirement,
+      submittedMetadata: {},
+    });
+    expect(result.documentStatus).toBe('REVIEW_REQUIRED');
+    expect(result.reasons.join(' ')).toContain('issue date is in the future');
+  });
+
+  test('routes a not-yet-effective credential to review', () => {
+    const result = runDeterministicValidation({
+      extraction: extraction({ issue_date: '2024-01-01', valid_from: '2099-01-01', expiry_date: '2100-01-01' }),
+      declaredDocType: 'PILOT_LICENCE',
+      requirement,
+      submittedMetadata: {},
+    });
+    expect(result.documentStatus).toBe('REVIEW_REQUIRED');
+    expect(result.reasons.join(' ')).toContain('has not started yet');
+  });
+
+  test('routes internally inconsistent validity dates to review', () => {
+    const result = runDeterministicValidation({
+      extraction: extraction({ issue_date: '2024-01-01', valid_from: '2029-01-01', expiry_date: '2028-12-31' }),
+      declaredDocType: 'PILOT_LICENCE',
+      requirement,
+      submittedMetadata: {},
+    });
+    expect(result.documentStatus).toBe('REVIEW_REQUIRED');
+    expect(result.reasons.join(' ')).toContain('occurs after its expiry date');
+  });
+
+  test('routes impossible calendar dates to review', () => {
+    const result = runDeterministicValidation({
+      extraction: extraction({ issue_date: '2024-02-30' }),
+      declaredDocType: 'PILOT_LICENCE',
+      requirement,
+      submittedMetadata: {},
+    });
+    expect(result.documentStatus).toBe('REVIEW_REQUIRED');
+    expect(result.reasons.join(' ')).toContain('valid ISO calendar date');
+  });
 });

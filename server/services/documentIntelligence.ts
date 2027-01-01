@@ -700,11 +700,40 @@ export function runDeterministicValidation(
       issue_date: 'UNVERIFIABLE',
     });
   }
-  const validityStart = f.issue_date || f.valid_from;
-  if (validityStart && !validIsoCalendarDate(validityStart)) {
-    return review(['The extracted issue or validity-start date is not an unambiguous valid ISO calendar date.'], {
+  const validityStart = f.valid_from || f.issue_date;
+  if (f.issue_date && !validIsoCalendarDate(f.issue_date)) {
+    return review(['The extracted issue date is not an unambiguous valid ISO calendar date.'], {
       ...fieldMatches,
       issue_date: 'UNVERIFIABLE',
+    });
+  }
+  if (f.valid_from && !validIsoCalendarDate(f.valid_from)) {
+    return review(['The extracted validity-start date is not an unambiguous valid ISO calendar date.'], {
+      ...fieldMatches,
+      valid_from: 'UNVERIFIABLE',
+    });
+  }
+
+  // ISO calendar dates sort chronologically as strings after strict validation.
+  // Use UTC calendar dates so results do not vary with the Worker host timezone.
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  if (f.issue_date && f.issue_date > todayUtc) {
+    return review(['The extracted issue date is in the future; confirm the document and date interpretation.'], {
+      ...fieldMatches,
+      issue_date: 'MISMATCH',
+    });
+  }
+  if (f.valid_from && f.valid_from > todayUtc) {
+    return review(['The document validity period has not started yet.'], {
+      ...fieldMatches,
+      valid_from: 'MISMATCH',
+    });
+  }
+  if (resolvedExpiresAt && validityStart && validityStart > resolvedExpiresAt) {
+    return review(['The document validity-start date occurs after its expiry date; the extracted dates are internally inconsistent.'], {
+      ...fieldMatches,
+      valid_from: 'MISMATCH',
+      expiry_date: 'MISMATCH',
     });
   }
 
