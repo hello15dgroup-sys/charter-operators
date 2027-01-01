@@ -297,7 +297,8 @@ export function mapWorkerExtraction(payload: any): DocumentWorkerExtractionResul
   }
   const merged = { ...structured, ...extras };
   const rawText = typeof extraction.raw_text === 'string' ? extraction.raw_text : '';
-  const rawConfidence = Number(extraction.confidence ?? 0);  const confidence = Number.isFinite(rawConfidence) ? Math.max(0, Math.min(1, rawConfidence)) : 0;
+  const rawConfidence = Number(extraction.confidence ?? 0);
+  const confidence = Number.isFinite(rawConfidence) ? Math.max(0, Math.min(1, rawConfidence)) : 0;
   const unreadable = Array.isArray(extraction.unreadable_or_uncertain)
     ? extraction.unreadable_or_uncertain.filter((value: unknown) => typeof value === 'string')
     : [];
@@ -596,7 +597,8 @@ export function runDeterministicValidation(
   }
 
   const f = extraction.fields;
-  const extractedType = normalizeDocumentType(f.document_category);  const fieldMatches: Record<string, 'MATCH' | 'MISMATCH' | 'UNVERIFIABLE'> = {};
+  const extractedType = normalizeDocumentType(f.document_category);
+  const fieldMatches: Record<string, 'MATCH' | 'MISMATCH' | 'UNVERIFIABLE'> = {};
 
   if (extraction.isDocument === false || extractedType === 'UNRELATED_DOCUMENT') {
     return {
@@ -924,7 +926,8 @@ export async function processDocumentIntelligence(params: AnalyzeDocumentParams)
 
   const event: DocumentIntelligenceEvent = {
     event_id: eventId,
-    request_id: params.requestId,    idempotency_key: params.idempotencyKey,
+    request_id: params.requestId,
+    idempotency_key: params.idempotencyKey,
     scope: params.scope,
     stakeholder_type: params.stakeholderType,
     stakeholder_id: params.stakeholderId,
