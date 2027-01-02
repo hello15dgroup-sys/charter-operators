@@ -81,10 +81,13 @@ export interface VerificationLaunchResult {
  */
 export function launchVerificationProvider(
   provider: Pick<VerificationProviderRoute['verification_providers'], 'provider_code' | 'adapter_key'>,
-  input: { referenceId: string; dojahWidgetUrlTemplate?: string },
+  input: { referenceId: string; capabilityCode: string; dojahWidgetUrlTemplate?: string },
 ): VerificationLaunchResult {
   switch (provider.adapter_key) {
     case 'DOJAH_EASYONBOARD': {
+      if (input.capabilityCode !== 'IDENTITY_DOCUMENT_VERIFICATION') {
+        return { ready: false, launchUrl: null, providerReference: null, sessionReference: null };
+      }
       const launchUrl = createDojahEasyOnboardUrl(input.dojahWidgetUrlTemplate, input.referenceId);
       return {
         ready: Boolean(launchUrl),

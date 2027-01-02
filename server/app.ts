@@ -14,6 +14,7 @@ import { verificationRouter } from './routes/verification.ts';
 import { iccComplianceRouter } from './routes/iccCompliance.ts';
 import { iccEmptyLegsRouter } from './routes/iccEmptyLegs.ts';
 import { publicMtlegRouter } from './routes/publicMtleg.ts';
+import { providerWebhookRouter } from './routes/providerWebhooks.ts';
 
 export interface CreateOccAppOptions {
   onMutateSuccess?: () => void;
@@ -23,8 +24,6 @@ export interface CreateOccAppOptions {
 export function createOccApp(options: CreateOccAppOptions = {}): Express {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '2mb' }));
-  app.use(express.urlencoded({ extended: false, limit: '32kb' }));
 
   if (options.ensureReady) {
     const ensureReady = options.ensureReady;
@@ -37,6 +36,11 @@ export function createOccApp(options: CreateOccAppOptions = {}): Express {
       }
     });
   }
+
+  // Dojah signs the exact raw JSON bytes. Mount this route before express.json().
+  app.use('/v1/webhooks', providerWebhookRouter);
+  app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: false, limit: '32kb' }));
 
   const onMutateSuccess = options.onMutateSuccess ?? (() => schedulePersist());
 

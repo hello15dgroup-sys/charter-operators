@@ -262,6 +262,7 @@ verificationRouter.post('/cases', async (req: VerificationRequest, res: Response
     const providerLaunch = provider
       ? launchVerificationProvider(provider, {
           referenceId: makeVerificationReference(),
+          capabilityCode,
           dojahWidgetUrlTemplate: process.env.DOJAH_EASYONBOARD_URL_TEMPLATE,
         })
       : null;
