@@ -14,7 +14,7 @@ describe("GAS direct mail relay payload", () => {
 
     expect(payload.request_id).toBe("req_test012345678");
     expect(payload.to).toEqual(["operator@example.com"]);
-    expect(payload.bcc).toContain("15dgroup.ng@gmail.com");
+    expect(payload.bcc).toContain("ops@15dwings.com.ng");
     expect(payload.from_address).toBe("ops@15dwings.com.ng");
     expect(payload.html_body).toBe("<p>Dynamic HTML body</p>");
     expect("signature" in payload).toBe(false);

@@ -1,6 +1,6 @@
 import { dispatchGasEmail, type MailDispatchResult } from './mailer.ts';
 
-const INTERNAL_DELIVERY_ADDRESS = '15dgroup.ng@gmail.com';
+const INTERNAL_DELIVERY_ADDRESS = 'ops@15dwings.com.ng';
 const BATCH_SIZE = 350;
 
 function escapeHtml(value: unknown): string {
