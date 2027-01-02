@@ -19,6 +19,7 @@ import { listSupabaseOperatorAccessCodes } from '../services/operatorAccessCodes
 import { classifyRoute, resolveAirportByCode } from '../services/airfields.ts';
 import { computeReadinessAndEligibility } from '../stateEngine.ts';
 import { assessMissionIntegrity } from '../services/missionIntegrity.ts';
+import { isTreasuryMcfAuthority } from '../services/mcfAuthority.ts';
 import { requireIccMissionRead, requireIccPermission } from '../iccAuth.ts';
 import { createAuditEvent, store, syncDocumentExpirations } from '../store.ts';
 
@@ -1193,11 +1194,7 @@ missionIntegrityRouter.post('/payment-declarations/:declarationId/confirm', requ
 missionIntegrityRouter.post('/refund-entitlements', requireIccPermission('REFUND_ENTITLEMENT_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
   const client = getSupabaseAdmin();
   if (!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
-  const { data: authority, error: authorityError } = await client.from('mission_financial_authority_assignments')
-    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
-    .eq('is_active',true).is('revoked_at',null).maybeSingle();
-  if (authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
-  if (!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an explicitly assigned Strategic Lead may establish a refund entitlement.',req.requestId);
+  if (!isTreasuryMcfAuthority(req.iccStaff?.role)) return sendError(res,403,'TREASURY_ROLE_REQUIRED','Refund entitlement management is restricted to the ICC Treasury role.',req.requestId);
 
   const body = req.body || {};
   const required = ['mission_id','principal_subject_id','original_payer_subject_id','entitled_subject_id','basis_type','refund_route_type','verification_reason'];
@@ -1216,7 +1213,7 @@ missionIntegrityRouter.post('/refund-entitlements', requireIccPermission('REFUND
     p_refund_route_type: String(body.refund_route_type),
     p_verification_reason: String(body.verification_reason).slice(0,1000),
     p_authority_evidence_reference: String(body.authority_evidence_reference || '').slice(0,500) || null,
-    p_actor_type: 'STRATEGIC_LEAD',
+    p_actor_type: 'TREASURY',
     p_actor_id: req.auth!.userId,
     p_verified_by_auth_user_id: req.auth!.userId,
   });
@@ -1224,7 +1221,7 @@ missionIntegrityRouter.post('/refund-entitlements', requireIccPermission('REFUND
     const message = error.message || '';
     const code = message.includes('ORIGINAL_FUNDING_SOURCE_BENEFICIARY_MISMATCH') ? 'ORIGINAL_FUNDING_SOURCE_BENEFICIARY_MISMATCH'
       : message.includes('VERIFIED_COMMERCIAL_ENGAGEMENT_REQUIRED') ? 'VERIFIED_COMMERCIAL_ENGAGEMENT_REQUIRED'
-      : message.includes('STRATEGIC_FINANCIAL_AUTHORITY_REQUIRED') ? 'STRATEGIC_FINANCIAL_AUTHORITY_REQUIRED'
+      : message.includes('MCF_AUTHORITY_REQUIRED') ? 'MCF_AUTHORITY_REQUIRED'
       : 'REFUND_ENTITLEMENT_CREATION_FAILED';
     return sendError(res,409,code,'Refund entitlement could not be verified against the supplied financial or commercial evidence.',req.requestId);
   }
@@ -1417,11 +1414,7 @@ missionIntegrityRouter.post('/payment-evidence/:evidenceId/verify-bank-evidence'
 missionIntegrityRouter.post('/refund-destinations', requireIccPermission('REFUND_DESTINATION_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
-  const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
-    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
-    .eq('is_active',true).is('revoked_at',null).maybeSingle();
-  if(authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
-  if(!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an assigned Strategic Lead may register a refund destination.',req.requestId);
+  if(!isTreasuryMcfAuthority(req.iccStaff?.role)) return sendError(res,403,'TREASURY_ROLE_REQUIRED','Refund destination management is restricted to the ICC Treasury role.',req.requestId);
 
   const body=req.body||{};
   const missionId=String(body.mission_id||'').trim();
@@ -1451,7 +1444,7 @@ missionIntegrityRouter.post('/refund-destinations', requireIccPermission('REFUND
     provider_destination_reference:String(body.provider_destination_reference||'').trim()||null,
     masked_account_reference:String(body.masked_account_reference||'').trim()||null,
     beneficiary_name:beneficiaryName.slice(0,180),bank_code:String(body.bank_code||'').trim()||null,status:'PENDING',
-    created_by_actor_type:'STRATEGIC_LEAD',created_by_actor_id:req.auth!.userId,
+    created_by_actor_type:'TREASURY',created_by_actor_id:req.auth!.userId,
   }).select('id,mission_id,beneficiary_subject_id,destination_type,asset_code,provider_code,masked_account_reference,beneficiary_name,status,created_at').single();
   if(error) return sendError(res,503,'REFUND_DESTINATION_CREATE_FAILED','Refund destination could not be registered.',req.requestId);
   return sendSuccess(res,201,{destination,next_action:'INDEPENDENT_DESTINATION_VERIFICATION_REQUIRED'},req.requestId);
@@ -1460,11 +1453,7 @@ missionIntegrityRouter.post('/refund-destinations', requireIccPermission('REFUND
 missionIntegrityRouter.post('/refund-destinations/:destinationId/verify', requireIccPermission('REFUND_DESTINATION_MANAGE'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
-  const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
-    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
-    .eq('is_active',true).is('revoked_at',null).maybeSingle();
-  if(authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
-  if(!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an assigned Strategic Lead may verify an alternate refund destination.',req.requestId);
+  if(req.iccStaff?.role!=='treasury') return sendError(res,403,'TREASURY_ROLE_REQUIRED','Refund destination verification is restricted to the ICC Treasury role.',req.requestId);
   const status=String(req.body?.status||'').toUpperCase();
   const method=String(req.body?.verification_method||'').toUpperCase();
   const evidenceReference=String(req.body?.evidence_reference||'').trim();
@@ -1473,7 +1462,7 @@ missionIntegrityRouter.post('/refund-destinations/:destinationId/verify', requir
   }
   const {data,error}=await client.rpc('record_mission_refund_destination_verification',{
     p_destination_id:req.params.destinationId,p_status:status,p_verification_method:method,
-    p_evidence_reference:evidenceReference,p_actor_type:'STRATEGIC_LEAD',p_actor_id:req.auth!.userId,
+    p_evidence_reference:evidenceReference,p_actor_type:'TREASURY',p_actor_id:req.auth!.userId,
     p_provider_signature_verified:false,
   });
   if(error) return sendError(res,409,'REFUND_DESTINATION_VERIFICATION_FAILED','Refund destination could not be verified.',req.requestId);
@@ -1483,11 +1472,7 @@ missionIntegrityRouter.post('/refund-destinations/:destinationId/verify', requir
 missionIntegrityRouter.post('/refund-records/:refundId/assign-entitlement', requireIccPermission('REFUND_ASSIGN'), async (req: AuthenticatedRequest, res: Response) => {
   const client=getSupabaseAdmin();
   if(!client) return sendError(res,503,'MISSION_INTEGRITY_UNAVAILABLE','Mission Integrity database is unavailable.',req.requestId);
-  const {data:authority,error:authorityError}=await client.from('mission_financial_authority_assignments')
-    .select('id').eq('auth_user_id',req.auth!.userId).eq('authority_role','STRATEGIC_LEAD')
-    .eq('is_active',true).is('revoked_at',null).maybeSingle();
-  if(authorityError) return sendError(res,503,'FINANCIAL_AUTHORITY_LOOKUP_FAILED','Strategic financial authority could not be verified.',req.requestId);
-  if(!authority) return sendError(res,403,'STRATEGIC_LEAD_AUTHORITY_REQUIRED','Only an assigned Strategic Lead may assign a refund entitlement.',req.requestId);
+  if(req.iccStaff?.role!=='treasury') return sendError(res,403,'TREASURY_ROLE_REQUIRED','Refund entitlement assignment is restricted to the ICC Treasury role.',req.requestId);
 
   const entitlementId=String(req.body?.entitlement_id||'').trim();
   if(!entitlementId) return sendError(res,400,'REFUND_ENTITLEMENT_REQUIRED','A verified refund entitlement is required.',req.requestId);
